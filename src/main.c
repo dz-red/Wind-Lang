@@ -47,6 +47,16 @@ static int format_link(const char *name, char *flag) {
 #include <io.h>
 #endif
 
+static const char *binding_runtime(const Program *program, int index) {
+    const char *source = program->c_imports[index].binding->runtime_source;
+    if (!source) return NULL;
+    for (int i = 0; i < index; i++) {
+        const char *previous = program->c_imports[i].binding->runtime_source;
+        if (previous && !strcmp(source, previous)) return NULL;
+    }
+    return source;
+}
+
 #ifndef _WIN32
 #include <errno.h>
 #include <sys/wait.h>
@@ -69,7 +79,7 @@ static int build_program(const Program *program, int gc_strings, int nlinks,
     while (base[argc]) { args[argc] = base[argc]; argc++; }
     int needs_include = !gc_strings;
     for (int i = 0; i < program->nc_imports; i++) {
-        const char *source = program->c_imports[i].binding->runtime_source;
+        const char *source = binding_runtime(program, i);
         if (!source) continue;
         if (needs_include) {
             args[argc++] = "-iquote";
@@ -111,7 +121,7 @@ static int build_program(const Program *program, int gc_strings, int nlinks,
     (void)gc_strings;
     char cmd[1024] = "set \"LC_ALL=C\" && gcc -O2 -DGC_NOT_DLL -o app output_ast.c -static -lgc -lm -lws2_32";
     for (int i = 0; i < program->nc_imports; i++) {
-        const char *source = program->c_imports[i].binding->runtime_source;
+        const char *source = binding_runtime(program, i);
         if (!source) continue;
         size_t used = strlen(cmd);
         int written = snprintf(cmd + used, sizeof(cmd) - used, " -iquote \"%s\" \"%s/%s\"",

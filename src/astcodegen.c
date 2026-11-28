@@ -8,7 +8,7 @@
 
 typedef enum {
     WT_INT, WT_FRAC, WT_STR, WT_VOID, WT_BOOL, WT_JSON, WT_SQLITE_DB, WT_SQLITE_STMT, WT_UNKNOWN,
-    WT_C_RECORD_BASE = 256
+    WT_C_RECORD_BASE = 256, WT_C_RESOURCE_BASE = 512
 } WType;
 
 typedef enum { CK_SCALAR, CK_ARRAY, CK_LIST, CK_DICT } CKind;
@@ -26,8 +26,11 @@ static const Program *cg_program;
 static WindRange cg_interp_range;
 static int cg_has_handles;
 static int cg_has_callbacks;
+static int cg_has_retained;
 static int cg_has_records, cg_nrecords;
 static const WindCRecord *cg_records[256];
+static int cg_nresources;
+static const WindCResource *cg_resources[256];
 
 static Sym      g_glob[256]; static int g_nglob;
 static Sym      g_loc[256];  static int g_nloc;     /* сбрасывается на каждую функцию/main */
@@ -99,7 +102,16 @@ static WType wt_base(TokenKind t) {
         default:         return WT_UNKNOWN;
     }
 }
-static WType c_value_type(TokenKind kind, const WindCRecord *record) {
+static WType c_value_type(TokenKind kind, const WindCRecord *record, const WindCResource *resource) {
+    if (resource) {
+        int i = 0;
+        while (i < cg_nresources && cg_resources[i] != resource) i++;
+        if (i == cg_nresources) {
+            if (i == (int)(sizeof cg_resources / sizeof *cg_resources)) cg_fail("too many C resource types");
+            cg_resources[cg_nresources++] = resource;
+        }
+        return (WType)(WT_C_RESOURCE_BASE + i);
+    }
     if (!record) return wt_base(kind);
     int i = 0;
     while (i < cg_nrecords && cg_records[i] != record) i++;
@@ -111,10 +123,11 @@ static WType c_value_type(TokenKind kind, const WindCRecord *record) {
 }
 
 static const WindCRecord *record_of(WType type) {
-    return type >= WT_C_RECORD_BASE ? cg_records[type - WT_C_RECORD_BASE] : NULL;
+    return type >= WT_C_RECORD_BASE && type < WT_C_RESOURCE_BASE ? cg_records[type - WT_C_RECORD_BASE] : NULL;
 }
 
 static const char *wind_type_name(WType t) {
+    if (t >= WT_C_RESOURCE_BASE) return wind_c_resource_name(cg_resources[t - WT_C_RESOURCE_BASE]);
     const WindCRecord *record = record_of(t);
     if (record) return record->c_type;
     switch (t) {
@@ -152,6 +165,7 @@ static VType coll_vtype(const Expr *coll) {
 }
 
 static const char *ctype(WType t) {
+    if (t >= WT_C_RESOURCE_BASE) return "WindFfiHandle";
     const WindCRecord *record = record_of(t);
     if (record) return record->c_type;
     switch (t) {
@@ -177,7 +191,7 @@ static const char *list_suffix(WType t) {
 static WType infer(const Expr *e);
 
 static int handle_type(WType type) {
-    return type == WT_SQLITE_DB || type == WT_SQLITE_STMT;
+    return type == WT_SQLITE_DB || type == WT_SQLITE_STMT || type >= WT_C_RESOURCE_BASE;
 }
 
 static void reject_handle(const Expr *e, const char *context) {
@@ -297,7 +311,7 @@ static WType infer(const Expr *e) {
             const Expr *c = e->as.call.callee;
             if (c->kind == EX_DOT) {
                 const WindCFunction *binding = imported_c_function(c);
-                if (binding) return c_value_type(binding->result, binding->result_record);
+                if (binding) return c_value_type(binding->result, binding->result_record, binding->result_resource);
                 const Expr *o2 = c->as.dot.obj;
                 if (o2->kind == EX_IDENT && !strcmp(o2->as.ident, "file")) {
                     if (!strcmp(c->as.dot.field, "read"))   return WT_STR;
@@ -428,6 +442,7 @@ static const char *interp_spec(WType t) {
 /* упаковка выражения типа t в uint64 для рантайма словарей.
  * dup_str=1 — строковый ключ копируется (словарь владеет копией). */
 static void emit_dict_pack(FILE *o, WType t, const Expr *e, int dup_str) {
+    reject_handle(e, "as dictionary keys or values");
     if (t == WT_STR) {
         fputs(dup_str ? "(uint64_t)(uintptr_t)wstr_dup(" : "(uint64_t)(uintptr_t)(", o);
         emit_expr(o, e); fputc(')', o);
@@ -534,25 +549,43 @@ static int scalar_callback(const Stmt *s) {
     return 1;
 }
 
-static void emit_callback(FILE *o, const Stmt *s, int id) {
+static void emit_callback(FILE *o, const Stmt *s, int id, int retained) {
     if (!scalar_callback(s)) return;
     int returns = wt_base(s->as.func.ret) != WT_VOID;
     const char *type = ctype(wt_base(s->as.func.ret));
-    fprintf(o, "static _Thread_local int _wind_cb_active_%d;\n", id);
-    fprintf(o, "__attribute__((unused)) static %s _wind_cb_%d(", type, id);
+    if (retained) fprintf(o, "static _Thread_local WindFfiSubscription *_wind_cb_saved_%d;\n", id);
+    else fprintf(o, "static _Thread_local int _wind_cb_active_%d;\n", id);
+    fprintf(o, "__attribute__((unused)) static %s _wind_cb_%s%d(", type, retained ? "retained_" : "", id);
     if (!s->as.func.nparams) fputs("void", o);
     for (int i = 0; i < s->as.func.nparams; i++)
         fprintf(o, "%s%s _arg%d", i ? ", " : "", ctype(wt_base(s->as.func.params[i].type)), i);
-    fprintf(o, ") {\n"
-               "    if (!_wind_cb_active_%d) { fputs(\"Wind: C callback called outside its native call or on another thread\\n\", stderr); exit(EXIT_FAILURE); }\n"
-               "    int _old_floor = _wind_cb_floor;\n"
-               "    _wind_cb_floor = _wt_depth;\n    ", id);
+    fputs(") {\n", o);
+    if (retained)
+        fprintf(o, "    WindFfiSubscription *_sub = _wind_cb_saved_%d;\n    wind_ffi_callback_enter(_sub);\n", id);
+    else
+        fprintf(o, "    if (!_wind_cb_active_%d) { fputs(\"Wind: C callback called outside its native call or on another thread\\n\", stderr); exit(EXIT_FAILURE); }\n", id);
+    fputs("    int _old_floor = _wind_cb_floor;\n    _wind_cb_floor = _wt_depth;\n    ", o);
     if (returns) fprintf(o, "%s _result = ", type);
     fprintf(o, "%s(", s->as.func.name);
     for (int i = 0; i < s->as.func.nparams; i++) fprintf(o, "%s_arg%d", i ? ", " : "", i);
     fputs(");\n    _wt_depth = _wind_cb_floor;\n    _wind_cb_floor = _old_floor;\n", o);
+    if (retained) fputs("    wind_ffi_callback_leave(_sub);\n", o);
     if (returns) fputs("    return _result;\n", o);
     fputs("}\n", o);
+}
+
+static int subscription_index(const WindCSubscription *wanted, FILE *declarations) {
+    int id = 0;
+    for (int i = 0; i < cg_program->nc_imports; i++) {
+        const WindCSubscription *sub = cg_program->c_imports[i].binding->subscriptions;
+        for (; sub; sub = sub->next, id++) {
+            if (sub == wanted) return id;
+            if (declarations)
+                fprintf(declarations, "static _Thread_local WindFfiSubscription _wind_sub_%d __attribute__((unused));\n", id);
+        }
+    }
+    if (wanted) cg_fail("unknown C callback subscription");
+    return -1;
 }
 
 static void emit_buffer_length(FILE *o, const Expr *e, const WindCFunction *binding,
@@ -589,7 +622,7 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
         snprintf(name, sizeof name, "%.150s", binding->symbol);
     int arg_index[WIND_C_MAX_PARAMS], callback[WIND_C_MAX_PARAMS];
     unsigned source_buffers[WIND_C_MAX_PARAMS] = {0};
-    int nargs = 0, has_callback = 0;
+    int nargs = 0, has_callback = 0, has_resources = 0;
     for (int i = 0; i < binding->nargs; i++) {
         callback[i] = -1;
         if (binding->buffer_lengths[i]) source_buffers[binding->buffer_lengths[i] - 1] |= 1u << i;
@@ -629,7 +662,9 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
                 c_call_error(arg, "local arrays in a function with `try` cannot be borrowed by C", NULL);
             continue;
         }
-        WType expected = c_value_type(binding->args[i], binding->arg_records[i]), actual = infer(arg);
+        WType expected = c_value_type(binding->args[i], binding->arg_records[i], binding->arg_resources[i]);
+        WType actual = infer(arg);
+        if (binding->arg_resources[i]) has_resources = 1;
         if (expected != actual) {
             snprintf(message, sizeof message, "argument %d of `%s()` expects `%s`, found `%s`",
                      n + 1, name, wind_type_name(expected), wind_type_name(actual));
@@ -637,7 +672,9 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
         }
     }
     int external = binding->range.line != 0;
-    if (has_callback) {
+    int sub = binding->subscription ? subscription_index(binding->subscription, NULL) : -1;
+    int wrapped = has_callback || has_resources || sub >= 0;
+    if (wrapped) {
         fputs("({ ", o);
         for (int i = 0; i < binding->nargs; i++) {
             if (arg_index[i] < 0 || callback[i] >= 0) continue;
@@ -645,10 +682,25 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
             emit_expr(o, e->as.call.args[arg_index[i]]);
             fputs("); ", o);
         }
-        for (int i = 0; i < binding->nargs; i++)
-            if (callback[i] >= 0) fprintf(o, "++_wind_cb_active_%d; ", callback[i]);
+        for (int i = 0; i < binding->nargs; i++) {
+            if (!binding->arg_resources[i]) continue;
+            WType type = c_value_type(TK_C_RESOURCE, NULL, binding->arg_resources[i]);
+            fprintf(o, "void *_wind_ptr_%d = wind_ffi_%s(_wind_arg_%d, %u, \"%s\"); ",
+                    i, binding->consumes_resource ? "take" : "pin", i, (unsigned)type, binding->symbol);
+        }
+        if (sub >= 0) {
+            if (binding->stops_subscription)
+                fprintf(o, "wind_ffi_unsubscribe(&_wind_sub_%d, \"%s\"); ", sub, binding->symbol);
+            else
+                fprintf(o, "wind_ffi_subscribe(&_wind_sub_%d, &_wind_cb_saved_%d, \"%s\"); ",
+                        sub, callback[0], binding->symbol);
+        } else {
+            for (int i = 0; i < binding->nargs; i++)
+                if (callback[i] >= 0) fprintf(o, "++_wind_cb_active_%d; ", callback[i]);
+        }
         if (binding->result != TK_KW_VOID) fputs("__auto_type _wind_cb_result = ", o);
     }
+    if (binding->result_resource) fputs("wind_ffi_open(", o);
     if (binding->copy_string) fputs(external ? "_wind_copy_cstr(" : "wstr_dup(", o);
     if (external) fprintf(o, "(%s)(", binding->symbol);
     else fprintf(o, "%s(", binding->symbol);
@@ -660,23 +712,37 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
             emit_buffer_length(o, e, binding, arg_index, source_buffers[i]);
             if (int_length) fputc(')', o);
         } else if (callback[i] >= 0) {
-            fprintf(o, "_wind_cb_%d", callback[i]);
+            fprintf(o, "_wind_cb_%s%d", sub >= 0 ? "retained_" : "", callback[i]);
+        } else if (binding->arg_resources[i]) {
+            fprintf(o, "_wind_ptr_%d", i);
         } else {
             if (binding->args[i] == TK_C_UCHAR_BUFFER) fputs("(unsigned char *)", o);
             if (binding->args[i] == TK_C_CONST_UCHAR_BUFFER) fputs("(const unsigned char *)", o);
-            if (has_callback) fprintf(o, "_wind_arg_%d", i);
+            if (wrapped) fprintf(o, "_wind_arg_%d", i);
             else emit_expr(o, e->as.call.args[arg_index[i]]);
         }
     }
     fputc(')', o);
+    if (binding->result_resource) {
+        WType type = c_value_type(TK_C_RESOURCE, NULL, binding->result_resource);
+        fprintf(o, ", %u, \"%s\")", (unsigned)type, binding->symbol);
+    }
     if (binding->copy_string) {
         if (external) fprintf(o, ", \"%s\"", binding->symbol);
         fputc(')', o);
     }
-    if (has_callback) {
+    if (wrapped) {
         fputs("; ", o);
+        if (sub >= 0) {
+            fprintf(o, "wind_ffi_%s(&_wind_sub_%d); ",
+                    binding->stops_subscription ? "unsubscribed" : "subscribed", sub);
+        } else {
+            for (int i = 0; i < binding->nargs; i++)
+                if (callback[i] >= 0) fprintf(o, "--_wind_cb_active_%d; ", callback[i]);
+        }
         for (int i = 0; i < binding->nargs; i++)
-            if (callback[i] >= 0) fprintf(o, "--_wind_cb_active_%d; ", callback[i]);
+            if (binding->arg_resources[i])
+                fprintf(o, "wind_ffi_%s(_wind_arg_%d); ", binding->consumes_resource ? "retire" : "unpin", i);
         fputs(binding->result == TK_KW_VOID ? " (void)0; })" : "_wind_cb_result; })", o);
     }
 }
@@ -1055,6 +1121,7 @@ static void emit_list_items(FILE *o, const Stmt *s, WType el, int ind) {
     if (!lst) return;
     if (lst->kind != EX_LIST) cg_fail("list '%s' initializer expects a [..] literal", s->as.decl.name);
     for (int i = 0; i < lst->as.list.n; i++) {
+        reject_handle(lst->as.list.items[i], "as list elements");
         indent(o, ind);
         emit_gc_expr_start(o);
         fprintf(o, "_wl_push_%s(%s, ", list_suffix(el), s->as.decl.name);
@@ -1343,6 +1410,7 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             indent(o, ind); fputs("}\n", o);
             break;
         case ST_REPEAT: {
+            reject_handle(s->as.repeatl.count, "as loop bounds");
             int id = g_rep_id++;
             indent(o, ind);
             fprintf(o, "for (int __rep%d = 0; __rep%d < (", id, id);
@@ -1354,6 +1422,8 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             break;
         }
         case ST_FOR: {                              /* for i in A..B → for(int i=A; i<B; i++) */
+            reject_handle(s->as.forr.from, "as loop bounds");
+            reject_handle(s->as.forr.to, "as loop bounds");
             const char *v = s->as.forr.var;
             int before_loop = g_nloc;
             indent(o, ind);
@@ -1619,10 +1689,11 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
     cg_stmt = cg_func = NULL;
     cg_source = NULL;
     cg_interp_range = (WindRange){0};
-    cg_has_handles = cg_has_callbacks = cg_has_records = cg_nrecords = 0;
+    cg_has_handles = cg_has_callbacks = cg_has_retained = cg_has_records = cg_nrecords = cg_nresources = 0;
     for (int i = 0; i < p->nc_imports; i++) {
         if (p->c_imports[i].binding->runtime_source) cg_has_handles = 1;
         if (wind_c_has_callbacks(p->c_imports[i].binding)) cg_has_callbacks = 1;
+        if (p->c_imports[i].binding->subscriptions) cg_has_retained = 1;
         if (p->c_imports[i].binding->auto_header) cg_has_records = 1;
     }
     unsigned previous = diags->count;
@@ -1965,9 +2036,15 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
             emit_func_signature(out, p->body.items[i]); fputs(";\n", out);
         }
     if (cg_has_callbacks) {
+        if (cg_has_retained) subscription_index(NULL, out);
         int id = 0;
-        for (int i = 0; i < p->body.n; i++)
-            if (p->body.items[i]->kind == ST_FUNC) emit_callback(out, p->body.items[i], id++);
+        for (int i = 0; i < p->body.n; i++) {
+            const Stmt *s = p->body.items[i];
+            if (s->kind != ST_FUNC) continue;
+            emit_callback(out, s, id, 0);
+            if (cg_has_retained) emit_callback(out, s, id, 1);
+            id++;
+        }
     }
     fputs("\n", out);
 
