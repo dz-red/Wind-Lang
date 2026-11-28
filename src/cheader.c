@@ -199,6 +199,23 @@ static int copy_identifier(CXCursor cursor, char *out, size_t cap) {
     return valid;
 }
 
+static int resource_pointer(CXType type, WindCPointer *out) {
+    type = api.getCanonicalType(type);
+    if (type.kind != CXType_Pointer) return 0;
+    CXType pointee = api.getCanonicalType(api.getPointeeType(type));
+    if (pointee.kind != CXType_Record || api.isVolatileQualifiedType(pointee)) return 0;
+    CXCursor decl = api.getTypeDeclaration(pointee);
+    if (decl.kind != CXCursor_StructDecl || api.getCursorSemanticParent(decl).kind != CXCursor_TranslationUnit)
+        return 0;
+    CXString spelling = api.getTypeSpelling(pointee);
+    const char *text = api.getCString(spelling);
+    out->read_only = api.isConstQualifiedType(pointee);
+    int tagged = text && !strncmp(text, out->read_only ? "const struct " : "struct ",
+                                 out->read_only ? 13 : 7);
+    api.disposeString(spelling);
+    return tagged && copy_identifier(decl, out->tag, sizeof out->tag);
+}
+
 typedef struct {
     WindCRecord *record;
     int invalid;
@@ -307,6 +324,7 @@ static enum CXChildVisitResult visit(CXCursor cursor, CXCursor parent, CXClientD
     CXType result = api.getResultType(original);
     f->result_record = record_type(lookup->header, result);
     f->result = f->result_record ? TK_C_RECORD : wind_type(result);
+    if (f->result == TK_BAD && resource_pointer(result, &f->result_pointer)) f->result = TK_C_RESOURCE;
     if (f->result == TK_BAD || f->result == TK_C_CALLBACK ||
         wind_c_buffer_element(f->result) != TK_BAD || wind_c_byte_buffer(f->result))
         return CXChildVisit_Break;
@@ -315,6 +333,7 @@ static enum CXChildVisitResult visit(CXCursor cursor, CXCursor parent, CXClientD
         CXType arg = api.getCanonicalType(raw);
         f->arg_records[i] = record_type(lookup->header, raw);
         f->args[i] = f->arg_records[i] ? TK_C_RECORD : wind_type(arg);
+        if (f->args[i] == TK_BAD && resource_pointer(arg, &f->arg_pointers[i])) f->args[i] = TK_C_RESOURCE;
         if (f->args[i] == TK_BAD && arg.kind == _Generic((size_t)0,
                 unsigned short: CXType_UShort, unsigned int: CXType_UInt,
                 unsigned long: CXType_ULong, unsigned long long: CXType_ULongLong,

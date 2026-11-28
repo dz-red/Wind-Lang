@@ -13,8 +13,16 @@ struct WindCOwnership {
     unsigned callbacks;
     unsigned bytes;
     unsigned char lengths[WIND_C_MAX_PARAMS];
+    char *handles[WIND_C_MAX_PARAMS];
     int copy;
     WindCOwnership *next;
+};
+
+struct WindCResource {
+    char *name, *open, *close, *qualified;
+    char tag[WIND_C_RECORD_NAME];
+    TokenKind close_result;
+    WindCResource *next;
 };
 
 const WindCModule wind_c_modules[] = {
@@ -50,9 +58,14 @@ int wind_c_byte_buffer(TokenKind type) {
 }
 
 int wind_c_has_callbacks(const WindCModule *module) {
+    if (module->subscriptions) return 1;
     for (const WindCOwnership *rule = module->ownership; rule; rule = rule->next)
         if (rule->callbacks) return 1;
     return 0;
+}
+
+const char *wind_c_resource_name(const WindCResource *resource) {
+    return resource->qualified;
 }
 
 static const char *c_type(TokenKind type) {
@@ -81,6 +94,20 @@ void wind_c_emit_header(FILE *out, const WindCModule *module, int import_index) 
     fputs("#line 1 \"output_ast.c\"\n", out);
 }
 
+static void emit_c_type(FILE *out, TokenKind kind, const WindCPointer *ptr, const WindCRecord *record) {
+    if (record) fputs(record->c_type, out);
+    else if (kind == TK_C_RESOURCE) fprintf(out, "%sstruct %s *", ptr->read_only ? "const " : "", ptr->tag);
+    else fputs(c_type(kind), out);
+}
+
+static void emit_callback_type(FILE *out, const WindCCallback *callback) {
+    fprintf(out, "%s (*)(", c_type(callback->result));
+    if (!callback->nargs) fputs("void", out);
+    for (int i = 0; i < callback->nargs; i++)
+        fprintf(out, "%s%s", i ? ", " : "", c_type(callback->args[i]));
+    fputc(')', out);
+}
+
 static void emit_record_check(FILE *out, const WindCRecord *record) {
     if (!record) return;
     const char *type = record->c_type;
@@ -101,24 +128,33 @@ void wind_c_emit_checks(FILE *out, const WindCModule *module, int import_index) 
     for (int i = 0; module->functions[i].name; i++) {
         const WindCFunction *f = &module->functions[i];
         fprintf(out, "#line 1 \"wind-ffi-signature-%d-%d\"\n"
-                     "static inline void _wind_ffi_check_%d_%d(void) {\n"
-                     "    %s (*prototype)(",
-                import_index, i, import_index, i, f->result_record ? f->result_record->c_type : c_type(f->result));
+                     "static inline void _wind_ffi_check_%d_%d(void) {\n    ",
+                import_index, i, import_index, i);
+        emit_c_type(out, f->result, &f->result_pointer, f->result_record);
+        fputs(" (*prototype)(", out);
         if (!f->nargs) fputs("void", out);
         for (int j = 0; j < f->nargs; j++) {
             if (j) fputs(", ", out);
-            if (f->arg_records[j]) fputs(f->arg_records[j]->c_type, out);
-            else if (f->args[j] != TK_C_CALLBACK) fputs(c_type(f->args[j]), out);
-            else {
-                const WindCCallback *callback = &f->callbacks[j];
-                fprintf(out, "%s (*)(", c_type(callback->result));
-                if (!callback->nargs) fputs("void", out);
-                for (int k = 0; k < callback->nargs; k++)
-                    fprintf(out, "%s%s", k ? ", " : "", c_type(callback->args[k]));
-                fputc(')', out);
-            }
+            if (f->args[j] != TK_C_CALLBACK)
+                emit_c_type(out, f->args[j], &f->arg_pointers[j], f->arg_records[j]);
+            else emit_callback_type(out, &f->callbacks[j]);
         }
         fprintf(out, ") = &%s;\n    (void)prototype;\n", f->symbol);
+        if (f->result_resource) {
+            const WindCResource *r = f->result_resource;
+            fprintf(out, "    %s (*release)(struct %s *) = &%s;\n    (void)release;\n",
+                    c_type(r->close_result), r->tag, r->close);
+        }
+        if (f->subscription) {
+            const WindCSubscription *sub = f->subscription;
+            if (f->stops_subscription) {
+                fputs("    void (*register_callback)(", out);
+                emit_callback_type(out, &sub->callback);
+                fprintf(out, ") = &%s;\n    (void)register_callback;\n", sub->start);
+            } else {
+                fprintf(out, "    void (*unregister_callback)(void) = &%s;\n    (void)unregister_callback;\n", sub->stop);
+            }
+        }
         emit_record_check(out, f->result_record);
         for (int j = 0; j < f->nargs; j++) {
             const WindCRecord *record = f->arg_records[j];
@@ -160,6 +196,58 @@ static WindCOwnership *ownership(const WindCModule *module, const char *symbol) 
     return NULL;
 }
 
+static WindCResource *resource_named(const WindCModule *module, const char *name) {
+    for (WindCResource *r = module->resources; r; r = r->next)
+        if (!strcmp(r->name, name)) return r;
+    return NULL;
+}
+
+static WindCResource *resource_function(const WindCModule *module, const char *symbol, int *consumes) {
+    for (WindCResource *r = module->resources; r; r = r->next) {
+        if (!strcmp(r->open, symbol)) { *consumes = 0; return r; }
+        if (!strcmp(r->close, symbol)) { *consumes = 1; return r; }
+    }
+    return NULL;
+}
+
+static WindCSubscription *subscription_function(const WindCModule *module, const char *symbol, int *stops) {
+    for (WindCSubscription *sub = module->subscriptions; sub; sub = sub->next) {
+        if (!strcmp(sub->start, symbol)) { *stops = 0; return sub; }
+        if (!strcmp(sub->stop, symbol)) { *stops = 1; return sub; }
+    }
+    return NULL;
+}
+
+static int validate_subscription(WindCHeader *header, WindCSubscription *sub) {
+    if (sub->validated) return 1;
+    WindCFunction start = {0}, stop = {0};
+    if (wind_cheader_function(header, sub->start, &start) != C_HEADER_OK ||
+        start.result != TK_KW_VOID || start.nargs != 1 || start.args[0] != TK_C_CALLBACK ||
+        wind_cheader_function(header, sub->stop, &stop) != C_HEADER_OK ||
+        stop.result != TK_KW_VOID || stop.nargs != 0) return 0;
+    sub->validated = 1;
+    sub->callback = start.callbacks[0];
+    return 1;
+}
+
+static int validate_resource(WindCHeader *header, WindCResource *r, char *message, size_t cap) {
+    if (r->tag[0]) return 1;
+    WindCFunction open = {0}, close = {0};
+    if (wind_cheader_function(header, r->open, &open) != C_HEADER_OK ||
+        open.result != TK_C_RESOURCE || open.result_pointer.read_only ||
+        wind_cheader_function(header, r->close, &close) != C_HEADER_OK ||
+        close.nargs != 1 || close.args[0] != TK_C_RESOURCE || close.arg_pointers[0].read_only ||
+        strcmp(open.result_pointer.tag, close.arg_pointers[0].tag) ||
+        (close.result != TK_KW_INT && close.result != TK_KW_VOID)) {
+        snprintf(message, cap, "C resource `%.140s` needs a constructor and a matching int or void destructor",
+                 r->qualified);
+        return 0;
+    }
+    strcpy(r->tag, open.result_pointer.tag);
+    r->close_result = close.result;
+    return 1;
+}
+
 const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
                                    WindDiagnostics *diags, const WindSource *source, WindRange range) {
     const WindCFunction *declared = wind_c_function(module, name);
@@ -186,11 +274,20 @@ const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
     WindCHeaderStatus status = wind_cheader_function(loaded->parsed_header, name, &f);
     const WindCOwnership *rule = ownership(module, name);
     const char *hint = NULL;
+    WindCResource *resource = resource_function(module, name, &f.consumes_resource);
+    WindCSubscription *sub = subscription_function(module, name, &f.stops_subscription);
     if (status == C_HEADER_NO_FUNCTION) {
         snprintf(message, sizeof message, "C header <%s> does not declare function `%.100s`", module->header, name);
     } else if (status != C_HEADER_OK) {
         snprintf(message, sizeof message, "C function `%.150s` has a signature Wind cannot import automatically",
                  name);
+    } else if (resource && !validate_resource(loaded->parsed_header, resource, message, sizeof message)) {
+        goto diagnostic;
+    } else if (sub && !validate_subscription(loaded->parsed_header, sub)) {
+        snprintf(message, sizeof message, "`retain_callback` requires a void registration taking one callback and a void unregistration taking no arguments");
+    } else if (f.result == TK_C_RESOURCE && !resource) {
+        snprintf(message, sizeof message, "C function `%.150s` has a signature Wind cannot import automatically", name);
+        hint = "Declare a `resource` to import an owning C pointer result.";
     } else if (f.result == TK_KW_STR && (!rule || !rule->copy)) {
         snprintf(message, sizeof message, "string result from C function `%.150s` needs `copy_cstr`", name);
         snprintf(suggestion, sizeof suggestion, "Add `copy_cstr %.150s` if it returns a borrowed C string.", name);
@@ -198,6 +295,8 @@ const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
     } else {
         unsigned strings = 0, callbacks = 0, lengths = 0, byte_lengths = 0, sizes = 0;
         int wrong_rule = 0;
+        if (resource && !f.consumes_resource) f.result_resource = resource;
+        f.subscription = sub;
         for (int i = 0; i < f.nargs; i++) {
             if (f.args[i] == TK_C_SIZE) sizes |= 1u << i;
             if (f.args[i] == TK_KW_STR) {
@@ -210,6 +309,7 @@ const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
                 break;
             }
             if (f.args[i] == TK_C_CALLBACK) {
+                if (sub) continue;
                 callbacks |= 1u << i;
                 if (rule && (rule->callbacks & (1u << i))) continue;
                 snprintf(message, sizeof message, "argument %d of C function `%.120s` needs `borrow_callback`",
@@ -218,6 +318,22 @@ const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
                          name, i + 1);
                 hint = suggestion;
                 break;
+            }
+            if (f.args[i] == TK_C_RESOURCE) {
+                const char *type = rule ? rule->handles[i] : NULL;
+                WindCResource *arg = f.consumes_resource ? resource : type ? resource_named(module, type) : NULL;
+                if (!arg) {
+                    snprintf(message, sizeof message, "argument %d of C function `%.120s` needs a matching `borrow_handle` rule",
+                             i + 1, name);
+                    goto diagnostic;
+                }
+                if (!validate_resource(loaded->parsed_header, arg, message, sizeof message)) {
+                    goto diagnostic;
+                }
+                if (strcmp(f.arg_pointers[i].tag, arg->tag) || (f.consumes_resource && type))
+                    wrong_rule = 1;
+                f.arg_resources[i] = arg;
+                continue;
             }
             int length = rule ? rule->lengths[i] : 0;
             int bytes = wind_c_byte_buffer(f.args[i]);
@@ -247,7 +363,8 @@ const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
         }
         if (rule) {
             for (int i = 0; i < WIND_C_MAX_PARAMS; i++)
-                if (rule->lengths[i] && !f.buffer_lengths[i]) wrong_rule = 1;
+                if ((rule->lengths[i] && !f.buffer_lengths[i]) ||
+                    (rule->handles[i] && !f.arg_resources[i])) wrong_rule = 1;
             if ((rule->borrowed & ~strings) || (rule->callbacks & ~callbacks) ||
                 (rule->copy && f.result != TK_KW_STR)) wrong_rule = 1;
         }
@@ -263,6 +380,7 @@ const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
             return add_function(loaded, f);
         }
     }
+diagnostic:
     wind_diag_emit(diags, &(WindDiagnostic){
         .code = WD_C_HEADER_DISCOVERY, .source = source, .primary = range,
         .message = message, .suggestions = hint
@@ -276,8 +394,25 @@ void wind_c_free(const WindCModule *module) {
     for (WindCOwnership *rule = module->ownership; rule;) {
         WindCOwnership *next = rule->next;
         free(rule->symbol);
+        for (int i = 0; i < WIND_C_MAX_PARAMS; i++) free(rule->handles[i]);
         free(rule);
         rule = next;
+    }
+    for (WindCResource *r = module->resources; r;) {
+        WindCResource *next = r->next;
+        free(r->name);
+        free(r->open);
+        free(r->close);
+        free(r->qualified);
+        free(r);
+        r = next;
+    }
+    for (WindCSubscription *sub = module->subscriptions; sub;) {
+        WindCSubscription *next = sub->next;
+        free(sub->start);
+        free(sub->stop);
+        free(sub);
+        sub = next;
     }
     for (const WindCFunction *f = module->functions; f->name; f++) {
         free((void *)f->name);
@@ -408,7 +543,55 @@ static int parse_function(BindingParser *p, WindCModule *m) {
     return 1;
 }
 
-typedef enum { COPY_STRING, BORROW_STRING, BORROW_BUFFER, BORROW_BYTES, BORROW_CALLBACK } OwnershipKind;
+typedef enum { COPY_STRING, BORROW_STRING, BORROW_BUFFER, BORROW_BYTES, BORROW_CALLBACK, BORROW_HANDLE } OwnershipKind;
+
+static int lifecycle_function(const WindCModule *module, const char *name) {
+    int unused;
+    return resource_function(module, name, &unused) || subscription_function(module, name, &unused);
+}
+
+static void use_ffi_runtime(WindCModule *module) {
+    module->runtime_header = "ffi_runtime.h";
+    module->runtime_source = "ffi_runtime.c";
+    module->auto_header = 1;
+}
+
+static int parse_resource(BindingParser *p, WindCModule *module) {
+    Token *name = expect(p, TK_IDENT, "expected resource name");
+    Token *open = name ? expect(p, TK_IDENT, "expected resource constructor name") : NULL;
+    Token *close = open ? expect(p, TK_IDENT, "expected resource destructor name") : NULL;
+    if (!close || !end_line(p)) return 0;
+    if (resource_named(module, name->text) || !strcmp(open->text, close->text) ||
+        lifecycle_function(module, open->text) || lifecycle_function(module, close->text))
+        return binding_error(p, name, "duplicate C resource name or lifecycle function");
+    WindCResource *r = checked(calloc(1, sizeof *r));
+    r->name = copy_n(name->text, strlen(name->text));
+    r->open = copy_n(open->text, strlen(open->text));
+    r->close = copy_n(close->text, strlen(close->text));
+    size_t n = strlen(module->name) + strlen(r->name) + 2;
+    r->qualified = checked(malloc(n));
+    snprintf(r->qualified, n, "%s.%s", module->name, r->name);
+    r->next = module->resources;
+    module->resources = r;
+    use_ffi_runtime(module);
+    return 1;
+}
+
+static int parse_subscription(BindingParser *p, WindCModule *module) {
+    Token *start = expect(p, TK_IDENT, "expected C callback registration function");
+    Token *stop = start ? expect(p, TK_IDENT, "expected C callback unregistration function") : NULL;
+    if (!stop || !end_line(p)) return 0;
+    if (!strcmp(start->text, stop->text) ||
+        lifecycle_function(module, start->text) || lifecycle_function(module, stop->text))
+        return binding_error(p, start, "duplicate C lifecycle function");
+    WindCSubscription *sub = checked(calloc(1, sizeof *sub));
+    sub->start = copy_n(start->text, strlen(start->text));
+    sub->stop = copy_n(stop->text, strlen(stop->text));
+    sub->next = module->subscriptions;
+    module->subscriptions = sub;
+    use_ffi_runtime(module);
+    return 1;
+}
 
 static int argument_index(BindingParser *p) {
     Token *index = expect(p, TK_INT_LIT, "expected a 1-based C argument number");
@@ -426,6 +609,8 @@ static int parse_ownership(BindingParser *p, WindCModule *module, OwnershipKind 
     int buffer = kind == BORROW_BUFFER || kind == BORROW_BYTES;
     int length = buffer ? argument_index(p) : 0;
     if (buffer && !length) return 0;
+    Token *type = kind == BORROW_HANDLE ? expect(p, TK_IDENT, "expected resource type name") : NULL;
+    if (kind == BORROW_HANDLE && !type) return 0;
     unsigned bit = 1u << (index - 1);
     if (!end_line(p)) return 0;
     WindCOwnership *rule = ownership(module, name->text);
@@ -438,11 +623,13 @@ static int parse_ownership(BindingParser *p, WindCModule *module, OwnershipKind 
     if ((kind == COPY_STRING && rule->copy) ||
         (kind == BORROW_STRING && (bit & rule->borrowed)) ||
         (kind == BORROW_CALLBACK && (bit & rule->callbacks)) ||
+        (kind == BORROW_HANDLE && rule->handles[index - 1]) ||
         (buffer && rule->lengths[index - 1]))
         return binding_error(p, name, "duplicate ownership rule");
     if (kind == COPY_STRING) rule->copy = 1;
     else if (kind == BORROW_STRING) rule->borrowed |= bit;
     else if (kind == BORROW_CALLBACK) rule->callbacks |= bit;
+    else if (kind == BORROW_HANDLE) rule->handles[index - 1] = copy_n(type->text, strlen(type->text));
     else {
         rule->lengths[index - 1] = (unsigned char)length;
         if (kind == BORROW_BYTES) rule->bytes |= bit;
@@ -488,6 +675,12 @@ static const WindCModule *parse_binding(const char *name, const WindSource *sour
             ok = parse_ownership(&p, m, BORROW_BYTES);
         } else if (word(first, "borrow_callback")) {
             ok = parse_ownership(&p, m, BORROW_CALLBACK);
+        } else if (word(first, "resource")) {
+            ok = parse_resource(&p, m);
+        } else if (word(first, "borrow_handle")) {
+            ok = parse_ownership(&p, m, BORROW_HANDLE);
+        } else if (word(first, "retain_callback")) {
+            ok = parse_subscription(&p, m);
         } else if (word(first, "auto")) {
             m->auto_header = 1;
             ok = end_line(&p);
@@ -497,6 +690,10 @@ static const WindCModule *parse_binding(const char *name, const WindSource *sour
     }
     if (ok && (!m->header || !m->library))
         ok = binding_error(&p, p.t, "a binding requires `header` and `link`");
+    for (const WindCFunction *f = m->functions; ok && f->name; f++) {
+        if (lifecycle_function(m, f->name) || lifecycle_function(m, f->symbol))
+            ok = binding_error(&p, p.t, "C lifecycle functions are imported automatically");
+    }
     if (ok && !m->functions[0].name) m->auto_header = 1;
     wind_tokens_free(tokens, count);
     if (ok) return m;

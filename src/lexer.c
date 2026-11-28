@@ -466,6 +466,7 @@ const char *wind_token_kind_name(TokenKind kind) {
         case TK_C_SIZE: return "C_SIZE";
         case TK_C_CALLBACK: return "C_CALLBACK";
         case TK_C_RECORD: return "C_RECORD";
+        case TK_C_RESOURCE: return "C_RESOURCE";
     }
     return "?";
 }

@@ -550,12 +550,12 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
     return s;
 }
 
-static Stmt *parse_var(P *p, int line, int col) {
+static Stmt *parse_var(P *p, int is_global, int line, int col) {
     expect(p, TK_KW_VAR, "var");
     Token *nm = expect(p, TK_IDENT, "variable name");
     expect(p, TK_ASSIGN, "=");
     Stmt *s = ast_stmt(ST_VAR_DECL, line, col);
-    s->as.decl.is_global = 0;
+    s->as.decl.is_global = is_global;
     s->as.decl.dtype.kind = DT_INFER;
     s->as.decl.name = dup_s(nm->text);
     s->as.decl.init = parse_expr(p);
@@ -866,11 +866,13 @@ static Stmt *parse_stmt(P *p) {
     Token *t = tok(p);
     int line = t->line, col = t->col;
     switch (cur(p)) {
-        case TK_KW_GLOBAL: adv(p); return parse_decl(p, 1, line, col);
+        case TK_KW_GLOBAL:
+            adv(p);
+            return cur(p) == TK_KW_VAR ? parse_var(p, 1, line, col) : parse_decl(p, 1, line, col);
         case TK_KW_INT: case TK_KW_FRAC: case TK_KW_STR: case TK_KW_BOOL:
         case TK_KW_DICT: case TK_KW_LIST: case TK_KW_ARRAY:
             return parse_decl(p, 0, line, col);
-        case TK_KW_VAR:      return parse_var(p, line, col);
+        case TK_KW_VAR:      return parse_var(p, 0, line, col);
         case TK_KW_IF:       return parse_if(p, line, col);
         case TK_KW_WHILE:    return parse_while(p, line, col);
         case TK_KW_REPEAT:   return parse_repeat(p, line, col);

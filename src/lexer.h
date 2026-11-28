@@ -93,6 +93,7 @@ typedef enum {
     TK_C_SIZE,
     TK_C_CALLBACK,
     TK_C_RECORD,
+    TK_C_RESOURCE,
 } TokenKind;
 
 typedef struct {
