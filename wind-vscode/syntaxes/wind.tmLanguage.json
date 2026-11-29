@@ -41,6 +41,13 @@
     "declarations": {
       "patterns": [
         {
+          "match": "^[ \\t]*(target)[ \\t]+(hosted|freestanding)(?=[ \\t]*(?://|/\\*|$))",
+          "captures": {
+            "1": { "name": "keyword.control.directive.wnd" },
+            "2": { "name": "constant.language.target.wnd" }
+          }
+        },
+        {
           "match": "\\b(c\\s*\\.\\s*import)\\s*(<)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(>)",
           "captures": {
             "1": { "name": "keyword.control.import.wnd" },
@@ -50,11 +57,36 @@
           }
         },
         {
-          "match": "\\b(func|fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.function.wnd" },
-            "2": { "name": "entity.name.function.wnd" }
-          }
+          "name": "meta.function.wnd",
+          "begin": "^[ \\t]*(?:(extern|export)[ \\t]+)?(func|fn)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "beginCaptures": {
+            "1": { "name": "storage.modifier.linkage.wnd" },
+            "2": { "name": "keyword.declaration.function.wnd" },
+            "3": { "name": "entity.name.function.wnd" }
+          },
+          "end": "$",
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "name": "meta.parameters.wnd",
+              "begin": "\\(",
+              "end": "\\)",
+              "patterns": [
+                { "include": "#comments" },
+                { "include": "#expressions" }
+              ]
+            },
+            {
+              "match": "(->)[ \\t]*(?:(ptr)[ \\t]*\\[[ \\t]*(i32|u32|u8)[ \\t]*\\]|(i32|u32|u8)\\b)",
+              "captures": {
+                "1": { "name": "keyword.operator.wnd" },
+                "2": { "name": "storage.type.wnd" },
+                "3": { "name": "storage.type.wnd" },
+                "4": { "name": "storage.type.wnd" }
+              }
+            },
+            { "include": "#expressions" }
+          ]
         },
         {
           "match": "\\b(use|from)\\s+([A-Za-z_][A-Za-z0-9_]*)",
@@ -69,6 +101,14 @@
       "patterns": [
         { "name": "constant.language.boolean.wnd", "match": "\\b(?:true|false)\\b" },
         { "name": "support.function.builtin.wnd", "match": "\\b(?:file\\.(?:read|write|append|exists)|json\\.(?:parse|decode|encode)|http\\.(?:get|post)|time\\.(?:now|clock|sleep)|len|to_str|int|frac|str|bool)(?=\\s*\\()" },
+        {
+          "match": "\\b(ptr)[ \\t]*\\[[ \\t]*(i32|u32|u8)[ \\t]*\\](?=[ \\t]*\\.)",
+          "captures": {
+            "1": { "name": "storage.type.wnd" },
+            "2": { "name": "storage.type.wnd" }
+          }
+        },
+        { "name": "storage.type.wnd", "match": "\\b(?:i32|u32|u8)(?=[ \\t]*\\.[ \\t]*[A-Za-z_][A-Za-z0-9_]*+(?![ \\t]*\\())" },
         { "name": "storage.type.wnd", "match": "\\b(?:int|frac|str|bool|list|array|dict|void)\\b" },
         { "name": "entity.name.function.call.wnd", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" },
         { "name": "constant.numeric.wnd", "match": "\\b\\d+(?:,\\d+)?\\b" },

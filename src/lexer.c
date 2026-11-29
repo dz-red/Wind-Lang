@@ -89,6 +89,8 @@ static Token simple_tok(Lexer *l, TokenKind k, int start_line, int start_col) {
     t.kind = k;
     t.text = NULL;
     t.ival = 0;
+    t.magnitude = 0;
+    t.magnitude_overflow = 0;
     t.fval = 0.0;
     t.line = start_line;
     t.col = start_col;
@@ -149,6 +151,14 @@ static Token lex_number(Lexer *l) {
     } else {
         t = simple_tok(l, TK_INT_LIT, sl, sc);
         t.ival = strtol(buf, NULL, 10);
+        for (int i = start; i < l->pos; i++) {
+            unsigned digit = (unsigned)(l->src[i] - '0');
+            if (t.magnitude > (UINT64_MAX - digit) / 10) {
+                t.magnitude_overflow = 1;
+                break;
+            }
+            t.magnitude = t.magnitude * 10 + digit;
+        }
     }
     return t;
 }
@@ -467,6 +477,37 @@ const char *wind_token_kind_name(TokenKind kind) {
         case TK_C_CALLBACK: return "C_CALLBACK";
         case TK_C_RECORD: return "C_RECORD";
         case TK_C_RESOURCE: return "C_RESOURCE";
+        case TK_TYPE_I32: return "i32";
+        case TK_TYPE_U32: return "u32";
+        case TK_TYPE_U8: return "u8";
+        case TK_TYPE_PTR_I32: return "ptr[i32]";
+        case TK_TYPE_PTR_U32: return "ptr[u32]";
+        case TK_TYPE_PTR_U8: return "ptr[u8]";
     }
     return "?";
+}
+
+TokenKind wind_fixed_integer_type(const char *name) {
+    if (!strcmp(name, "i32")) return TK_TYPE_I32;
+    if (!strcmp(name, "u32")) return TK_TYPE_U32;
+    if (!strcmp(name, "u8")) return TK_TYPE_U8;
+    return TK_BAD;
+}
+
+TokenKind wind_pointer_type(TokenKind pointee) {
+    switch (pointee) {
+        case TK_TYPE_I32: return TK_TYPE_PTR_I32;
+        case TK_TYPE_U32: return TK_TYPE_PTR_U32;
+        case TK_TYPE_U8: return TK_TYPE_PTR_U8;
+        default: return TK_BAD;
+    }
+}
+
+TokenKind wind_pointer_pointee(TokenKind type) {
+    switch (type) {
+        case TK_TYPE_PTR_I32: return TK_TYPE_I32;
+        case TK_TYPE_PTR_U32: return TK_TYPE_U32;
+        case TK_TYPE_PTR_U8: return TK_TYPE_U8;
+        default: return TK_BAD;
+    }
 }

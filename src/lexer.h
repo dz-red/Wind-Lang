@@ -1,6 +1,8 @@
 #ifndef WIND_LEXER_H
 #define WIND_LEXER_H
 
+#include <stdint.h>
+
 typedef enum {
     TK_EOF = 0,
     TK_NEWLINE,
@@ -94,12 +96,20 @@ typedef enum {
     TK_C_CALLBACK,
     TK_C_RECORD,
     TK_C_RESOURCE,
+    TK_TYPE_I32,
+    TK_TYPE_U32,
+    TK_TYPE_U8,
+    TK_TYPE_PTR_I32,
+    TK_TYPE_PTR_U32,
+    TK_TYPE_PTR_U8,
 } TokenKind;
 
 typedef struct {
     TokenKind kind;
     char *text;
     long ival;
+    uint64_t magnitude;
+    int magnitude_overflow;
     double fval;
     int line;          /* 1-based */
     int col;           /* 1-based, на старте токена */
@@ -114,5 +124,8 @@ Token *wind_lex(const char *src, int *out_count);
 void wind_tokens_free(Token *tokens, int count);
 
 const char *wind_token_kind_name(TokenKind kind);
+TokenKind wind_fixed_integer_type(const char *name);
+TokenKind wind_pointer_type(TokenKind pointee);
+TokenKind wind_pointer_pointee(TokenKind type);
 
 #endif /* WIND_LEXER_H */

@@ -1,0 +1,23 @@
+// Wind - пример неверного кода и стактрейс//
+str.list.canvas = []
+
+int.w = 32
+repeat w
+    canvas.add(" ")
+end
+
+int.y = 0
+while y < 15
+    int.pos = int.y
+    
+    canvas[pos] = "*"
+    str.line = ""
+    loop c in canvas
+        line = line + c
+    end loop
+    terminal.paste -> line
+    
+    canvas[pos] = " "
+    
+    y = y + 1
+end

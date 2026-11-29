@@ -49,6 +49,19 @@ async function run() {
 
     await replace('terminal.paste -> "Wind"\n');
     await waitFor(main, items => items.length === 0);
+
+    if (process.platform === 'linux' && process.arch === 'x64') {
+        const signature = 'target freestanding\nexport func result() -> u32\n';
+        await replace(`${signature}    return u8(1)\nend\n`);
+        const [mismatch] = await waitFor(main, items => items.some(item => item.code === 'W6003'));
+        assert.match(mismatch.message, /expected `u32`, found `u8`/);
+        assert.equal(mismatch.range.start.line, 2);
+        assert.equal(mismatch.range.start.character, 4);
+        await replace(`${signature}    return 1\nend\n`);
+        await waitFor(main, items => items.length === 0);
+        assert.equal(Buffer.from(await vscode.workspace.fs.readFile(main)).toString(), onDisk);
+    }
+    console.log('Wind VS Code extension host: OK');
 }
 
 module.exports = { run };

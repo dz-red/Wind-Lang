@@ -76,6 +76,19 @@ terminal.paste -> math.pow(2,0, 8,0)
 
 На Linux для обычных программ `libgc` не нужна. Флаг `--boehm` включает альтернативный сборщик и требует заголовки и библиотеку Boehm GC. Ветка Windows использует Boehm. Методика сравнения времени и памяти описана в [замерах WGC и Boehm](benchmarks/wgc/README.md).
 
+## Freestanding
+
+На Linux Wind также может собрать проверенный ELF-объект `x86_64-elf`
+без неявных зависимостей от системного рантайма:
+
+```sh
+./wind --target=x86_64-elf -o demo.o examples/freestanding/demo.wnd
+```
+
+Режим включён директивой `target freestanding` в примере. Внешние
+вызовы задаются через `extern func`, точки входа из C/ASM —
+через `export func`. [Пример компоновки и запуска без libc](examples/freestanding/README.md).
+
 ## Лицензия
 
 [MIT](LICENSE) · Автор: [dz-red](https://github.com/dz-red)

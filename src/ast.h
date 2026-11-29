@@ -24,10 +24,19 @@ typedef enum {
 } ExprKind;
 
 typedef struct Expr Expr;
+typedef enum { SCALAR_CALL, SCALAR_CAST, SCALAR_ADDR, SCALAR_DEREF } ScalarCallKind;
 
 struct Expr {
     ExprKind kind;
     int line, col;
+    struct { uint64_t magnitude; int overflow, is_bool; } integer;
+    struct {
+        TokenKind type;
+        unsigned symbol;
+        int constant, global, place, place_depth, address_depth;
+        int64_t value;
+        ScalarCallKind call;
+    } scalar;
     union {
         long   ival;
         double fval;
@@ -65,7 +74,8 @@ typedef struct {
 typedef struct Stmt Stmt;
 
 typedef struct { Stmt **items; int n; } Block;
-typedef struct { TokenKind type; char *name; } Param;
+typedef struct { TokenKind type; char *name; WindRange range; } Param;
+typedef enum { WIND_FUNC_INTERNAL, WIND_FUNC_EXTERN, WIND_FUNC_EXPORT } WindFuncLinkage;
 typedef struct { Expr *path; Expr *handler; } Route;
 typedef struct { Expr *cond; Block body; } IfClause;
 
@@ -92,6 +102,9 @@ struct Stmt {
     StmtKind kind;
     int line, col;
     const WindSource *source;
+    unsigned scalar_symbol;
+    TokenKind scalar_type;
+    uint64_t scalar_count;
     union {
         struct { int is_global; DeclType dtype; char *name; Expr *init; } decl;
         struct { Expr *target; TokenKind op; Expr *value; } assign;
@@ -100,7 +113,15 @@ struct Stmt {
         struct { Expr *count; Block body; } repeatl;
         struct { char *var; Expr *coll; Block body; } loopl;
         struct { char *var; Expr *from; Expr *to; Block body; } forr;
-        struct { char *name; Param *params; int nparams; TokenKind ret; Block body; WindRange type_range; } func;
+        struct {
+            char *name;
+            Param *params;
+            int nparams;
+            TokenKind ret;
+            Block body;
+            WindRange type_range, name_range;
+            WindFuncLinkage linkage;
+        } func;
         struct { Expr *value; WindRange range; } ret;
         struct { Block body; char *catch_var; Block catch_b; } tryc;
         struct { Expr *value; } throwc;
@@ -126,9 +147,22 @@ typedef struct {
     const WindCModule *binding;
 } CImport;
 
+typedef enum {
+    WIND_TARGET_UNSPECIFIED = 0,
+    WIND_TARGET_HOSTED,
+    WIND_TARGET_FREESTANDING,
+} WindTargetMode;
+
+typedef struct {
+    WindTargetMode mode;
+    WindRange range;
+} WindTargetDecl;
+
 typedef struct { 
+    WindTargetDecl target;
     Block body; 
     char *links[WIND_MAX_LINKS];
+    WindRange first_link_range;
     int nlinks;
     CImport c_imports[WIND_MAX_C_IMPORTS];
     int nc_imports;
@@ -159,6 +193,7 @@ void exprvec_push(Expr ***arr, int *n, int *cap, Expr *e);
 void ast_free_expr(Expr *e);
 void ast_free_stmt(Stmt *s);
 void ast_free_block(Block *b);
+int ast_block_returns(const Block *block);
 void ast_free_program(Program *p);
 int ast_has_link(const Program *p, const char *name);
 int ast_has_c_import(const Program *p, const WindCModule *module);

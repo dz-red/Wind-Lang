@@ -1,0 +1,6 @@
+func square(int.n) -> int
+    return n * n
+end
+
+int.n = 7
+terminal.paste -> "${square(n)}"

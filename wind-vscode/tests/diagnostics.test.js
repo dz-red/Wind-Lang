@@ -43,6 +43,23 @@ try {
     const start = interp[1].indexOf('st.title');
     assert.deepEqual(rangeFor(interp, diagnostic.range), [1, start, 1, start + 8]);
     check('terminal.paste -> "new contents"\n', 0);
+    if (process.platform === 'linux' && process.arch === 'x64') {
+        const freestanding = [
+            'target freestanding',
+            'extern func board_read(ptr[u8].p) -> u32',
+            'export func run(ptr[u8].p) -> u32',
+            '    return board_read(p)',
+            'end'
+        ];
+        check(freestanding.join('\n'), 0);
+        freestanding[3] = '    return u8(1)';
+        const wrong = check(freestanding.join('\n'), 1);
+        assert.equal(wrong.code, 'W6003');
+        assert.equal(wrong.file, file);
+        assert.match(wrong.message, /expected `u32`, found `u8`/);
+        assert.deepEqual(rangeFor(freestanding, wrong.range), [3, 4, 3, 5]);
+        assert.equal(fs.existsSync(path.join(project, 'main.o')), false);
+    }
     assert.equal(fs.readFileSync(file, 'utf8'), 'terminal.past -> "old contents"\n');
     assert.equal(fs.existsSync(path.join(project, 'output_ast.c')), false);
 

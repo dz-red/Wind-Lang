@@ -44,7 +44,7 @@ gcc -std=c11 -Wall -Wextra -Werror runtime/gc.c tests/gc-heap.c -o /tmp/wind-gc-
 
 ```sh
 make
-./wind -s examples/gc-strings.wnd
+./wind -s "wnd files/gc-strings.wnd"
 sh tests/gc-strings.sh
 ```
 

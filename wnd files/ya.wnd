@@ -1,0 +1,218 @@
+
+ // --- ECONOMIC FUNCTIONS //
+
+func calculate_tax(int.gdp, int.rate) -> int
+    return int.gdp * int.rate / 100
+end
+
+func calculate_growth(int.stability, int.trade) -> int
+    int.growth = 2 + int.stability / 20 + int.trade / 25
+    return int.growth
+end
+
+func military_cost(int.army) -> int
+    return int.army * 3
+end
+
+func clamp(int.value, int.minimum, int.maximum) -> int
+    if int.value < int.minimum
+        return int.minimum
+    end if
+
+    if int.value > int.maximum
+        return int.maximum
+    end if
+
+    return int.value
+end
+
+ // --- COUNTRIES //
+
+str.list.countries = ["Aurelia", "Borealis", "Caldora"]
+
+int.gdp[3]
+int.population[3]
+int.stability[3]
+int.army[3]
+int.treasury[3]
+int.trade[3]
+int.tax_rate[3]
+
+ // Initial GDP //
+gdp[0] = 1200
+gdp[1] = 950
+gdp[2] = 700
+
+ // Population //
+population[0] = 45
+population[1] = 32
+population[2] = 28
+
+ // Political stability //
+stability[0] = 85
+stability[1] = 65
+stability[2] = 75
+
+ // Military //
+army[0] = 60
+army[1] = 85
+army[2] = 40
+
+ // Treasury //
+treasury[0] = 500
+treasury[1] = 350
+treasury[2] = 400
+
+ // Trade //
+trade[0] = 70
+trade[1] = 45
+trade[2] = 60
+
+ // Tax rates //
+tax_rate[0] = 15
+tax_rate[1] = 20
+tax_rate[2] = 12
+
+ // --- WORLD STATE //
+
+int.world_year = 2026
+int.total_events = 0
+int.total_gdp = 0
+
+terminal.paste -> "================================"
+terminal.paste -> " WIND GEOPOLITICAL SIMULATOR"
+terminal.paste -> "================================"
+terminal.paste -> "Countries: ${countries.len}"
+terminal.paste -> ""
+
+ // --- MAIN SIMULATION //
+
+for year in 1..13
+
+    world_year = world_year + 1
+    total_gdp = 0
+
+    terminal.paste -> "--------------------------------"
+    terminal.paste -> "YEAR ${world_year}"
+    terminal.paste -> "--------------------------------"
+
+    for i in 0..3
+
+        // Economic growth //
+        int.growth = calculate_growth(stability[i], trade[i])
+        gdp[i] = gdp[i] + gdp[i] * growth / 100
+
+        // Government revenue //
+        int.revenue = calculate_tax(gdp[i], tax_rate[i])
+        treasury[i] = treasury[i] + revenue
+
+        // Military expenditure //
+        int.expenses = military_cost(army[i])
+        treasury[i] = treasury[i] - expenses
+
+        // Trade development //
+        if trade[i] < 100
+            trade[i] = trade[i] + 2
+        end if
+
+        // Population development //
+        if stability[i] > 50
+            population[i] = population[i] + 1
+        end if
+
+        // Budget crisis //
+        if treasury[i] < 100
+            stability[i] = stability[i] - 8
+            terminal.paste -> "WARNING: ${countries[i]} budget crisis!"
+            total_events = total_events + 1
+        end if
+
+        // Political stability //
+        if treasury[i] > 600
+            stability[i] = stability[i] + 2
+        end if
+
+        stability[i] = clamp(stability[i], 0, 100)
+
+        // Global economic crisis //
+        if year /% 4 == 0
+            gdp[i] = gdp[i] - gdp[i] / 20
+            stability[i] = stability[i] - 3
+
+            terminal.paste -> "ECONOMIC CRISIS: ${countries[i]}"
+            total_events = total_events + 1
+        end if
+
+        // Trade boom //
+        if year /% 3 == 0
+            trade[i] = trade[i] + 5
+            terminal.paste -> "TRADE BOOM: ${countries[i]}"
+            total_events = total_events + 1
+        end if
+
+        // Military development //
+        if stability[i] > 80
+            army[i] = army[i] + 2
+        end if
+
+        total_gdp = total_gdp + gdp[i]
+
+        // Country report //
+        terminal.paste -> ""
+        terminal.paste -> "${countries[i]}"
+        terminal.paste -> "GDP: ${gdp[i]}"
+        terminal.paste -> "Population: ${population[i]}M"
+        terminal.paste -> "Stability: ${stability[i]}/100"
+        terminal.paste -> "Army: ${army[i]}"
+        terminal.paste -> "Treasury: ${treasury[i]}"
+        terminal.paste -> "Trade: ${trade[i]}"
+
+    end for
+
+    terminal.paste -> ""
+    terminal.paste -> "WORLD GDP: ${total_gdp}"
+
+end for
+
+ // --- FINAL REPORT //
+
+terminal.paste -> ""
+terminal.paste -> "================================"
+terminal.paste -> " FINAL WORLD REPORT"
+terminal.paste -> "================================"
+
+int.winner = 0
+
+for i in 0..3
+
+    terminal.paste -> "${countries[i]}: GDP ${gdp[i]}"
+
+    if gdp[i] > gdp[winner]
+        winner = i
+    end if
+
+end for
+
+terminal.paste -> ""
+terminal.paste -> "Economic leader: ${countries[winner]}"
+terminal.paste -> "Total events: ${total_events}"
+terminal.paste -> "Simulation ended: ${world_year}"
+
+ // --- JSON EXPORT //
+
+dict[str,str].report = [
+    "leader": countries[winner],
+    "year": str(world_year),
+    "events": str(total_events),
+    "gdp_aurelia": str(gdp[0]),
+    "gdp_borealis": str(gdp[1]),
+    "gdp_caldora": str(gdp[2])
+]
+
+str.output = json.encode(report)
+
+file.write("world_report.json", output)
+
+terminal.paste -> ""
+terminal.paste -> "JSON report exported."
+terminal.paste -> "Simulation complete."
