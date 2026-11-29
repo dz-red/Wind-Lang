@@ -14,6 +14,7 @@ typedef struct {
     WindDiagnostics *diags;
     const WindSource *source;
     char *nested_error;
+    WindTargetMode target;
 } P;
 
 static char *dup_s(const char *s) {
@@ -105,12 +106,37 @@ static void consume_end(P *p, TokenKind opener, const char *name) {
 }
 
 static int is_scalar_type(TokenKind k) {
-    return k == TK_KW_INT || k == TK_KW_FRAC || k == TK_KW_STR || k == TK_KW_BOOL;
+    return k == TK_KW_INT || k == TK_KW_FRAC || k == TK_KW_STR || k == TK_KW_BOOL ||
+           k == TK_TYPE_I32 || k == TK_TYPE_U32 || k == TK_TYPE_U8;
 }
+static TokenKind type_at(P *p) {
+    TokenKind k = cur(p);
+    if (k == TK_IDENT) {
+        TokenKind fixed = wind_fixed_integer_type(tok(p)->text);
+        if (fixed != TK_BAD) return fixed;
+    }
+    return k;
+}
+static int at_pointer_type(P *p) {
+    return p->target == WIND_TARGET_FREESTANDING && cur(p) == TK_IDENT &&
+           !strcmp(tok(p)->text, "ptr") && peekk(p, 1) == TK_LBRACKET;
+}
+
 static TokenKind expect_scalar_type(P *p, const char *what) {
-    if (!is_scalar_type(cur(p)))
+    if (at_pointer_type(p)) {
+        adv(p); adv(p);
+        TokenKind pointer = wind_pointer_type(type_at(p));
+        if (pointer == TK_BAD)
+            perr(p, "pointer element type must be `i32`, `u32`, or `u8`");
+        adv(p);
+        expect(p, TK_RBRACKET, "']' after pointer element type");
+        return pointer;
+    }
+    TokenKind k = type_at(p);
+    if (!is_scalar_type(k))
         perr(p, "expected type (%s), got %s", what, wind_token_kind_name(cur(p)));
-    return adv(p)->kind;
+    adv(p);
+    return k;
 }
 
 static Expr  *parse_expr(P *p);
@@ -321,12 +347,36 @@ static Expr *parse_string_literal(P *p, const Token *literal) {
 static Expr *parse_primary(P *p) {
     Token *t = tok(p);
     switch (cur(p)) {
-        case TK_INT_LIT:  adv(p); return ast_int(t->ival, t->line, t->col);
+        case TK_INT_LIT: {
+            adv(p);
+            Expr *e = ast_int(t->ival, t->line, t->col);
+            e->integer.magnitude = t->magnitude;
+            e->integer.overflow = t->magnitude_overflow;
+            return e;
+        }
         case TK_FRAC_LIT: adv(p); return ast_frac(t->fval, t->line, t->col);
-        case TK_KW_TRUE:  adv(p); return ast_int(1, t->line, t->col);
-        case TK_KW_FALSE: adv(p); return ast_int(0, t->line, t->col);
+        case TK_KW_TRUE: case TK_KW_FALSE: {
+            adv(p);
+            Expr *e = ast_int(t->kind == TK_KW_TRUE, t->line, t->col);
+            e->integer.is_bool = 1;
+            return e;
+        }
         case TK_STR_LIT:  adv(p); return parse_string_literal(p, t);
-        case TK_IDENT:    adv(p); return ast_ident(dup_s(t->text), t->line, t->col);
+        case TK_IDENT: {
+            if (at_pointer_type(p) && peekk(p, 3) == TK_RBRACKET && peekk(p, 4) == TK_DOT) {
+                TokenKind type = expect_scalar_type(p, "pointer type");
+                adv(p);
+                Token *name = expect(p, TK_IDENT, "name after type.");
+                return ast_typed(type, dup_s(name->text), t->line, t->col);
+            }
+            TokenKind type = type_at(p);
+            adv(p);
+            if (p->target == WIND_TARGET_FREESTANDING && type != TK_IDENT && accept(p, TK_DOT)) {
+                Token *name = expect(p, TK_IDENT, "name after type.");
+                return ast_typed(type, dup_s(name->text), t->line, t->col);
+            }
+            return ast_ident(dup_s(t->text), t->line, t->col);
+        }
         case TK_LBRACKET: return parse_bracket(p);
         case TK_KW_INT: case TK_KW_FRAC: case TK_KW_STR: case TK_KW_BOOL: {
             TokenKind ty = cur(p); adv(p);
@@ -433,7 +483,7 @@ static Expr *parse_expr(P *p) {
 }
 
 static Stmt *parse_decl(P *p, int is_global, int line, int col) {
-    TokenKind ty = cur(p);
+    TokenKind ty = type_at(p);
 
     if (ty == TK_KW_DICT) {
         adv(p);
@@ -505,9 +555,9 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
         return s;
     }
 
-    if (!is_scalar_type(ty))
+    if (!is_scalar_type(ty) && !at_pointer_type(p))
         perr(p, "expected declaration type, got %s", wind_token_kind_name(ty));
-    adv(p);
+    ty = expect_scalar_type(p, "declaration type");
     expect(p, TK_DOT, "'.' between type and name (e.g. int.x)");
 
     int is_list = 0;
@@ -525,7 +575,9 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
             Expr *val = parse_expr(p);
             expect_eol(p);
             Stmt *a = ast_stmt(ST_ASSIGN, line, col);
-            a->as.assign.target = ast_index(ast_ident(name, line, col), idx, line, col);
+            Expr *base = p->target == WIND_TARGET_FREESTANDING ?
+                ast_typed(ty, name, line, col) : ast_ident(name, line, col);
+            a->as.assign.target = ast_index(base, idx, line, col);
             a->as.assign.op = TK_ASSIGN;
             a->as.assign.value = val;
             return a;
@@ -656,7 +708,7 @@ static Stmt *parse_for(P *p, int line, int col) {
     return s;
 }
 
-static Stmt *parse_func(P *p, int line, int col) {
+static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
     Token *start = expect(p, TK_KW_FUNC, "func");
     Token *nm = expect(p, TK_IDENT, "function name");
     expect(p, TK_LPAREN, "(");
@@ -665,6 +717,7 @@ static Stmt *parse_func(P *p, int line, int col) {
     if (cur(p) != TK_RPAREN) {
         do {
             skipnl(p);
+            WindRange range = token_range(tok(p));
             TokenKind pty = expect_scalar_type(p, "parameter type");
             expect(p, TK_DOT, "'.' between type and parameter name (int.x)");
             Token *pn = expect(p, TK_IDENT, "parameter name");
@@ -675,6 +728,7 @@ static Stmt *parse_func(P *p, int line, int col) {
             }
             params[nparams].type = pty;
             params[nparams].name = dup_s(pn->text);
+            params[nparams].range = range;
             nparams++;
             skipnl(p);
         } while (accept(p, TK_COMMA));
@@ -684,22 +738,32 @@ static Stmt *parse_func(P *p, int line, int col) {
     WindRange type_range = token_range(start);
     TokenKind ret = TK_KW_VOID;
     if (accept(p, TK_ARROW)) {
-        if (!is_scalar_type(cur(p)) && cur(p) != TK_KW_VOID)
+        Token *type = tok(p);
+        if (cur(p) == TK_KW_VOID) adv(p);
+        else if (is_scalar_type(type_at(p)) || at_pointer_type(p)) ret = expect_scalar_type(p, "return type");
+        else
             perr(p, "expected return type after '->', got %s", wind_token_kind_name(cur(p)));
-        Token *type = adv(p);
-        ret = type->kind;
         type_range = token_range(type);
-    } else if (is_scalar_type(cur(p)) || cur(p) == TK_KW_VOID) {
+    } else if (is_scalar_type(type_at(p)) || at_pointer_type(p) || cur(p) == TK_KW_VOID) {
         perr(p, "return type requires '->' (e.g. func f() -> str)");
+    } else if (linkage == WIND_FUNC_EXTERN) {
+        for (int i = 0; i < nparams; i++) free(params[i].name);
+        free(params);
+        perr(p, "expected an explicit result type for `extern func`");
     }
     expect_eol(p);
-    Block body = parse_block(p);
-    consume_end(p, TK_KW_FUNC, "func");
+    Block body = {0};
+    if (linkage != WIND_FUNC_EXTERN) {
+        body = parse_block(p);
+        consume_end(p, TK_KW_FUNC, "func");
+    }
     Stmt *s = ast_stmt(ST_FUNC, line, col);
     s->as.func.name = dup_s(nm->text);
     s->as.func.params = params; s->as.func.nparams = nparams;
     s->as.func.ret = ret; s->as.func.body = body;
     s->as.func.type_range = type_range;
+    s->as.func.name_range = token_range(nm);
+    s->as.func.linkage = linkage;
     return s;
 }
 
@@ -844,6 +908,42 @@ static Block parse_block(P *p) {
     return b;
 }
 
+static int at_target_directive(P *p) {
+    return cur(p) == TK_IDENT &&
+           !strcmp(tok(p)->text, "target") &&
+           peekk(p, 1) == TK_IDENT;
+}
+
+static _Noreturn void target_error(P *p, const Token *token, const char *message, WindRange previous) {
+    wind_diag_emit(p->diags, &(WindDiagnostic){
+        .code = WD_TARGET_MODE, .source = p->source,
+        .primary = token_range(token), .secondary = previous, .message = message,
+        .secondary_label = "first target directive"
+    });
+    longjmp(p->jb, 1);
+}
+
+static void parse_target_directive(P *p, Program *out) {
+    Token *start = adv(p);
+    Token *name = expect(p, TK_IDENT, "target mode");
+    WindTargetMode mode;
+
+    if (!strcmp(name->text, "hosted"))
+        mode = WIND_TARGET_HOSTED;
+    else if (!strcmp(name->text, "freestanding"))
+        mode = WIND_TARGET_FREESTANDING;
+    else
+        target_error(p, name, "expected `hosted` or `freestanding`", (WindRange){0});
+
+    expect_eol(p);
+
+    WindRange range = token_range(start);
+    range.end_line = name->end_line;
+    range.end_col = name->end_col;
+
+    out->target = (WindTargetDecl){.mode = mode, .range = range};
+}
+
 static int at_c_import(P *p) {
     return cur(p) == TK_IDENT && !strcmp(tok(p)->text, "c") &&
            peekk(p, 1) == TK_DOT && peekk(p, 2) == TK_IDENT &&
@@ -878,7 +978,7 @@ static Stmt *parse_stmt(P *p) {
         case TK_KW_REPEAT:   return parse_repeat(p, line, col);
         case TK_KW_LOOP:     return parse_loop(p, line, col);
         case TK_KW_FOR:      return parse_for(p, line, col);
-        case TK_KW_FUNC:     return parse_func(p, line, col);
+        case TK_KW_FUNC:     return parse_func(p, line, col, WIND_FUNC_INTERNAL);
         case TK_KW_RETURN:   return parse_return(p, line, col);
         case TK_KW_TRY:      return parse_try(p, line, col);
         case TK_KW_THROW:    return parse_throw(p, line, col);
@@ -886,6 +986,24 @@ static Stmt *parse_stmt(P *p) {
         case TK_KW_CONTINUE: adv(p); expect_eol(p); return ast_stmt(ST_CONTINUE, line, col);
         case TK_IDENT: {
             const char *tx = t->text;
+            if (p->target == WIND_TARGET_FREESTANDING && peekk(p, 1) == TK_KW_FUNC) {
+                WindFuncLinkage linkage = !strcmp(tx, "extern") ? WIND_FUNC_EXTERN :
+                                          !strcmp(tx, "export") ? WIND_FUNC_EXPORT : WIND_FUNC_INTERNAL;
+                if (linkage != WIND_FUNC_INTERNAL) {
+                    adv(p);
+                    return parse_func(p, line, col, linkage);
+                }
+            }
+            if (at_pointer_type(p) && peekk(p, 3) == TK_RBRACKET && peekk(p, 4) == TK_DOT)
+                return parse_decl(p, 0, line, col);
+            if (type_at(p) != TK_IDENT && peekk(p, 1) == TK_DOT &&
+                (p->target == WIND_TARGET_FREESTANDING ||
+                 (peekk(p, 2) == TK_IDENT &&
+                  (peekk(p, 3) == TK_ASSIGN || peekk(p, 3) == TK_LBRACKET ||
+                   peekk(p, 3) == TK_NEWLINE || peekk(p, 3) == TK_EOF))))
+                return parse_decl(p, 0, line, col);
+            if (at_target_directive(p))
+                target_error(p, t, "target directive must be at the start of the entry file", (WindRange){0});
             if (at_c_import(p)) perr(p, "`c.import` is only allowed at the top level");
             if (tx && !strcmp(tx, "terminal") && peekk(p, 1) == TK_DOT && peekk(p, 2) == TK_IDENT &&
                 (!strcmp(peektext(p, 2), "paste") || peekk(p, 3) == TK_ARROW))
@@ -902,29 +1020,38 @@ static Stmt *parse_stmt(P *p) {
 }
 
 int wind_parse(Token *toks, int count, Program *out,
-               WindDiagnostics *diags, const WindSource *source) {
+               WindDiagnostics *diags, const WindSource *source, WindTargetMode target) {
     P p;
     p.toks = toks; p.count = count; p.pos = 0;
     p.diags = diags; p.source = source; p.nested_error = NULL;
+    p.target = target;
     unsigned previous = diags->count;
     *out = (Program){0};
 
     if (setjmp(p.jb)) return 0;
 
     skipnl(&p);
+    if (at_target_directive(&p)) {
+        parse_target_directive(&p, out);
+        p.target = out->target.mode;
+        skipnl(&p);
+    }
     while (cur(&p) != TK_EOF) {
+        if (at_target_directive(&p) && out->target.mode != WIND_TARGET_UNSPECIFIED)
+            target_error(&p, tok(&p), "duplicate target directive", out->target.range);
         if (at_c_import(&p)) {
             parse_c_import(&p, out);
             skipnl(&p);
             continue;
         }
         if (cur(&p) == TK_KW_LINK) {
-            adv(&p);
+            Token *keyword = adv(&p);
             if (cur(&p) != TK_STR_LIT) {
                 perr(&p, "expected library name string after 'link', got %s",
                      wind_token_kind_name(cur(&p)));
             }
             Token *t_str = tok(&p);
+            if (!out->nlinks) out->first_link_range = token_range(keyword);
             if (out->nlinks < WIND_MAX_LINKS) {
                 out->links[out->nlinks++] = dup_s(t_str->text);
             }

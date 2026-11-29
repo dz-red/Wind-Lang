@@ -5,6 +5,7 @@
 #include "modules.h"
 #include "lexer.h"
 #include "astparse.h"
+#include "targetcheck.h"
 
 #define MAX_LOADED 64
 #define PATH_MAX_W 1024
@@ -59,19 +60,20 @@ static int name_listed(char **list, int n, const char *name) {
 
 
 static int load_one(Program *prog, const char *dir, const Import *import,
-                    const WindSource *from, WindDiagnostics *diags);
+                    const WindSource *from, WindDiagnostics *diags, WindTargetMode target);
 
 static int load_imports_of(Program *prog, const Program *src,
-                           const char *dir, const WindSource *from, WindDiagnostics *diags) {
+                           const char *dir, const WindSource *from, WindDiagnostics *diags,
+                           WindTargetMode target) {
     for (int i = 0; i < src->nimports; i++) {
-        if (!load_one(prog, dir, &src->imports[i], from, diags))
+        if (!load_one(prog, dir, &src->imports[i], from, diags, target))
             return 0;
     }
     return 1;
 }
 
 static int load_one(Program *prog, const char *dir, const Import *import,
-                    const WindSource *from, WindDiagnostics *diags) {
+                    const WindSource *from, WindDiagnostics *diags, WindTargetMode target) {
     const char *module = import->module;
     if (already_loaded(module)) return 1;
     mark_loaded(module);                    /* метим ДО разбора: иначе a->b->a зациклится */
@@ -90,9 +92,18 @@ static int load_one(Program *prog, const char *dir, const Import *import,
     Token *toks = wind_lex(src->text, &ntok);
 
     Program sub;
-    int ok = wind_parse(toks, ntok, &sub, diags, src);
+    int ok = wind_parse(toks, ntok, &sub, diags, src, target);
     wind_tokens_free(toks, ntok);
-    if (!ok || !load_imports_of(prog, &sub, dir, src, diags)) {
+    if (ok && sub.target.mode != WIND_TARGET_UNSPECIFIED) {
+        wind_diag_emit(diags, &(WindDiagnostic){
+            .code = WD_TARGET_MODE, .source = src, .primary = sub.target.range,
+            .message = "imported modules cannot declare a target"
+        });
+        ok = 0;
+    }
+    if (ok && target == WIND_TARGET_FREESTANDING)
+        ok = wind_check_freestanding_unit(&sub, src, diags, 1);
+    if (!ok || !load_imports_of(prog, &sub, dir, src, diags, target)) {
         ast_free_program(&sub);
         return 0;
     }
@@ -155,13 +166,14 @@ report:
     return 0;
 }
 
-int wind_load_modules(Program *prog, const WindSource *source, WindDiagnostics *diags) {
+int wind_load_modules(Program *prog, const WindSource *source, WindDiagnostics *diags,
+                      WindTargetMode target) {
     char dir[PATH_MAX_W];
     dir_of(source->path, dir, sizeof dir);
 
     forget_all();
 
-    int ok = load_imports_of(prog, prog, dir, source, diags);
+    int ok = load_imports_of(prog, prog, dir, source, diags, target);
 
     forget_all();
     return ok;

@@ -1,0 +1,26 @@
+// Функция проверки на простоту //
+func is_prime(int.n) -> bool
+    if int.n < 1
+        return false
+    end if
+    
+    int.i = 2
+    while int.i * int.i <= int.n
+        if int.n /% int.i == 0
+            return false
+        end if
+        int.i = int.i + 1
+    end while
+    
+    return true
+end
+
+terminal.paste -> "Простые числа до 30:"
+
+int.num = 2
+while int.num <= 30
+    if is_prime(int.num)
+        terminal.paste -> "${int.num}"
+    end if
+    int.num = int.num + 1
+end while

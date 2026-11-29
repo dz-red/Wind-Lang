@@ -85,13 +85,29 @@ static const char *explanation(WindDiagCode code) {
         case WD_C_HEADER_DISCOVERY:
             return "Automatic C bindings use libclang to read function declarations. String pointers,\n"
                    "  buffers and synchronous callbacks require explicit borrowing or copying rules.";
+        case WD_TARGET_MODE:
+            return "An entry file can declare one target at the start of the file.\n"
+                   "  A target flag must agree with the declaration; imported modules inherit the target.";
+        case WD_TARGET_FEATURE:
+            return "The requested operation is not available for the selected target.\n"
+                   "  Wind does not fall back to another target.";
+        case WD_TARGET_TYPE:
+            return "Freestanding checks types and integer ranges before emitting C.\n"
+                   "  Fixed-width integer types are not implicitly converted.";
+        case WD_TARGET_PROFILE:
+            return "`--target` selects an architecture and ABI, not the compilation environment.\n"
+                   "  Freestanding currently recognizes `x86_64-elf` (System V AMD64).";
+        case WD_TARGET_OBJECT:
+            return "The object does not satisfy the selected freestanding ABI.\n"
+                   "  Only declared imports, exports, and permitted sections and relocations are accepted.";
         default: return NULL;
     }
 }
 
 int wind_diag_explain(const char *code) {
     const WindDiagCode codes[] = {WD_TERMINAL, WD_PARSE, WD_RETURN, WD_INTERPOLATION, WD_C_IMPORT,
-        WD_C_NOT_FOUND, WD_C_BINDING, WD_C_HEADER, WD_C_LIBRARY, WD_C_SIGNATURE, WD_C_HEADER_DISCOVERY};
+        WD_C_NOT_FOUND, WD_C_BINDING, WD_C_HEADER, WD_C_LIBRARY, WD_C_SIGNATURE, WD_C_HEADER_DISCOVERY,
+        WD_TARGET_MODE, WD_TARGET_FEATURE, WD_TARGET_TYPE, WD_TARGET_PROFILE, WD_TARGET_OBJECT};
     for (size_t i = 0; i < sizeof codes / sizeof *codes; i++) {
         WindDiagCode id = codes[i];
         const char *text = explanation(id);

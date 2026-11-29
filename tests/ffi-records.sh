@@ -49,7 +49,9 @@ copy.x = 40
 copy = records.move_point(copy, 2)
 var other = records.make_other()
 other.x = point.x
-terminal.paste -> "${point.x} ${copy.x} ${copy.y} ${records.move_point(point, 1).x} ${records.other_x(other)}"
+var u8 = records.make_point(0, 0,0)
+u8.x = 11
+terminal.paste -> "${point.x} ${copy.x} ${copy.y} ${records.move_point(point, 1).x} ${records.other_x(other)} ${u8.x}"
 EOF
 if ! "$wind" --check --diag=compact works.wnd > /dev/null 2> error; then
     if grep -Fq 'automatic bindings require libclang' error; then
@@ -61,7 +63,7 @@ if ! "$wind" --check --diag=compact works.wnd > /dev/null 2> error; then
 fi
 for mode in --wgc --boehm; do
     "$wind" --diag=compact "$mode" works.wnd
-    test "$(WGC_STRESS=1 ./app)" = '4 42 2.5 5 4'
+    test "$(WGC_STRESS=1 ./app)" = '4 42 2.5 5 4 11'
 done
 
 reject() {

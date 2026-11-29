@@ -247,6 +247,20 @@ int ast_resolve_c_imports(Program *p, const WindSource *entry, WindDiagnostics *
 
 static void indent(FILE *o, int d) { for (int i = 0; i < d; i++) fputs("  ", o); }
 
+int ast_block_returns(const Block *block) {
+    for (int i = 0; i < block->n; i++) {
+        const Stmt *stmt = block->items[i];
+        if (stmt->kind == ST_RETURN || stmt->kind == ST_THROW) return 1;
+        if (stmt->kind == ST_TRY && ast_block_returns(&stmt->as.tryc.body) &&
+            ast_block_returns(&stmt->as.tryc.catch_b)) return 1;
+        if (stmt->kind != ST_IF || !stmt->as.iff.has_else || !ast_block_returns(&stmt->as.iff.else_b)) continue;
+        int j = 0;
+        while (j < stmt->as.iff.nclauses && ast_block_returns(&stmt->as.iff.clauses[j].body)) j++;
+        if (j == stmt->as.iff.nclauses) return 1;
+    }
+    return 0;
+}
+
 static const char *type_name(TokenKind t) {
     switch (t) {
         case TK_KW_INT:  return "int";
@@ -255,6 +269,10 @@ static const char *type_name(TokenKind t) {
         case TK_KW_VOID: return "void";
         case TK_KW_LIST: return "list";
         case TK_KW_DICT: return "dict";
+        case TK_KW_BOOL: return "bool";
+        case TK_TYPE_I32: case TK_TYPE_U32: case TK_TYPE_U8:
+        case TK_TYPE_PTR_I32: case TK_TYPE_PTR_U32: case TK_TYPE_PTR_U8:
+            return wind_token_kind_name(t);
         default:         return "?";
     }
 }
@@ -385,13 +403,15 @@ static void dump_stmt(FILE *o, const Stmt *s, int d) {
             indent(o, d + 1); fprintf(o, "body:\n"); dump_block(o, &s->as.forr.body, d + 2);
             break;
         case ST_FUNC:
-            fprintf(o, "Func %s(", s->as.func.name);
+            fprintf(o, "%sFunc %s(", s->as.func.linkage == WIND_FUNC_EXTERN ? "Extern " :
+                                    s->as.func.linkage == WIND_FUNC_EXPORT ? "Export " : "",
+                    s->as.func.name);
             for (int i = 0; i < s->as.func.nparams; i++) {
                 if (i) fputs(", ", o);
                 fprintf(o, "%s %s", type_name(s->as.func.params[i].type), s->as.func.params[i].name);
             }
             fprintf(o, ") -> %s\n", type_name(s->as.func.ret));
-            dump_block(o, &s->as.func.body, d + 1);
+            if (s->as.func.linkage != WIND_FUNC_EXTERN) dump_block(o, &s->as.func.body, d + 1);
             break;
         case ST_RETURN:
             fprintf(o, "Return\n");
@@ -432,6 +452,8 @@ static void dump_block(FILE *o, const Block *b, int d) {
 
 void ast_dump_program(const Program *p, FILE *out) {
     fprintf(out, "Program [%d top-level]:\n", p->body.n);
+    if (p->target.mode != WIND_TARGET_UNSPECIFIED)
+        fprintf(out, "  Target %s\n", p->target.mode == WIND_TARGET_HOSTED ? "hosted" : "freestanding");
     for (int i = 0; i < p->nc_imports; i++)
         fprintf(out, "  C import <%s>\n", p->c_imports[i].name);
     for (int i = 0; i < p->nimports; i++) {

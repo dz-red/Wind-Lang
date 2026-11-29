@@ -1,0 +1,22 @@
+target freestanding
+
+extern func platform_store(u32.a, u32.b, u32.c, u32.d, u32.e, u32.f, ptr[u32].base, ptr[u32].out) -> u32
+
+global u32.initial = 21
+global u32.cells[2]
+
+export func wind_sum8(u32.a, u32.b, u32.c, u32.d, u32.e, u32.f, u32.g, u32.h) -> u32
+    return a + b + c + d + e + f + g + h
+end
+
+export func wind_demo() -> u32
+    var slot = addr(cells[1])
+    if deref(slot) != 0
+        return 0
+    end
+    var result = platform_store(1, 2, 3, 4, 5, 6, addr(initial), slot)
+    if result == deref(slot)
+        return result
+    end
+    return 0
+end

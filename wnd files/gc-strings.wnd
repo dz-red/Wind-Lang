@@ -1,0 +1,8 @@
+func greet(str.name) -> str
+    return "Привет, " + name + "!"
+end
+
+str.message = greet("Wind")
+terminal.paste -> message // Присваивание чужих значений допускается //
+message = "Длина сообщения: ${message.len} байт" // .len считает байты //
+terminal.paste -> message

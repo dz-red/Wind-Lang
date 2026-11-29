@@ -2,19 +2,23 @@
   "name": "wind-language",
   "displayName": "Wind Language",
   "description": "Syntax highlighting and live diagnostics for Wind (.wnd)",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "publisher": "DZ-RED",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/dz-red/Wind-Lang.git",
     "directory": "wind-vscode"
   },
+  "homepage": "https://github.com/dz-red/Wind-Lang/tree/main/wind-vscode#readme",
+  "bugs": { "url": "https://github.com/dz-red/Wind-Lang/issues" },
   "readme": "README.md",
   "icon": "images/icon.png",
   "engines": { "vscode": "^1.60.0" },
   "main": "./extension.js",
   "activationEvents": ["onLanguage:wind"],
   "categories": ["Programming Languages", "Linters"],
+  "keywords": ["wind", "wnd", "syntax highlighting", "freestanding"],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",

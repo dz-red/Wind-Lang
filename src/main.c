@@ -153,6 +153,10 @@ static int build_program(const Program *program, int gc_strings, int nlinks,
 #include "astparse.h"
 #include "astcodegen.h"
 #include "modules.h"
+#include "target.h"
+#include "targetcheck.h"
+#include "freestanding.h"
+#include "objectbuild.h"
 
 static int report_c_build_error(const Program *p, WindDiagnostics *diags, FILE *log) {
     char line[4096];
@@ -218,14 +222,24 @@ static void print_help(const char *prog) {
         "  %s --check --stdin --diag-json <file.wnd> check an editor buffer with its real path\n"
         "  %s --diag=compact|normal|learn <file.wnd> choose diagnostics (default: normal)\n"
         "  %s --explain W2001  explain a diagnostic code\n"
+        "  %s --hosted <file.wnd> select the hosted target (default)\n"
+        "  %s --freestanding --check <file.wnd> check types and ABI without running GCC\n"
+        "  %s --freestanding --target=x86_64-elf --check <file.wnd> select the freestanding ABI profile\n"
+        "  %s --freestanding --emit-c <file.wnd> write freestanding C to stdout\n"
+        "  %s --freestanding [--cc=<gcc>] [-o <file.o>] <file.wnd> build and audit an ELF object on Linux\n"
         "  %s --wgc <file.wnd> use WGC (the default on Linux)\n"
         "  %s --boehm <file.wnd> use the legacy Boehm collector\n"
         "  %s --help           this help\n",
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char *argv[]) {
     int run_after = 0, mode_ast = 0, mode_check = 0, from_stdin = 0;
+    int mode_emit_c = 0;
+    int collector_requested = 0;
+    const char *object_path = NULL, *object_compiler = NULL;
+    int invalid_object_options = 0;
+    WindTargetOptions target_options = {0};
     WindDiagnostics diags = {0};
     if (argc == 3 && !strcmp(argv[1], "--explain")) {
         if (wind_diag_explain(argv[2])) return 0;
@@ -240,12 +254,21 @@ int main(int argc, char *argv[]) {
     const char *input = NULL;
 
     for (int i = 1; i < argc; i++) {
+        if (wind_target_parse_option(&target_options, argv[i])) continue;
         if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--start") == 0) {
             run_after = 1;
         } else if (strcmp(argv[i], "--ast") == 0) {
             mode_ast = 1;
         } else if (strcmp(argv[i], "--check") == 0) {
             mode_check = 1;
+        } else if (!strcmp(argv[i], "--emit-c")) {
+            mode_emit_c = 1;
+        } else if (!strcmp(argv[i], "-o")) {
+            if (object_path || i + 1 == argc || !*argv[i + 1]) invalid_object_options = 1;
+            if (i + 1 < argc) object_path = argv[++i];
+        } else if (!strncmp(argv[i], "--cc=", 5)) {
+            if (object_compiler || !argv[i][5]) invalid_object_options = 1;
+            object_compiler = argv[i] + 5;
         } else if (strcmp(argv[i], "--stdin") == 0) {
             from_stdin = 1;
         } else if (strcmp(argv[i], "--diag-json") == 0) {
@@ -259,8 +282,10 @@ int main(int argc, char *argv[]) {
             diags.mode = DIAG_SIMPLE;
         } else if (strcmp(argv[i], "--wgc") == 0 || strcmp(argv[i], "--gc-strings") == 0) {
             gc_strings = 1;
+            collector_requested = 1;
         } else if (strcmp(argv[i], "--boehm") == 0) {
             gc_strings = 0;
+            collector_requested = 1;
         } else if (strcmp(argv[i], "--build") == 0) {
             /* build — теперь поведение по умолчанию; флаг принимаем для совместимости */
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -279,17 +304,16 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    if (invalid_object_options) {
+        wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_TARGET_PROFILE,
+            .message = "`-o` and `--cc` each require one nonempty value and cannot be repeated"});
+        return 1;
+    }
     if (!input) { print_help(argv[0]); return 1; }
     if ((from_stdin || diags.mode == DIAG_JSON) && (!mode_check || mode_ast || run_after)) {
         fputs("[wind] --stdin and --diag-json are only available with --check\n", stderr);
         return 1;
     }
-#ifdef _WIN32
-    if (gc_strings) {
-        fprintf(stderr, "[wind] --wgc is not available on Windows\n");
-        return 1;
-    }
-#endif
     current_file = input;
 
     Program prog = {0};
@@ -303,9 +327,66 @@ int main(int argc, char *argv[]) {
     }
     int ntok = 0;
     Token *toks = wind_lex(src->text, &ntok);
-    int ok = wind_parse(toks, ntok, &prog, &diags, src);
+    int ok = wind_parse(toks, ntok, &prog, &diags, src, target_options.mode);
     wind_tokens_free(toks, ntok);
-    if (!ok || !wind_load_modules(&prog, src, &diags) ||
+    if (!ok) goto failed;
+
+    WindBuildTarget target;
+    if (!wind_target_resolve(&target_options, prog.target, src, &diags, &target)) goto failed;
+    if ((object_path || object_compiler) &&
+        (target.mode != WIND_TARGET_FREESTANDING || mode_ast || mode_check || mode_emit_c)) {
+        wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_TARGET_FEATURE, .source = src,
+            .message = "`-o` and `--cc` are only available when building a freestanding object"});
+        goto failed;
+    }
+    if (mode_emit_c && (target.mode != WIND_TARGET_FREESTANDING || mode_ast || mode_check ||
+                        run_after || collector_requested)) {
+        wind_diag_emit(&diags, &(WindDiagnostic){
+            .code = WD_TARGET_FEATURE, .source = src,
+            .message = "`--emit-c` requires the freestanding target and cannot be combined with other build modes"
+        });
+        goto failed;
+    }
+    if (target.mode == WIND_TARGET_FREESTANDING) {
+        if (collector_requested || run_after) {
+            const char *message = run_after ? "`--start` is not available for the freestanding target" :
+                                             "garbage collector flags require the hosted target";
+            wind_diag_emit(&diags, &(WindDiagnostic){
+                .code = WD_TARGET_FEATURE, .source = src, .primary = prog.target.range, .message = message
+            });
+            goto failed;
+        }
+        if (mode_ast) {
+            printf("Target profile: %s (%s)\n", target.profile->name, target.profile->abi);
+            ast_dump_program(&prog, stdout);
+            goto done;
+        }
+        if (!wind_check_freestanding_unit(&prog, src, &diags, 0) ||
+            !wind_load_modules(&prog, src, &diags, target.mode) ||
+            !wind_check_freestanding_types(&prog, &diags, target.profile))
+            goto failed;
+        if (mode_check) goto done;
+        if (mode_emit_c) {
+            if (!wind_emit_freestanding_c(stdout, &prog, target.profile)) {
+                wind_diag_emit(&diags, &(WindDiagnostic){
+                    .code = WD_IO, .source = src, .message = "cannot write freestanding C to stdout"
+                });
+                goto failed;
+            }
+        } else if (!wind_build_object(&prog, target.profile, object_compiler, object_path, src, &diags)) {
+            goto failed;
+        }
+        goto done;
+    }
+#ifdef _WIN32
+    if (gc_strings) {
+        wind_diag_emit(&diags, &(WindDiagnostic){
+            .code = WD_TARGET_FEATURE, .source = src, .message = "`--wgc` is not available on Windows"
+        });
+        goto failed;
+    }
+#endif
+    if (!wind_load_modules(&prog, src, &diags, target.mode) ||
         !ast_resolve_c_imports(&prog, src, &diags)) goto failed;
 
     if (mode_ast) {
