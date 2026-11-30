@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -124,7 +126,7 @@ int wind_diag_explain(const char *code) {
             if (id == WD_INTERPOLATION)
                 puts("\n  Example:\n    str.title = \"Wind\"\n    terminal.paste -> \"=== ${title} ===\"");
             if (id == WD_C_IMPORT)
-                puts("\n  Example:\n    c.import <sqlite>\n    terminal.paste -> sqlite.version()");
+                puts("\n  Example:\n    c.import <math>\n    terminal.paste -> math.sqrt(81.0)");
             return 1;
         }
     }

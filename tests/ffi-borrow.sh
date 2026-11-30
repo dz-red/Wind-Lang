@@ -49,16 +49,16 @@ func transform(int.n) -> int
     end
 end
 func scale(frac.x) -> frac
-    return x * 2,0
+    return x * 2.0
 end
 func show(int.n) -> void
     terminal.paste -> n
 end
 int.nums[3]
 frac.reals[2]
-reals[1] = 2,5
+reals[1] = 2.5
 var count = borrow.wind_fill(int.nums)
-terminal.paste -> "${count} ${nums[2]} ${borrow.wind_last(reals)} ${borrow.wind_combined(nums, transform)} ${borrow.wind_map(scale, 2,5)}"
+terminal.paste -> "${count} ${nums[2]} ${borrow.wind_last(reals)} ${borrow.wind_combined(nums, transform)} ${borrow.wind_map(scale, 2.5)}"
 borrow.wind_visit(show, 7)
 EOF
 if ! "$wind" --check --diag=compact works.wnd > /dev/null 2> error; then

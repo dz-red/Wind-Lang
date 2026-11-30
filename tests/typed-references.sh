@@ -12,7 +12,7 @@ func square(int.x) -> int
 end
 int.n = 7
 var inferred = 3
-frac.rate = 2,9
+frac.rate = 2.9
 int.nums[1]
 nums[0] = 4
 terminal.paste -> "${square(n)} ${square(int.n)} ${int.inferred} ${int(rate)} ${int.nums[0]}"
@@ -30,7 +30,7 @@ reject() {
 }
 
 # Explicit prefix is checked even in a call whose type is already known.
-printf 'func f(int.x) -> int\n    return x\nend\nfrac.rate = 2,9\nint.y = f(int.rate)\n' > bad.wnd
+printf 'func f(int.x) -> int\n    return x\nend\nfrac.rate = 2.9\nint.y = f(int.rate)\n' > bad.wnd
 reject "typed reference 'int.rate': 'rate' has type 'frac'"
 printf 'terminal.paste -> "${str.missing}"\n' > bad.wnd
 reject "typed reference 'str.missing': variable 'missing' is not declared"

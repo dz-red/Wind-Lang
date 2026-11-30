@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_TARGET_H
 #define WIND_TARGET_H
 

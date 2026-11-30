@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_OBJECTBUILD_H
 #define WIND_OBJECTBUILD_H
 

@@ -9,7 +9,7 @@ cd "$tmp"
 mkdir bindings
 cp "$examples/bindings/math.windbind" bindings/
 printf '%s\n' 'c.import <math>' \
-    'terminal.paste -> "${math.pow(math.sqrt(4,0), 8,0)} ${math.sqrt(9,0)}"' > math.wnd
+    'terminal.paste -> "${math.pow(math.sqrt(4.0), 8.0)} ${math.sqrt(9.0)}"' > math.wnd
 
 if ! PATH=/nonexistent "$wind" --check --diag=compact math.wnd > /dev/null 2> error; then
     if grep -Fq 'automatic bindings require libclang' error; then

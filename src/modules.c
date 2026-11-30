@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,8 +59,6 @@ static int name_listed(char **list, int n, const char *name) {
     return 0;
 }
 
-
-
 static int load_one(Program *prog, const char *dir, const Import *import,
                     const WindSource *from, WindDiagnostics *diags, WindTargetMode target);
 
@@ -76,7 +76,7 @@ static int load_one(Program *prog, const char *dir, const Import *import,
                     const WindSource *from, WindDiagnostics *diags, WindTargetMode target) {
     const char *module = import->module;
     if (already_loaded(module)) return 1;
-    mark_loaded(module);                    /* метим ДО разбора: иначе a->b->a зациклится */
+    mark_loaded(module);
 
     char path[PATH_MAX_W];
     snprintf(path, sizeof path, "%s%s.wnd", dir, module);
@@ -134,7 +134,7 @@ static int load_one(Program *prog, const char *dir, const Import *import,
         }
 
         if (nfn < 128) fnames[nfn++] = s->as.func.name;
-        block_push(&prog->body, s);    /* владение переходит к prog */
+        block_push(&prog->body, s);
         sub.body.items[i] = NULL;
     }
 

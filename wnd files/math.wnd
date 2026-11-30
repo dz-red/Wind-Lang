@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 // Функция проверки на простоту //
 func is_prime(int.n) -> bool
     if int.n < 1
@@ -6,7 +8,7 @@ func is_prime(int.n) -> bool
     
     int.i = 2
     while int.i * int.i <= int.n
-        if int.n /% int.i == 0
+        if int.n % int.i == 0
             return false
         end if
         int.i = int.i + 1

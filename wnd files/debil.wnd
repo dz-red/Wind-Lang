@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 // Wind test program //
 
 func factorial(int.n) -> int
@@ -9,7 +11,7 @@ func factorial(int.n) -> int
 end
 
 func is_even(int.n) -> bool
-    return int.n /% 2 == 0
+    return int.n % 2 == 0
 end
 
 str.title = "Wind Language Test"

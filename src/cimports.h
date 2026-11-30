@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_CIMPORTS_H
 #define WIND_CIMPORTS_H
 
@@ -48,7 +50,6 @@ typedef struct {
     const char *name, *symbol;
     TokenKind result;
     int copy_string;
-    int legacy_symbol;
     int nargs;
     TokenKind args[WIND_C_MAX_PARAMS];
     unsigned char buffer_lengths[WIND_C_MAX_PARAMS];
@@ -66,7 +67,6 @@ typedef struct {
     const char *name, *header, *library;
     const char *runtime_header, *runtime_source;
     const WindCFunction *functions;
-    int legacy_link;
     const WindSource *source;
     WindRange header_range, library_range;
     int auto_header;
@@ -76,9 +76,6 @@ typedef struct {
     WindCSubscription *subscriptions;
 } WindCModule;
 
-extern const WindCModule wind_c_modules[];
-
-const WindCModule *wind_c_module(const char *name);
 const WindCFunction *wind_c_function(const WindCModule *module, const char *name);
 TokenKind wind_c_buffer_element(TokenKind type);
 int wind_c_byte_buffer(TokenKind type);

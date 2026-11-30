@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <string.h>
 
 #include "targetcheck.h"
@@ -635,7 +637,7 @@ static int abi_name(const char *name) {
         "printf", "fprintf", "snprintf", "puts", "putchar"
     };
     static const char *const prefixes[] = {
-        "_", "mem", "wind_f_", "wind_g_", "wind_gc", "wind_str", "wind_ffi_", "wind_sqlite_", "wgc_", "GC_"
+        "_", "mem", "wind_f_", "wind_g_", "wind_gc", "wind_str", "wind_ffi_", "wgc_", "GC_"
     };
     if (!*name) return 0;
     for (const char *c = name; *c; c++)

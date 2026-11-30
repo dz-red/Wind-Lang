@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_AST_H
 #define WIND_AST_H
 
@@ -41,7 +43,7 @@ struct Expr {
         long   ival;
         double fval;
         char  *sval;
-        struct { char **lits; Expr **exprs; WindRange *ranges; int n; } interp; /* n выражений, n+1 литералов */
+        struct { char **lits; Expr **exprs; WindRange *ranges; int n; } interp;
         char  *ident;
         struct { TokenKind type; char *name; } typed;
         struct { Expr *obj; char *field; } dot;
@@ -158,9 +160,9 @@ typedef struct {
     WindRange range;
 } WindTargetDecl;
 
-typedef struct { 
+typedef struct {
     WindTargetDecl target;
-    Block body; 
+    Block body;
     char *links[WIND_MAX_LINKS];
     WindRange first_link_range;
     int nlinks;
@@ -172,9 +174,9 @@ typedef struct {
 
 Expr *ast_int   (long v,   int line, int col);
 Expr *ast_frac  (double v, int line, int col);
-Expr *ast_str   (char *raw,int line, int col);  /* забирает владение raw */
+Expr *ast_str   (char *raw,int line, int col);
 Expr *ast_interp(char **lits, Expr **exprs, WindRange *ranges, int n, int line, int col);
-Expr *ast_ident (char *nm, int line, int col);  /* забирает владение nm  */
+Expr *ast_ident (char *nm, int line, int col);
 Expr *ast_typed (TokenKind t, char *nm, int line, int col);
 Expr *ast_dot   (Expr *obj, char *field, int line, int col);
 Expr *ast_call  (Expr *callee, Expr **args, int nargs, int line, int col);
@@ -196,10 +198,9 @@ void ast_free_block(Block *b);
 int ast_block_returns(const Block *block);
 void ast_free_program(Program *p);
 int ast_has_link(const Program *p, const char *name);
-int ast_has_c_import(const Program *p, const WindCModule *module);
 int ast_add_c_import(Program *p, const char *name, const WindSource *source, WindRange range);
 int ast_resolve_c_imports(Program *p, const WindSource *entry, WindDiagnostics *diags);
 
 void ast_dump_program(const Program *p, FILE *out);
 
-#endif /* WIND_AST_H */
+#endif

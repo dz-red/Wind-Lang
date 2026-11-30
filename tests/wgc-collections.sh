@@ -44,8 +44,8 @@ terminal.paste -> "${saved[0]} ${saved[1]}"
 terminal.paste -> "${joined} ${entries[label(0)]} ${entries[label(4)]} ${entries.len} ${len(words)} ${key_bytes}"
 
 int.list.nums = [1, 2]
-frac.list.fracs = [1,5, 2,5]
-dict[int,frac].numeric = [2: 3,5]
+frac.list.fracs = [1.5, 2.5]
+dict[int,frac].numeric = [2: 3.5]
 terminal.paste -> "${nums[1]} ${fracs[1]} ${numeric[2]}"
 EOF
 

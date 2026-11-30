@@ -77,7 +77,7 @@ EOF
 for mode in --wgc --boehm; do
     "$wind" "$mode" --diag=compact works.wnd
     test "$(WGC_STRESS=1 ./app)" = '0 42
-1 0 1
+1 0 true
 7 42'
     "$wind" "$mode" --diag=compact uneven.wnd
     status=0

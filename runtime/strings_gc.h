@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_STRINGS_GC_H
 #define WIND_STRINGS_GC_H
 
@@ -41,7 +43,6 @@ void wind_str_destroy(void);
 WindStrState wind_str_snapshot(void);
 void wind_str_unwind(WindStrState state);
 
-/* Кодоген GCC: cleanup срабатывает и при return, break и continue. */
 #define WIND_ROOT(slot, id, count, trace) \
     WindStrRoot _wind_root_##id __attribute__((cleanup(wind_str_root_leave))); \
     wind_str_root_enter(&_wind_root_##id, (slot), (count), (trace))

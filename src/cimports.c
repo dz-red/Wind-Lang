@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -5,7 +7,6 @@
 
 #include "cimports.h"
 #include "cheader.h"
-#include "../bindings/sqlite.inc"
 
 struct WindCOwnership {
     char *symbol;
@@ -24,19 +25,6 @@ struct WindCResource {
     TokenKind close_result;
     WindCResource *next;
 };
-
-const WindCModule wind_c_modules[] = {
-    {.name = "sqlite", .header = "sqlite3.h", .library = "sqlite3",
-     .runtime_header = "sqlite_ffi.h", .runtime_source = "sqlite_ffi.c",
-     .functions = sqlite_functions, .legacy_link = 1},
-    {0}
-};
-
-const WindCModule *wind_c_module(const char *name) {
-    for (const WindCModule *m = wind_c_modules; m->name; m++)
-        if (!strcmp(m->name, name)) return m;
-    return NULL;
-}
 
 const WindCFunction *wind_c_function(const WindCModule *module, const char *name) {
     for (const WindCFunction *f = module->functions; f->name; f++)
@@ -82,8 +70,6 @@ static const char *c_type(TokenKind type) {
         case TK_C_UCHAR_BUFFER: return "unsigned char *";
         case TK_C_CONST_UCHAR_BUFFER: return "const unsigned char *";
         case TK_C_SIZE: return "size_t";
-        case TK_C_SQLITE_DB: return "WindSqliteDb";
-        case TK_C_SQLITE_STMT: return "WindSqliteStmt";
         default: return "void";
     }
 }
@@ -710,8 +696,7 @@ static char *binding_path(const char *root, size_t n, const char *dir, const cha
 
 const WindCModule *wind_c_load(const char *name, const WindSource *entry,
                                const WindSource *source, WindRange range, WindDiagnostics *diags) {
-    const WindCModule *module = wind_c_module(name);
-    if (module) return module;
+    const WindCModule *module = NULL;
 
     char *paths[3];
     size_t n = 0;

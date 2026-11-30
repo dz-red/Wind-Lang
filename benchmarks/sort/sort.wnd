@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 global int.size = 8192
 global int.values[8192]
 
@@ -5,7 +7,7 @@ func fill()
     int.seed = 42
     for i in 0..size
         seed = seed * 25173 + 13849
-        seed = seed /% 65536
+        seed = seed % 65536
         values[i] = seed
     end
 end
@@ -26,7 +28,7 @@ func digest() -> int
     int.hash = 0
     for i in 0..size
         hash = hash * 31 + values[i]
-        hash = hash /% 65536
+        hash = hash % 65536
     end
     return hash
 end

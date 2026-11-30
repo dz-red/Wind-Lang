@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 
  // --- ECONOMIC FUNCTIONS //
 
@@ -135,7 +137,7 @@ for year in 1..13
         stability[i] = clamp(stability[i], 0, 100)
 
         // Global economic crisis //
-        if year /% 4 == 0
+        if year % 4 == 0
             gdp[i] = gdp[i] - gdp[i] / 20
             stability[i] = stability[i] - 3
 
@@ -144,7 +146,7 @@ for year in 1..13
         end if
 
         // Trade boom //
-        if year /% 3 == 0
+        if year % 3 == 0
             trade[i] = trade[i] + 5
             terminal.paste -> "TRADE BOOM: ${countries[i]}"
             total_events = total_events + 1

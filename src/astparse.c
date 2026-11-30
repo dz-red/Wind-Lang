@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <stdarg.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -90,7 +92,7 @@ static void expect_eol(P *p) {
 static void consume_end(P *p, TokenKind opener, const char *name) {
     expect(p, TK_KW_END, "end");
     if (cur(p) != TK_NEWLINE && cur(p) != TK_EOF) {
-        if (opener == TK_IDENT) { /* у http.serve нет отдельного токена */
+        if (opener == TK_IDENT) {
             if (cur(p) != TK_IDENT || strcmp(tok(p)->text, "http") != 0)
                 perr(p, "expected 'end' or 'end %s'", name);
             adv(p);
@@ -161,7 +163,6 @@ static Expr **parse_args(P *p, int *out_n) {
     return args;
 }
 
-/* [...] в позиции примари: пусто [] | dict [k:v,..] | list [a,..] | группа [e] */
 static Expr *parse_bracket(P *p) {
     Token *lb = tok(p);
     expect(p, TK_LBRACKET, "[");
@@ -259,7 +260,7 @@ typedef struct {
 
 static void advance_string_position(StringPosition *p, const char *to) {
     while (p->decoded < to) {
-        /* Экранированная пара занимает один байт после декодирования. */
+
         int bytes = *p->source == '\\' ? 2 : 1;
         for (int i = 0; i < bytes; i++) {
             if (*p->source++ == '\n') { p->line++; p->col = 1; }
@@ -280,7 +281,6 @@ static WindRange interp_range(StringPosition *p, const char *start, const char *
     return range;
 }
 
-/* Только ${…} начинает интерполяцию; одиночные скобки остаются текстом. */
 static Expr *parse_string_literal(P *p, const Token *literal) {
     const char *raw = literal->text;
     int line = literal->line, col = literal->col;
@@ -394,7 +394,7 @@ static Expr *parse_primary(P *p) {
         default:
             perr(p, "unexpected token in expression: %s", wind_token_kind_name(cur(p)));
     }
-    return NULL; /* недостижимо */
+    return NULL;
 }
 
 static Expr *parse_postfix(P *p) {
@@ -410,7 +410,7 @@ static Expr *parse_postfix(P *p) {
             e = ast_index(e, idx, lb->line, lb->col);
         } else if (cur(p) == TK_DOT) {
             adv(p);
-            const char *field;                        /* типы-keyword как имена аксессоров: .int()/.str()/.frac()/.bool() */
+            const char *field;
             if      (cur(p) == TK_KW_INT)  { field = "int";  adv(p); }
             else if (cur(p) == TK_KW_STR)  { field = "str";  adv(p); }
             else if (cur(p) == TK_KW_FRAC) { field = "frac"; adv(p); }
@@ -566,7 +566,6 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
     Token *nm = expect(p, TK_IDENT, "variable name");
     char *name = dup_s(nm->text);
 
-    /* трейлинг [idx]: либо размер массива (decl), либо запись элемента (assign) */
     if (cur(p) == TK_LBRACKET) {
         adv(p);
         Expr *idx = parse_expr(p);
@@ -691,7 +690,7 @@ static Stmt *parse_for(P *p, int line, int col) {
     Token *v = expect(p, TK_IDENT, "loop variable name");
     expect(p, TK_KW_IN, "in");
     Expr *first = parse_expr(p);
-    if (accept(p, TK_DOTDOT)) {                   /* for i in A..B — диапазон [A, B) */
+    if (accept(p, TK_DOTDOT)) {
         Expr *to = parse_expr(p); expect_eol(p);
         Block body = parse_block(p);
         consume_end(p, TK_KW_FOR, "for");
@@ -700,7 +699,7 @@ static Stmt *parse_for(P *p, int line, int col) {
         s->as.forr.from = first; s->as.forr.to = to; s->as.forr.body = body;
         return s;
     }
-    expect_eol(p);                                /* for v in coll — как loop */
+    expect_eol(p);
     Block body = parse_block(p);
     consume_end(p, TK_KW_FOR, "for");
     Stmt *s = ast_stmt(ST_LOOP, line, col);
@@ -1016,7 +1015,7 @@ static Stmt *parse_stmt(P *p) {
         default:
             perr(p, "unexpected statement start: %s", wind_token_kind_name(cur(p)));
     }
-    return NULL; /* недостижимо */
+    return NULL;
 }
 
 int wind_parse(Token *toks, int count, Program *out,

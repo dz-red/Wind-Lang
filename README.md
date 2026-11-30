@@ -1,14 +1,14 @@
-<img src="logos/wind_64x64.png" alt="" width="64" height="64" align="right">
+English | [Русский](README.ru.md)
 
 # Wind
 
-Wind — язык программирования со статической типизацией и выводом типов для `var`. Компилятор написан на C: он разбирает `.wnd`, генерирует C-код и вызывает GCC для сборки нативной программы. На Linux по умолчанию работает собственный сборщик мусора WGC.
+Wind is a statically typed language with type inference for `var`. Its compiler translates `.wnd` files to C and invokes GCC. Hosted is the default target; on Linux it uses Wind’s garbage collector (WGC) by default.
 
-[Справочник языка](LANGUAGE.md) · [Примеры](examples/) · [Расширение VS Code](wind-vscode/) · [Замеры WGC](benchmarks/wgc/)
+[Language reference (Russian)](LANGUAGE.md) · [Examples](examples/) · [VS Code extension](wind-vscode/)
 
-## Быстрый старт
+## Build and run
 
-На Linux для обычной сборки нужны GCC и `make`.
+On Linux, build the compiler with GCC and `make`. No binding files, third-party library headers, or Boehm GC are required for a basic build.
 
 ```sh
 git clone https://github.com/dz-red/Wind-Lang.git
@@ -16,7 +16,7 @@ cd Wind-Lang
 make
 ```
 
-Сохрани в `hello.wnd`:
+Save as `hello.wnd`:
 
 ```wnd
 func square(int.n) -> int
@@ -24,26 +24,28 @@ func square(int.n) -> int
 end
 
 var n = 7
-terminal.paste -> "Wind: ${n}² = ${square(n)}"
+terminal.paste -> "Wind: ${n} squared is ${square(n)}"
 ```
 
 ```console
 $ ./wind -s hello.wnd
-Wind: 7² = 49
+Wind: 7 squared is 49
 ```
 
-Блоки закрываются `end`, строки поддерживают интерполяцию `${…}`, дробные числа пишутся через запятую (`3,14`).
-
-| Команда | Что делает |
+| Command | Behavior |
 | --- | --- |
-| `./wind hello.wnd` | Генерирует `output_ast.c` и собирает `./app` |
-| `./wind -s hello.wnd` | Собирает и сразу запускает программу |
-| `./wind --check hello.wnd` | Проверяет код Wind без запуска GCC |
-| `./wind --check --diag=learn hello.wnd` | Показывает диагностику с пояснениями |
+| `./wind hello.wnd` | Generates `output_ast.c` and builds `app`. |
+| `./wind -s hello.wnd` | Builds and runs the program. |
+| `./wind --check hello.wnd` | Checks Wind code without invoking GCC. |
+| `./wind --check --diag=learn hello.wnd` | Shows diagnostics with explanations. |
 
-## C-библиотеки без ручных объявлений функций
+Blocks end with `end`. Fractional literals use a decimal point or exponent (`3.14`, `1.25e-2`); commas are separators. The remainder operator is `%`. Hosted prints `bool` values as `true` and `false`.
 
-Для простых сигнатур достаточно заголовка и имени библиотеки. Например, `bindings/math.windbind` рядом с `.wnd`:
+## C libraries
+
+The compiler does not ship built-in bindings. `c.import` loads a named `.windbind` file when a program requests it. Manual bindings work without libclang. For automatic bindings on Linux, install the libclang development headers before building Wind and the libclang shared library before using them. Building the Wind program also requires the headers and libraries named by its bindings.
+
+For example, put `bindings/math.windbind` beside the entry file:
 
 ```text
 header <math.h>
@@ -52,43 +54,25 @@ link "m"
 
 ```wnd
 c.import <math>
-
-terminal.paste -> math.pow(2,0, 8,0)
+terminal.paste -> math.pow(2.0, 8.0)
 ```
 
-Результат: `256`. На Linux автоматические привязки читают сигнатуры через libclang; GCC по-прежнему собирает программу и сверяет прототипы. Для сборки Wind с этой возможностью нужны заголовки libclang, для использования — сама библиотека. Старые привязки с явными `func` и встроенная SQLite-привязка работают без libclang.
+This prints `256`. See the [FFI reference](LANGUAGE.md#внешние-библиотеки) for signature checks, strings, buffers, resource ownership, and callbacks. The [math and zlib example](examples/ffi/main.wnd) also requires zlib development files.
 
-Простые структуры можно передавать по значению. Для указателей в `.windbind` явно задаются правила: как заимствовать строки и буферы, какие функции открывают и закрывают ресурс, когда C может вызывать Wind-функцию. Точные ограничения — в [разделе FFI](LANGUAGE.md#внешние-библиотеки).
+## Runtime and targets
 
-- [`examples/ffi/main.wnd`](examples/ffi/main.wnd) — вызовы math и zlib. Нужны libclang, заголовок и библиотека zlib.
-- [`examples/sqlite-query.wnd`](examples/sqlite-query.wnd) — открыть базу, передать параметры запросу и прочитать результат. Нужны заголовок и библиотека SQLite.
+On Linux, `--boehm` selects Boehm GC instead of WGC and requires its development headers and library. The Windows Hosted target uses Boehm GC. The compiler and runtime sources are in [`src/`](src/) and [`runtime/`](runtime/); regression tests are in [`tests/`](tests/).
 
-## Компилятор и рантайм
-
-```text
-.wnd → лексер → парсер → AST → output_ast.c → GCC + рантайм → ./app
-```
-
-- [`src/`](src/) — лексер, парсер, проверка типов, кодогенерация и диагностика.
-- [`runtime/`](runtime/) — WGC, строки, коллекции и нативные обвязки.
-- [`tests/`](tests/) — регрессии языка, компилятора, WGC и FFI.
-- [`wind-vscode/`](wind-vscode/) — подсветка `.wnd`, иконки и диагностика несохранённого кода.
-
-На Linux для обычных программ `libgc` не нужна. Флаг `--boehm` включает альтернативный сборщик и требует заголовки и библиотеку Boehm GC. Ветка Windows использует Boehm. Методика сравнения времени и памяти описана в [замерах WGC и Boehm](benchmarks/wgc/README.md).
-
-## Freestanding
-
-На Linux Wind также может собрать проверенный ELF-объект `x86_64-elf`
-без неявных зависимостей от системного рантайма:
+On Linux, the Freestanding target can build an audited `x86_64-elf` object with no implicit system runtime dependency:
 
 ```sh
 ./wind --target=x86_64-elf -o demo.o examples/freestanding/demo.wnd
 ```
 
-Режим включён директивой `target freestanding` в примере. Внешние
-вызовы задаются через `extern func`, точки входа из C/ASM —
-через `export func`. [Пример компоновки и запуска без libc](examples/freestanding/README.md).
+The example declares `target freestanding`. It uses `extern func` and `export func` to exchange calls with C or assembly. [Linking and running without libc](examples/freestanding/README.md) is a separate step.
 
-## Лицензия
+## Licensing
 
-[MIT](LICENSE) · Автор: [dz-red](https://github.com/dz-red)
+Project-owned compiler and runtime sources are [GPL-3.0-only](LICENSES/GPL-3.0-only.txt). Project-owned `.wnd` files are [MIT](LICENSES/MIT.txt). Separately licensed components keep their licenses; see [license scope and compiler output](LICENSE).
+
+Compiling with Wind does not itself change the license on the input. Generated C includes Wind support code, and Hosted builds also use Wind runtime code. There is no output or linking exception; do not assume generated C or binaries are exempt from GPL obligations.
