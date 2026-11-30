@@ -1,6 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "lexer.h"
 
 #include <ctype.h>
+#include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,7 +105,6 @@ static Token simple_tok(Lexer *l, TokenKind k, int start_line, int start_col) {
     return t;
 }
 
-/* Первый символ уже проверен. */
 static Token lex_ident(Lexer *l) {
     int sl = l->line, sc = l->col;
     int start = l->pos;
@@ -124,33 +127,45 @@ static Token lex_ident(Lexer *l) {
     return t;
 }
 
-/* Число. Может быть int или frac (с запятой как десятичным разделителем). */
 static Token lex_number(Lexer *l) {
     int sl = l->line, sc = l->col;
     int start = l->pos;
     while (isdigit((unsigned char)peek(l))) advance(l);
     int is_frac = 0;
-    if (peek(l) == ',' && isdigit((unsigned char)peek_at(l, 1))) {
+    if (peek(l) == '.' && isdigit((unsigned char)peek_at(l, 1))) {
         is_frac = 1;
         advance(l);
         while (isdigit((unsigned char)peek(l))) advance(l);
     }
 
-    int len = l->pos - start;
-    char buf[64];
-    int copy = len < (int)sizeof(buf) - 1 ? len : (int)sizeof(buf) - 1;
-    memcpy(buf, l->src + start, (size_t)copy);
-    buf[copy] = '\0';
+    if (peek(l) == 'e' || peek(l) == 'E') {
+        is_frac = 1;
+        advance(l);
+        if (peek(l) == '+' || peek(l) == '-') advance(l);
+        if (!isdigit((unsigned char)peek(l))) {
+            Token bad = simple_tok(l, TK_BAD, sl, sc);
+            bad.problem = "expected digits in numeric exponent";
+            return bad;
+        }
+        while (isdigit((unsigned char)peek(l))) advance(l);
+    }
 
     Token t;
     if (is_frac) {
-        /* '.' для strtod */
-        for (int i = 0; buf[i]; i++) if (buf[i] == ',') buf[i] = '.';
         t = simple_tok(l, TK_FRAC_LIT, sl, sc);
-        t.fval = strtod(buf, NULL);
+        char *end;
+        errno = 0;
+        t.fval = strtod(l->src + start, &end);
+        if (end != l->src + l->pos) {
+            t.kind = TK_BAD;
+            t.problem = "invalid fractional literal";
+        } else if (!isfinite(t.fval) || (t.fval == 0.0 && errno == ERANGE)) {
+            t.kind = TK_BAD;
+            t.problem = "fractional literal is out of range";
+        }
     } else {
         t = simple_tok(l, TK_INT_LIT, sl, sc);
-        t.ival = strtol(buf, NULL, 10);
+        t.ival = strtol(l->src + start, NULL, 10);
         for (int i = start; i < l->pos; i++) {
             unsigned digit = (unsigned)(l->src[i] - '0');
             if (t.magnitude > (UINT64_MAX - digit) / 10) {
@@ -174,7 +189,7 @@ static Token lex_string(Lexer *l) {
             advance(l);
             advance(l);
         } else if (peek(l) == '\n') {
-            /* Многострочные литералы — разрешаем (как в Wind было). */
+
             advance(l);
         } else {
             advance(l);
@@ -235,13 +250,13 @@ Token *wind_lex(const char *src, int *out_count) {
     int newline_pending = 0;
 
     while (peek(&l)) {
-        /* построчный комментарий: // до конца строки (\n не съедаем) */
+
         if (peek(&l) == '/' && peek_at(&l, 1) == '/') {
             advance(&l); advance(&l);
             while (peek(&l) && peek(&l) != '\n') advance(&l);
             continue;
         }
-        /* блочный комментарий C-стиля до ближайшей закрывающей пары (без вложенности) */
+
         if (peek(&l) == '/' && peek_at(&l, 1) == '*') {
             int sl = l.line, sc = l.col;
             advance(&l); advance(&l);
@@ -288,7 +303,6 @@ Token *wind_lex(const char *src, int *out_count) {
             continue;
         }
 
-        /* Двусимвольные операторы — проверяем первыми */
         if (c == '-' && peek_at(&l, 1) == '>') {
             advance(&l); advance(&l);
             emit(&l, simple_tok(&l, TK_ARROW, sl, sc)); continue;
@@ -296,10 +310,6 @@ Token *wind_lex(const char *src, int *out_count) {
         if (c == '.' && peek_at(&l, 1) == '.') {
             advance(&l); advance(&l);
             emit(&l, simple_tok(&l, TK_DOTDOT, sl, sc)); continue;
-        }
-        if (c == '/' && peek_at(&l, 1) == '%') {
-            advance(&l); advance(&l);
-            emit(&l, simple_tok(&l, TK_MOD, sl, sc)); continue;
         }
         if (c == '=' && peek_at(&l, 1) == '=') {
             advance(&l); advance(&l);
@@ -358,6 +368,7 @@ Token *wind_lex(const char *src, int *out_count) {
             case '-': k = TK_MINUS; break;
             case '*': k = TK_STAR; break;
             case '/': k = TK_SLASH; break;
+            case '%': k = TK_MOD; break;
             case '<': k = TK_LT; break;
             case '>': k = TK_GT; break;
         }
@@ -373,7 +384,6 @@ Token *wind_lex(const char *src, int *out_count) {
         emit(&l, bad);
     }
 
-    /* Финальный newline если файл им заканчивался */
     if (newline_pending) {
         emit(&l, simple_tok(&l, TK_NEWLINE, l.line, l.col));
     }
@@ -463,8 +473,6 @@ const char *wind_token_kind_name(TokenKind kind) {
         case TK_KW_USE: return "KW_USE";
         case TK_KW_TAKE: return "KW_TAKE";
         case TK_KW_FROM: return "KW_FROM";
-        case TK_C_SQLITE_DB: return "SQLITE_DB";
-        case TK_C_SQLITE_STMT: return "SQLITE_STMT";
         case TK_C_INT_BUFFER: return "INT_BUFFER";
         case TK_C_CONST_INT_BUFFER: return "CONST_INT_BUFFER";
         case TK_C_FRAC_BUFFER: return "FRAC_BUFFER";

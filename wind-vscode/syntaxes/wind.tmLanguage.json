@@ -111,8 +111,8 @@
         { "name": "storage.type.wnd", "match": "\\b(?:i32|u32|u8)(?=[ \\t]*\\.[ \\t]*[A-Za-z_][A-Za-z0-9_]*+(?![ \\t]*\\())" },
         { "name": "storage.type.wnd", "match": "\\b(?:int|frac|str|bool|list|array|dict|void)\\b" },
         { "name": "entity.name.function.call.wnd", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" },
-        { "name": "constant.numeric.wnd", "match": "\\b\\d+(?:,\\d+)?\\b" },
-        { "name": "keyword.operator.wnd", "match": "->|\\.\\.|/%|==|!=|<=|>=|&&|\\|\\||[+*/-]=|[=<>+*/-]" }
+        { "name": "constant.numeric.wnd", "match": "\\b[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?\\b" },
+        { "name": "keyword.operator.wnd", "match": "->|\\.\\.|==|!=|<=|>=|&&|\\|\\||[+*/-]=|[=<>+*/%-]" }
       ]
     }
   }

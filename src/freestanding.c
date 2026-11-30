@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <inttypes.h>
 #include <stdlib.h>
 
@@ -48,6 +50,9 @@ static void emit_operation(FILE *out, TokenKind type, TokenKind op, const char *
     if (wraps(type)) {
         narrow_start(out, type);
         fprintf(out, "(wind_u32)%s %s (wind_u32)%s))", left, c_op(op), right);
+    } else if (op == TK_PLUS || op == TK_MINUS || op == TK_STAR ||
+               op == TK_PLUS_EQ || op == TK_MINUS_EQ || op == TK_STAR_EQ) {
+        fprintf(out, "_wind_int('%c', %s, %s)", *c_op(op), left, right);
     } else {
         fprintf(out, "(%s %s %s)", left, c_op(op), right);
     }
@@ -79,9 +84,9 @@ static void emit_expr(FILE *out, const Expr *expr) {
                 emit_expr(out, expr->as.unary.e);
                 fputs(")))", out);
             } else {
-                fputs("(-(", out);
+                fputs("_wind_int('-', 0, ", out);
                 emit_expr(out, expr->as.unary.e);
-                fputs("))", out);
+                fputc(')', out);
             }
             break;
         case EX_BINARY: {
@@ -248,6 +253,7 @@ static void emit_source_line(FILE *out, const Stmt *stmt) {
 
 int wind_emit_freestanding_c(FILE *out, const Program *program, const WindTargetSpec *profile) {
     fprintf(out, "/* Wind Freestanding: %s */\n", profile->name);
+    fputs("/* Includes Wind support code licensed GPL-3.0-only, without an output exception. */\n", out);
     fputs("#if !defined(__x86_64__) || !defined(__ELF__)\n"
           "#error This Wind source requires the x86_64 ELF target\n"
           "#endif\n"
@@ -263,6 +269,7 @@ int wind_emit_freestanding_c(FILE *out, const Program *program, const WindTarget
           "sizeof(wind_u8) * __CHAR_BIT__ == 8 && (wind_u8)-1 > 0, "
           "\"Wind ABI integer types do not match GCC\");\n", out);
     wind_emit_signed32(out, "wind_i32", "wind_u32");
+    wind_emit_checked_int(out, 0);
     for (int i = 0; i < program->body.n; i++) {
         const Stmt *stmt = program->body.items[i];
         emit_source_line(out, stmt);

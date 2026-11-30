@@ -30,8 +30,8 @@ reject() {
 cat > project/main.wnd <<'EOF'
 c.import <math>
 c.import <math>
-frac.result = math.pow(2,0, 8,0)
-terminal.paste -> "${result} ${math.sqrt(9,0)} ${math.cos(0,0)} ${math.sin(0,0)}"
+frac.result = math.pow(2.0, 8.0)
+terminal.paste -> "${result} ${math.sqrt(9.0)} ${math.cos(0.0)} ${math.sin(0.0)}"
 EOF
 PATH=/nonexistent "$wind" --check project/main.wnd
 test ! -e output_ast.c
@@ -69,7 +69,7 @@ cp project/bindings/math.windbind "$tmp/home/.local/share/wind/bindings/home_mat
 cat > project/helper.wnd <<'EOF'
 c.import <home_math>
 func result() -> frac
-    return home_math.sqrt(9,0)
+    return home_math.sqrt(9.0)
 end
 EOF
 printf '%s\n' 'use helper' 'terminal.paste -> result()' > project/module.wnd
@@ -79,7 +79,7 @@ test "$(./app)" = 3
 printf '%s\n' 'c.import <math>' 'terminal.paste -> math.sqrt(9)' > project/bad.wnd
 reject --check --diag=compact project/bad.wnd
 grep -F 'argument 1 of `math.sqrt()` expects `frac`, found `int`' error
-printf '%s\n' 'c.import <math>' 'terminal.paste -> math.pow(2,0)' > project/bad.wnd
+printf '%s\n' 'c.import <math>' 'terminal.paste -> math.pow(2.0)' > project/bad.wnd
 reject --check --diag=compact project/bad.wnd
 grep -F '`math.pow()` expects 2 argument(s), got 1' error
 

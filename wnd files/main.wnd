@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 // Wind - пример неверного кода и стактрейс//
 str.list.canvas = []
 

@@ -43,13 +43,13 @@ link "m"
 EOF
 cat > works.wnd <<'EOF'
 c.import <records>
-var point = records.make_point(4, 2,5)
+var point = records.make_point(4, 2.5)
 var copy = point
 copy.x = 40
 copy = records.move_point(copy, 2)
 var other = records.make_other()
 other.x = point.x
-var u8 = records.make_point(0, 0,0)
+var u8 = records.make_point(0, 0.0)
 u8.x = 11
 terminal.paste -> "${point.x} ${copy.x} ${copy.y} ${records.move_point(point, 1).x} ${records.other_x(other)} ${u8.x}"
 EOF
@@ -72,12 +72,12 @@ reject() {
     test "$status" -eq 1
     grep -F "$2" error
 }
-printf '%s\n' 'c.import <records>' 'var point = records.make_point(4, 2,5)' > prefix.wnd
+printf '%s\n' 'c.import <records>' 'var point = records.make_point(4, 2.5)' > prefix.wnd
 cp prefix.wnd bad.wnd
 printf '%s\n' 'terminal.paste -> point.z' >> bad.wnd
 reject --check 'has no field `z`'
 cp prefix.wnd bad.wnd
-printf '%s\n' 'point.x = 2,5' >> bad.wnd
+printf '%s\n' 'point.x = 2.5' >> bad.wnd
 reject --check 'C record field assignment requires'
 cp prefix.wnd bad.wnd
 printf '%s\n' 'point = records.make_other()' >> bad.wnd

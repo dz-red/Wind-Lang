@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #if defined(WIND_GC_PROFILE) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -48,7 +50,7 @@ struct WindGcBlock {
     struct WindGcBlock *indexed_next;
     WindGcTrace trace;
     bool marked;
-    struct WindGcBlock *pending_next; /* стек обхода поверх уже выделенных записей */
+    struct WindGcBlock *pending_next;
     struct WindGcPage *page;
 };
 
@@ -229,7 +231,7 @@ static size_t finish_collection(MarkState *state, uint64_t start) {
     size_t released = 0;
     if (state->gc->capacity)
         memset(state->gc->index, 0, state->gc->capacity * sizeof *state->gc->index);
-    /* link указывает на саму ссылку на текущий блок: head или поле next. */
+
     struct WindGcBlock **link = &state->gc->head;
     while (*link) {
         struct WindGcBlock *block = *link;

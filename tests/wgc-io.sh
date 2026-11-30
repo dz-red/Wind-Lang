@@ -26,7 +26,7 @@ frac.root = sqrt(81)
 terminal.paste -> root
 EOF
 
-expected='1
+expected='true
 a long string for buffer growth
 {"name":"a long string for buffer growth"}
 ["foo","a long string for buffer growth"]

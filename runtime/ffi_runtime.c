@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "ffi_runtime.h"
 
 #include <limits.h>

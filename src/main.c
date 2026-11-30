@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -287,7 +289,7 @@ int main(int argc, char *argv[]) {
             gc_strings = 0;
             collector_requested = 1;
         } else if (strcmp(argv[i], "--build") == 0) {
-            /* build — теперь поведение по умолчанию; флаг принимаем для совместимости */
+
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_help(argv[0]);
             return 0;

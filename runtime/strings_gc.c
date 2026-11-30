@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include "strings_gc.h"
 #include "gc.h"
 
@@ -49,7 +51,7 @@ void wind_str_temps_leave(WindStrTemps *scope) {
     while (scope->head) {
         struct WindStrTemp *temp = scope->head;
         scope->head = temp->next;
-        free(temp); /* только запись о корне, не сама строка */
+        free(temp);
     }
     temps = scope->prev;
 }

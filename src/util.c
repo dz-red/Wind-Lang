@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,8 +14,7 @@ void strip_comments(char *line) {
     char *src = line, *dst = line;
     int in_q = 0;
     while (*src) {
-        /* Внутри строкового литерала не парсим '//' как комментарий —
-         * иначе URL'ы вроде "https://x" ломают парсер. */
+
         if (!in_comment && *src == '"') {
             in_q = !in_q;
             *dst++ = *src++;

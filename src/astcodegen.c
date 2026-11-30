@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <setjmp.h>
 #include <inttypes.h>
 #include <stdarg.h>
@@ -7,19 +9,19 @@
 
 #include "astcodegen.h"
 #include "fixedint.h"
+#include "hostedcheck.h"
 
 typedef enum {
-    WT_INT, WT_FRAC, WT_STR, WT_VOID, WT_BOOL, WT_JSON, WT_SQLITE_DB, WT_SQLITE_STMT, WT_UNKNOWN,
+    WT_INT, WT_FRAC, WT_STR, WT_VOID, WT_BOOL, WT_JSON, WT_UNKNOWN,
     WT_I32, WT_U32, WT_U8,
     WT_C_RECORD_BASE = 256, WT_C_RESOURCE_BASE = 512
 } WType;
 
 typedef enum { CK_SCALAR, CK_ARRAY, CK_LIST, CK_DICT } CKind;
-typedef struct { CKind ck; WType elem; WType key; } VType;  /* elem: тип элемента/значения; key: ключ dict */
+typedef struct { CKind ck; WType elem; WType key; } VType;
 static VType vt_scalar(WType t) { VType v; v.ck = CK_SCALAR; v.elem = t; v.key = WT_UNKNOWN; return v; }
 
-typedef struct { char name[64]; VType vt; } Sym;
-typedef struct { char name[64]; const Stmt *stmt; } FuncSig;
+typedef struct { const char *name; VType vt; } Sym;
 
 static jmp_buf  cg_jb;
 static WindDiagnostics *cg_diags;
@@ -36,12 +38,13 @@ static int cg_nresources;
 static const WindCResource *cg_resources[256];
 
 static Sym      g_glob[256]; static int g_nglob;
-static Sym      g_loc[256];  static int g_nloc;     /* сбрасывается на каждую функцию/main */
-static FuncSig  g_func[256]; static int g_nfunc;
-static int      g_rep_id;                            /* уникальные счётчики repeat-циклов */
+static Sym      g_loc[256];  static int g_nloc;
+static int g_scope;
+static const Stmt *g_func[256]; static int g_nfunc;
+static int      g_rep_id;
 static int      g_gc_strings, g_in_main, g_gc_id, g_volatile;
 
-static void cg_fail(const char *fmt, ...) {
+static _Noreturn void cg_fail(const char *fmt, ...) {
     char message[256];
     va_list ap; va_start(ap, fmt);
     vsnprintf(message, sizeof message, fmt, ap);
@@ -61,11 +64,11 @@ static void cg_at(const Stmt *s) {
 
 static void sym_add(Sym *arr, int *n, const char *name, VType vt) {
     if (*n >= 256) cg_fail("too many variables");
-    snprintf(arr[*n].name, sizeof arr[*n].name, "%s", name);
+    arr[*n].name = name;
     arr[*n].vt = vt; (*n)++;
 }
-static int local_declared(const char *name) {
-    for (int i = g_nloc - 1; i >= 0; i--) if (!strcmp(g_loc[i].name, name)) return 1;
+static int local_declared(const char *name, int first) {
+    for (int i = g_nloc - 1; i >= first; i--) if (!strcmp(g_loc[i].name, name)) return 1;
     return 0;
 }
 static VType var_vtype(const char *name) {
@@ -78,12 +81,11 @@ static WType var_type(const char *name) {
     return v.ck == CK_SCALAR ? v.elem : WT_UNKNOWN;
 }
 static const Stmt *find_func(const char *name) {
-    for (int i = 0; i < g_nfunc; i++) if (!strcmp(g_func[i].name, name)) return g_func[i].stmt;
+    for (int i = 0; i < g_nfunc; i++) if (!strcmp(g_func[i]->as.func.name, name)) return g_func[i];
     return NULL;
 }
 
 static WType native_ret(const char *name) {
-    if (!g_gc_strings) return WT_UNKNOWN;
     static const char *names[] = {
         "acos", "asin", "atan", "atan2", "ceil", "cos", "exp", "fabs", "floor",
         "fmod", "hypot", "log", "log10", "pow", "round", "sin", "sqrt", "tan"
@@ -103,8 +105,6 @@ static WType wt_base(TokenKind t) {
         case TK_KW_STR:  return WT_STR;
         case TK_KW_BOOL: return WT_BOOL;
         case TK_KW_VOID: return WT_VOID;
-        case TK_C_SQLITE_DB: return WT_SQLITE_DB;
-        case TK_C_SQLITE_STMT: return WT_SQLITE_STMT;
         default:         return WT_UNKNOWN;
     }
 }
@@ -146,13 +146,6 @@ static int fixed(WType type) {
     return fixed_token(type) != TK_BAD;
 }
 
-static int fixed_signature(const Stmt *func) {
-    if (wind_fixed_type(func->as.func.ret)) return 1;
-    for (int i = 0; i < func->as.func.nparams; i++)
-        if (wind_fixed_type(func->as.func.params[i].type)) return 1;
-    return 0;
-}
-
 static const WindCRecord *record_of(WType type) {
     return type >= WT_C_RECORD_BASE && type < WT_C_RESOURCE_BASE ? cg_records[type - WT_C_RECORD_BASE] : NULL;
 }
@@ -171,13 +164,10 @@ static const char *wind_type_name(WType t) {
         case WT_BOOL: return "bool";
         case WT_JSON: return "json";
         case WT_VOID: return "void";
-        case WT_SQLITE_DB: return "sqlite.connection";
-        case WT_SQLITE_STMT: return "sqlite.statement";
         default:      return "unknown";
     }
 }
 
-/* Префикс проверяет тип из таблицы имён, а не заменяет его. */
 static VType typed_ref_name(WType prefix, const char *name) {
     VType v = var_vtype(name);
     if (v.elem == WT_UNKNOWN)
@@ -222,8 +212,6 @@ static const char *ctype(WType t) {
         case WT_STR:  return "char*";
         case WT_JSON: return "_wj*";
         case WT_VOID: return "void";
-        case WT_SQLITE_DB: return "WindSqliteDb";
-        case WT_SQLITE_STMT: return "WindSqliteStmt";
         default: cg_fail("unknown type in codegen"); return "?";
     }
 }
@@ -241,7 +229,7 @@ static WType infer_as(const Expr *e, WType expected);
 static void emit_expr_as(FILE *o, const Expr *e, WType expected);
 
 static int handle_type(WType type) {
-    return type == WT_SQLITE_DB || type == WT_SQLITE_STMT || type >= WT_C_RESOURCE_BASE;
+    return type >= WT_C_RESOURCE_BASE;
 }
 
 static void reject_handle_type(WType type, const char *context) {
@@ -286,15 +274,8 @@ static const WindCFunction *imported_c_function(const Expr *callee) {
             module = cg_program->c_imports[i].binding;
             break;
         }
-    if (!module) module = wind_c_module(receiver->as.ident);
     if (!module) return NULL;
     char message[256], suggestion[128];
-    if (!ast_has_c_import(cg_program, module)) {
-        if (var_vtype(receiver->as.ident).elem != WT_UNKNOWN) return NULL;
-        snprintf(message, sizeof message, "C binding `%s` is not imported", module->name);
-        snprintf(suggestion, sizeof suggestion, "Add `c.import <%s>` at the top level.", module->name);
-        c_call_error(callee, message, suggestion);
-    }
     WindRange range = cg_interp_range.line ? cg_interp_range :
         (WindRange){.line = callee->line, .col = callee->col};
     unsigned before = cg_diags->count;
@@ -306,19 +287,6 @@ static const WindCFunction *imported_c_function(const Expr *callee) {
     snprintf(suggestion, sizeof suggestion, "This binding provides `%s.%s()`.",
              module->name, module->functions[0].name);
     c_call_error(callee, message, suggestion);
-}
-
-static int legacy_c_link(const WindCModule *module) {
-    return module->legacy_link && ast_has_link(cg_program, module->library);
-}
-
-static const WindCFunction *legacy_c_function(const char *name) {
-    for (const WindCModule *m = wind_c_modules; m->name; m++) {
-        if (!legacy_c_link(m)) continue;
-        for (const WindCFunction *f = m->functions; f->name; f++)
-            if (f->legacy_symbol && !strcmp(f->symbol, name)) return f;
-    }
-    return NULL;
 }
 
 static int is_integer_literal(const Expr *e) {
@@ -354,6 +322,72 @@ static int integer_type(WType type) {
     return fixed(type) || type == WT_INT || type == WT_BOOL;
 }
 
+static int legacy_int(WType type) {
+    return type == WT_INT || type == WT_BOOL;
+}
+
+static int checked_op(TokenKind op) {
+    return wrap_operator(op) || op == TK_SLASH || op == TK_MOD;
+}
+
+static int legacy_literal(const Expr *e, int64_t *value) {
+    int negative = e->kind == EX_UNARY && e->as.unary.op == TK_MINUS;
+    if (negative) {
+        e = e->as.unary.e;
+        while (e->kind == EX_GROUP) e = e->as.group.inner;
+    }
+    if (e->kind != EX_INT) return 0;
+    if (e->integer.is_bool) {
+        *value = negative ? -e->as.ival : e->as.ival;
+    } else if (!wind_integer_value(TK_KW_INT, e, negative, value)) {
+        cg_fail("integer literal does not fit in `int`");
+    }
+    return 1;
+}
+
+static int64_t array_constant(const Expr *e) {
+    int64_t a, b, value;
+    if (legacy_literal(e, &value)) return value;
+    if (e->kind == EX_GROUP) return array_constant(e->as.group.inner);
+    if (e->kind == EX_UNARY) {
+        value = -array_constant(e->as.unary.e);
+    } else if (e->kind == EX_BINARY) {
+        TokenKind op = e->as.binary.op;
+        a = array_constant(e->as.binary.l);
+        if ((op == TK_AND && !a) || (op == TK_OR && a)) return !!a;
+        b = array_constant(e->as.binary.r);
+        switch (op) {
+            case TK_PLUS: value = a + b; break;
+            case TK_MINUS: value = a - b; break;
+            case TK_STAR: value = a * b; break;
+            case TK_SLASH: case TK_MOD:
+                if (!b) cg_fail("integer division by zero in array size");
+                if (a == INT32_MIN && b == -1)
+                    cg_fail("integer overflow in array size");
+                value = op == TK_SLASH ? a / b : a % b;
+                break;
+            case TK_EQ: return a == b;
+            case TK_NEQ: return a != b;
+            case TK_LT: return a < b;
+            case TK_LE: return a <= b;
+            case TK_GT: return a > b;
+            case TK_GE: return a >= b;
+            case TK_AND: case TK_OR: return !!b;
+            default: cg_fail("array size requires a constant integer expression");
+        }
+    } else {
+        cg_fail("array size requires a constant integer expression");
+    }
+    if (value < INT32_MIN || value > INT32_MAX) cg_fail("integer overflow in array size");
+    return value;
+}
+
+static int64_t array_size(const Expr *e) {
+    int64_t size = array_constant(e);
+    if (size <= 0) cg_fail("array size must be positive");
+    return size;
+}
+
 static WType infer_binary(const Expr *e, WType expected, WType *lt, WType *rt) {
     TokenKind op = e->as.binary.op;
     const Expr *l = e->as.binary.l, *r = e->as.binary.r;
@@ -380,6 +414,8 @@ static WType infer_binary(const Expr *e, WType expected, WType *lt, WType *rt) {
         default: break;
     }
     if (op == TK_PLUS && (*lt == WT_STR || *rt == WT_STR)) return WT_STR;
+    if (op == TK_MOD && (!legacy_int(*lt) || !legacy_int(*rt)))
+        cg_fail("remainder requires integer operands");
     if (*lt == WT_FRAC || *rt == WT_FRAC) return WT_FRAC;
     return WT_INT;
 }
@@ -389,7 +425,7 @@ static WType infer_as(const Expr *e, WType expected) {
     int64_t literal;
     if (fixed_literal(e, expected, &literal)) return expected;
     switch (e->kind) {
-        case EX_INT:    return WT_INT;
+        case EX_INT:    return e->integer.is_bool ? WT_BOOL : WT_INT;
         case EX_FRAC:   return WT_FRAC;
         case EX_STR:    return WT_STR;
         case EX_INTERP: return WT_STR;
@@ -399,7 +435,10 @@ static WType infer_as(const Expr *e, WType expected) {
             return v.ck == CK_SCALAR ? v.elem : WT_UNKNOWN;
         }
         case EX_GROUP:  return infer_as(e->as.group.inner, expected);
-        case EX_UNARY:  return infer_as(e->as.unary.e, expected);
+        case EX_UNARY: {
+            WType type = infer_as(e->as.unary.e, expected);
+            return type == WT_BOOL ? WT_INT : type;
+        }
         case EX_BINARY: {
             WType lt, rt;
             return infer_binary(e, expected, &lt, &rt);
@@ -476,8 +515,6 @@ static WType infer_as(const Expr *e, WType expected) {
                 if (!strcmp(c->as.ident, "len")) return WT_INT;
                 WType t = func_ret(c->as.ident);
                 if (t != WT_UNKNOWN) return t;
-                const WindCFunction *binding = legacy_c_function(c->as.ident);
-                if (binding) return wt_base(binding->result);
                 if (var_vtype(c->as.ident).elem == WT_UNKNOWN) {
                     WType cast = wt_base(wind_fixed_integer_type(c->as.ident));
                     if (fixed(cast)) return cast;
@@ -486,12 +523,14 @@ static WType infer_as(const Expr *e, WType expected) {
             }
             return WT_UNKNOWN;
         }
-        default: return WT_UNKNOWN;  /* list/dict — считаются отдельно */
+        default: return WT_UNKNOWN;
     }
 }
 
-static int numeric(WType t) {
-    return t == WT_INT || t == WT_FRAC || t == WT_BOOL;
+static int value_compatible(WType want, WType have) {
+    return want == have || (want == WT_FRAC && legacy_int(have)) ||
+           (want == WT_INT && have == WT_BOOL) ||
+           (want == WT_BOOL && (have == WT_INT || have == WT_FRAC));
 }
 
 static WType infer(const Expr *e) {
@@ -502,12 +541,15 @@ static void check_return(const Stmt *s) {
     if (!cg_func) return;
     WType want = wt_base(cg_func->as.func.ret);
     WType have = s->as.ret.value ? infer_as(s->as.ret.value, want) : WT_VOID;
-    if ((have == WT_UNKNOWN && !fixed(want)) || have == want || (numeric(want) && numeric(have))) return;
+    if (want == WT_VOID ? !s->as.ret.value : value_compatible(want, have)) return;
 
     const char *expected = wind_type_name(want), *actual = wind_type_name(have);
     char message[256], expected_label[48], actual_label[48], note[192];
-    snprintf(message, sizeof message, "expected `%s`, found `%s` in function `%.140s`",
-             expected, actual, cg_func->as.func.name);
+    if (want == WT_VOID)
+        snprintf(message, sizeof message, "a void function cannot return a value");
+    else
+        snprintf(message, sizeof message, "expected `%s`, found `%s` in function `%.140s`",
+                 expected, actual, cg_func->as.func.name);
     snprintf(expected_label, sizeof expected_label, "expected `%s`", expected);
     snprintf(actual_label, sizeof actual_label, "found `%s`", actual);
     snprintf(note, sizeof note, "function `%.120s` declares a return type of `%s`", cg_func->as.func.name, expected);
@@ -532,7 +574,24 @@ static void check_return(const Stmt *s) {
 
 static void emit_expr(FILE *o, const Expr *e);
 
-/* экранирование тела C-строки (без обрамляющих кавычек); dbl_pct — удваивать '%' */
+static void check_collection_value(WType want, WType have, const char *role) {
+    if (!strcmp(role, "list element")) reject_handle_type(have, "as list elements");
+    if (!value_compatible(want, have))
+        cg_fail("%s: expected `%s`, found `%s`", role, wind_type_name(want), wind_type_name(have));
+}
+
+static void check_index(const Expr *index, CKind kind) {
+    WType type = infer(index);
+    if (!(kind == CK_ARRAY ? integer_type(type) : legacy_int(type)))
+        cg_fail("collection index: expected an integer, found `%s`", wind_type_name(type));
+}
+
+static void emit_collection_value(FILE *o, WType type, const Expr *e) {
+    if (type == WT_BOOL) fputs("!!(", o);
+    emit_expr_as(o, e, type);
+    if (type == WT_BOOL) fputc(')', o);
+}
+
 static void emit_c_chars(FILE *o, const char *s, int dbl_pct) {
     for (const char *p = s ? s : ""; *p; p++) {
         switch (*p) {
@@ -554,28 +613,27 @@ static const char *interp_spec(WType t) {
     switch (t) {
         case WT_I32: return "%lld";
         case WT_U32: case WT_U8: return "%llu";
-        case WT_INT: case WT_BOOL: return "%d";
+        case WT_INT: return "%d";
         case WT_FRAC: return "%g";
-        case WT_STR:  return "%s";
+        case WT_STR: case WT_BOOL: return "%s";
         default: return NULL;
     }
 }
 
-/* упаковка выражения типа t в uint64 для рантайма словарей.
- * dup_str=1 — строковый ключ копируется (словарь владеет копией). */
-static void emit_dict_pack(FILE *o, WType t, const Expr *e, int dup_str) {
+static void emit_dict_pack(FILE *o, WType t, const Expr *e, int dup_str, const char *role) {
     reject_handle(e, "as dictionary keys or values");
-    reject_fixed(e, "as dictionary keys or values");
+    check_collection_value(t, infer(e), role);
     if (t == WT_STR) {
         fputs(dup_str ? "(uint64_t)(uintptr_t)wstr_dup(" : "(uint64_t)(uintptr_t)(", o);
-        emit_expr(o, e); fputc(')', o);
     } else if (t == WT_FRAC) {
-        fputs("_wd_packf(", o); emit_expr(o, e); fputc(')', o);
+        fputs("_wd_packf(", o);
     } else {
-        fputs("(uint64_t)(", o); emit_expr(o, e); fputc(')', o);
+        fputs("(uint64_t)(", o);
     }
+    emit_collection_value(o, t, e);
+    fputc(')', o);
 }
-/* открывающая часть распаковки uint64 -> тип t (закрывается одной ')') */
+
 static void emit_unpack_open(FILE *o, WType t) {
     if (t == WT_STR)       fputs("(char*)(uintptr_t)(", o);
     else if (t == WT_FRAC) fputs("_wd_unpackf(", o);
@@ -598,6 +656,7 @@ static const char *binop_c(TokenKind op) {
 static void emit_var_ref(FILE *o, const Expr *e, int read) {
     const char *name = e->kind == EX_TYPED ? e->as.typed.name : e->as.ident;
     VType t = e->kind == EX_TYPED ? typed_ref(e) : var_vtype(name);
+    if (t.elem == WT_UNKNOWN) cg_fail("variable '%s' is not declared", name);
     if (g_gc_strings && read && (t.ck == CK_LIST || t.ck == CK_DICT ||
                                 (t.ck == CK_SCALAR && (t.elem == WT_STR || t.elem == WT_JSON))))
         fprintf(o, "WIND_STR_KEEP(%s)", name);
@@ -781,7 +840,7 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
                 c_call_error(arg, "C byte buffer requires a named `int` or `frac` array", NULL);
             if (!bytes && (v.ck != CK_ARRAY || v.elem != wt_base(elem)))
                 c_call_error(arg, "C buffer requires a named array of the matching element type", NULL);
-            if (g_volatile && local_declared(var))
+            if (g_volatile && var && local_declared(var, 0))
                 c_call_error(arg, "local arrays in a function with `try` cannot be borrowed by C", NULL);
             continue;
         }
@@ -794,7 +853,6 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
             c_call_error(arg, message, NULL);
         }
     }
-    int external = binding->range.line != 0;
     int sub = binding->subscription ? subscription_index(binding->subscription, NULL) : -1;
     int wrapped = has_callback || has_resources || sub >= 0;
     if (wrapped) {
@@ -824,9 +882,8 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
         if (binding->result != TK_KW_VOID) fputs("__auto_type _wind_cb_result = ", o);
     }
     if (binding->result_resource) fputs("wind_ffi_open(", o);
-    if (binding->copy_string) fputs(external ? "_wind_copy_cstr(" : "wstr_dup(", o);
-    if (external) fprintf(o, "(%s)(", binding->symbol);
-    else fprintf(o, "%s(", binding->symbol);
+    if (binding->copy_string) fputs("_wind_copy_cstr(", o);
+    fprintf(o, "(%s)(", binding->symbol);
     for (int i = 0; i < binding->nargs; i++) {
         if (i) fputs(", ", o);
         if (source_buffers[i]) {
@@ -850,10 +907,7 @@ static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
         WType type = c_value_type(TK_C_RESOURCE, NULL, binding->result_resource);
         fprintf(o, ", %u, \"%s\")", (unsigned)type, binding->symbol);
     }
-    if (binding->copy_string) {
-        if (external) fprintf(o, ", \"%s\"", binding->symbol);
-        fputc(')', o);
-    }
+    if (binding->copy_string) fprintf(o, ", \"%s\")", binding->symbol);
     if (wrapped) {
         fputs("; ", o);
         if (sub >= 0) {
@@ -904,9 +958,12 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
         fprintf(o, "((%s)(%" PRId64 "LL))", ctype(expected), literal);
         return;
     }
+    if (legacy_literal(e, &literal)) {
+        fprintf(o, "((int)%" PRId64 "LL)", literal);
+        return;
+    }
     switch (e->kind) {
-        case EX_INT:   fprintf(o, "%ld", e->as.ival); break;
-        case EX_FRAC:  fprintf(o, "%.17g", e->as.fval); break;
+        case EX_FRAC:  fprintf(o, "%a", e->as.fval); break;
         case EX_STR:   emit_c_string(o, e->as.sval); break;
         case EX_INTERP: {
             int n = e->as.interp.n;
@@ -927,7 +984,9 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 cg_interp_range = outer.line ? outer : e->as.interp.ranges[i];
                 fputs(", ", o);
                 WType pt = infer(e->as.interp.exprs[i]);
-                if (pt == WT_INT || pt == WT_BOOL) {
+                if (pt == WT_BOOL) {
+                    fputs("_wind_bool_text(", o); emit_expr(o, e->as.interp.exprs[i]); fputc(')', o);
+                } else if (pt == WT_INT) {
                     fputs("(int)(", o); emit_expr(o, e->as.interp.exprs[i]); fputc(')', o);
                 } else if (fixed(pt)) {
                     fprintf(o, "(%s long long)(", pt == WT_I32 ? "signed" : "unsigned");
@@ -955,8 +1014,8 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 fputs(")))", o);
                 break;
             }
-            fputc('(', o);
-            fputs(e->as.unary.op == TK_MINUS ? "-" : "", o);
+            if (legacy_int(type)) fputs("_wind_int('-', 0, ", o);
+            else fputs("(-", o);
             emit_expr(o, e->as.unary.e);
             fputc(')', o);
             break;
@@ -983,6 +1042,14 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 emit_expr(o, e->as.binary.l); fputs(", ", o);
                 emit_expr(o, e->as.binary.r);
                 fprintf(o, ") %s 0)", op == TK_EQ ? "==" : "!=");
+                break;
+            }
+            if (checked_op(op) && legacy_int(lt) && legacy_int(rt)) {
+                fputs("({ int _wind_l = ", o);
+                emit_expr(o, e->as.binary.l);
+                fputs("; int _wind_r = ", o);
+                emit_expr(o, e->as.binary.r);
+                fprintf(o, "; _wind_int('%c', _wind_l, _wind_r); })", *binop_c(op));
                 break;
             }
             fputc('(', o);
@@ -1083,6 +1150,7 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                     if (!strcmp(m, "str")) {
                         if (ot == WT_STR) { emit_expr(o, obj); }
                         else if (fixed(ot)) { emit_fixed_text(o, obj, ot); }
+                        else if (ot == WT_BOOL) { fputs("_wind_bool_text(", o); emit_expr(o, obj); fputc(')', o); }
                         else if (ot == WT_FRAC) { fputs("wstr_from_frac(", o); emit_expr(o, obj); fputc(')', o); }
                         else { fputs("wstr_from_int(", o); emit_expr(o, obj); fputc(')', o); }
                         break;
@@ -1095,19 +1163,25 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 if (ov.ck == CK_LIST) {
                     if (!strcmp(m, "add")) {
                         if (e->as.call.nargs != 1) cg_fail(".add expects exactly 1 argument");
+                        const Expr *item = e->as.call.args[0];
+                        check_collection_value(ov.elem, infer(item), "list element");
                         fprintf(o, "_wl_push_%s(", list_suffix(ov.elem));
-                        emit_expr(o, obj); fputs(", ", o); emit_expr(o, e->as.call.args[0]); fputc(')', o);
+                        emit_expr(o, obj); fputs(", ", o);
+                        emit_collection_value(o, ov.elem, item); fputc(')', o);
                     } else if (!strcmp(m, "pop")) {
+                        if (e->as.call.nargs) cg_fail(".pop expects no arguments");
                         fputs("_wl_pop(", o); emit_expr(o, obj); fputc(')', o);
                     } else if (!strcmp(m, "len")) {
+                        if (e->as.call.nargs) cg_fail(".len expects no arguments");
                         fputs("_wl_len(", o); emit_expr(o, obj); fputc(')', o);
                     } else cg_fail("unknown list method .%s", m);
                 } else if (ov.ck == CK_DICT) {
                     if (!strcmp(m, "has")) {
                         if (e->as.call.nargs != 1) cg_fail(".has expects exactly 1 argument");
                         fputs("_wd_has(", o); emit_expr(o, obj); fputs(", ", o);
-                        emit_dict_pack(o, ov.key, e->as.call.args[0], 0); fputc(')', o);
+                        emit_dict_pack(o, ov.key, e->as.call.args[0], 0, "dictionary key"); fputc(')', o);
                     } else if (!strcmp(m, "len")) {
+                        if (e->as.call.nargs) cg_fail(".len expects no arguments");
                         fputs("_wd_len(", o); emit_expr(o, obj); fputc(')', o);
                     } else cg_fail("unknown dict method .%s", m);
                 } else cg_fail("method .%s is only supported on lists/dicts", m);
@@ -1139,7 +1213,8 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 if (!strcmp(fn, "str") || !strcmp(fn, "to_str")) {
                     if (at == WT_STR) { emit_expr(o, arg); }
                     else if (fixed(at)) { emit_fixed_text(o, arg, at); }
-                    else if (at == WT_INT || at == WT_BOOL) {
+                    else if (at == WT_BOOL) { fputs("_wind_bool_text(", o); emit_expr(o, arg); fputc(')', o); }
+                    else if (at == WT_INT) {
                         fputs("wstr_from_int(", o); emit_expr(o, arg); fputc(')', o);
                     } else if (at == WT_FRAC) {
                         fputs("wstr_from_frac(", o); emit_expr(o, arg); fputc(')', o);
@@ -1158,11 +1233,6 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
             const Stmt *func = find_func(fn);
             WType user_ret = func ? wt_base(func->as.func.ret) : WT_UNKNOWN;
             if (!func) {
-                const WindCFunction *binding = legacy_c_function(fn);
-                if (binding) {
-                    emit_c_call(o, e, binding);
-                    break;
-                }
                 WType cast = wt_base(wind_fixed_integer_type(fn));
                 if (fixed(cast) && var_vtype(fn).elem == WT_UNKNOWN) {
                     if (e->as.call.nargs != 1) cg_fail("`%s` expects exactly one argument", fn);
@@ -1179,7 +1249,7 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                     cg_fail("--gc-strings: unknown function '%s'", fn);
             }
             int keep = g_gc_strings && user_ret == WT_STR;
-            if (func && fixed_signature(func) && e->as.call.nargs != func->as.func.nparams)
+            if (func && e->as.call.nargs != func->as.func.nparams)
                 cg_fail("`%s` expects %d argument(s), got %d", fn, func->as.func.nparams, e->as.call.nargs);
             if (keep) fputs("WIND_STR_KEEP(", o);
             fprintf(o, "%s(", fn);
@@ -1189,20 +1259,24 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 WType want = func && i < func->as.func.nparams ? wt_base(func->as.func.params[i].type) : WT_UNKNOWN;
                 WType actual = infer_as(arg, want);
                 reject_handle_type(actual, "as arguments to non-binding functions");
-                match_fixed(want, actual);
+                if (func && !value_compatible(want, actual))
+                    cg_fail("argument %d of `%s`: expected `%s`, found `%s`",
+                            i + 1, fn, wind_type_name(want), wind_type_name(actual));
+                if (!func) match_fixed(want, actual);
+                if (want == WT_BOOL) fputs("!!(", o);
                 emit_expr_as(o, arg, want);
+                if (want == WT_BOOL) fputc(')', o);
             }
             fputc(')', o);
             if (keep) fputc(')', o);
             break;
         }
-        case EX_INDEX: {                              /* coll[idx]: массив / список / словарь */
+        case EX_INDEX: {
             VType cv = coll_vtype(e->as.index.coll);
-            if (cv.ck == CK_SCALAR && fixed(cv.elem)) cg_fail("cannot index a fixed-width scalar");
-            if (cv.ck != CK_ARRAY) reject_fixed(e->as.index.idx, "as a list, dictionary, or string index");
-            int keep = g_gc_strings && cv.elem == WT_STR;
-            if (g_gc_strings && cv.ck == CK_SCALAR && cv.elem != WT_STR)
+            if (cv.ck == CK_SCALAR && cv.elem != WT_STR)
                 cg_fail("indexing requires a string, array, list or dictionary");
+            if (cv.ck != CK_DICT) check_index(e->as.index.idx, cv.ck);
+            int keep = g_gc_strings && cv.elem == WT_STR;
             if (keep) fputs("WIND_STR_KEEP(", o);
             if (g_gc_strings && cv.ck == CK_SCALAR) {
                 fputs("wind_str_at(", o);
@@ -1216,7 +1290,7 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                                 emit_unpack_open(o, cv.elem);
                                 fputs("_wd_get(", o);
                                 emit_expr(o, e->as.index.coll); fputs(", ", o);
-                                emit_dict_pack(o, cv.key, e->as.index.idx, 0);
+                                emit_dict_pack(o, cv.key, e->as.index.idx, 0, "dictionary key");
                                 fputs("))", o);
                 } else if (cv.ck == CK_SCALAR && cv.elem == WT_STR) {
                                 fputs("wstr_at(", o);
@@ -1229,7 +1303,7 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
             if (keep) fputc(')', o);
             break;
         }
-        case EX_DOT: {                                /* nums.len / cfg.len */
+        case EX_DOT: {
             WType prefix = fixed_ref_prefix(e);
             if (fixed(prefix)) {
                 typed_ref_name(prefix, e->as.dot.field);
@@ -1266,6 +1340,7 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
 }
 
 static void emit_block(FILE *o, const Block *b, int ind);
+static void emit_block_from(FILE *o, const Block *b, int ind, int first_local);
 static void emit_stmt(FILE *o, const Stmt *s, int ind);
 static void indent(FILE *o, int n) { for (int i = 0; i < n; i++) fputs("    ", o); }
 
@@ -1344,25 +1419,25 @@ static void emit_gc_expr_end(FILE *o) {
     if (g_gc_strings) fputc(')', o);
 }
 
-static void emit_list_items(FILE *o, const Stmt *s, WType el, int ind) {
+static void emit_list_items(FILE *o, const Stmt *s, const char *name, WType el, int ind) {
     if (fixed(el)) cg_fail("fixed-width list elements are not supported");
     const Expr *lst = s->as.decl.init;
     if (!lst) return;
     if (lst->kind != EX_LIST) cg_fail("list '%s' initializer expects a [..] literal", s->as.decl.name);
     for (int i = 0; i < lst->as.list.n; i++) {
-        reject_handle(lst->as.list.items[i], "as list elements");
-        reject_fixed(lst->as.list.items[i], "as list elements");
+        const Expr *item = lst->as.list.items[i];
+        check_collection_value(el, infer(item), "list element");
         indent(o, ind);
         emit_gc_expr_start(o);
-        fprintf(o, "_wl_push_%s(%s, ", list_suffix(el), s->as.decl.name);
-        emit_expr(o, lst->as.list.items[i]);
+        fprintf(o, "_wl_push_%s(%s, ", list_suffix(el), name);
+        emit_collection_value(o, el, item);
         fputc(')', o);
         emit_gc_expr_end(o);
         fputs(";\n", o);
     }
 }
 
-static void emit_dict_items(FILE *o, const Stmt *s, WType key, WType value, int ind) {
+static void emit_dict_items(FILE *o, const Stmt *s, const char *name, WType key, WType value, int ind) {
     if (fixed(key) || fixed(value)) cg_fail("fixed-width dictionary keys and values are not supported");
     const Expr *d = s->as.decl.init;
     if (!d) return;
@@ -1370,10 +1445,10 @@ static void emit_dict_items(FILE *o, const Stmt *s, WType key, WType value, int 
     for (int i = 0; i < d->as.dict.n; i++) {
         indent(o, ind);
         emit_gc_expr_start(o);
-        fprintf(o, "_wd_set(%s, ", s->as.decl.name);
-        emit_dict_pack(o, key, d->as.dict.keys[i], 1);
+        fprintf(o, "_wd_set(%s, ", name);
+        emit_dict_pack(o, key, d->as.dict.keys[i], 1, "dictionary key");
         fputs(", ", o);
-        emit_dict_pack(o, value, d->as.dict.vals[i], 1);
+        emit_dict_pack(o, value, d->as.dict.vals[i], 1, "dictionary value");
         fputc(')', o);
         emit_gc_expr_end(o);
         fputs(";\n", o);
@@ -1388,18 +1463,12 @@ static void emit_gc_checkpoint(FILE *o, int ind) {
 
 static void emit_print(FILE *o, const Expr *val, int ind) {
     WType t = infer(val);
-    const char *fmt;
-    switch (t) {
-        case WT_INT: case WT_BOOL: fmt = "%d"; break;
-        case WT_I32: case WT_U32: case WT_U8: fmt = interp_spec(t); break;
-        case WT_FRAC: fmt = "%g"; break;
-        case WT_STR:  fmt = "%s"; break;
-        default: cg_fail("terminal.paste: cannot determine value type");
-                 return;
-    }
+    const char *fmt = interp_spec(t);
+    if (!fmt) cg_fail("terminal.paste: cannot determine value type");
     indent(o, ind);
     fprintf(o, "printf(\"%s\\n\", ", fmt);
-    if (t == WT_INT || t == WT_BOOL) { fputs("(int)(", o); emit_full_expr(o, val); fputc(')', o); }
+    if (t == WT_BOOL) { fputs("_wind_bool_text(", o); emit_full_expr(o, val); fputc(')', o); }
+    else if (t == WT_INT) { fputs("(int)(", o); emit_full_expr(o, val); fputc(')', o); }
     else if (fixed(t)) {
         fprintf(o, "(%s long long)(", t == WT_I32 ? "signed" : "unsigned");
         emit_full_expr(o, val);
@@ -1434,51 +1503,50 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
             (receiver.ck == CK_LIST || receiver.ck == CK_DICT || receiver.elem == WT_STR))
             return;
     }
-    if (g_gc_strings && s->as.decl.is_global)
-        cg_fail("--gc-strings: global declarations must be at the top level");
+    if (s->as.decl.is_global) cg_fail("global declarations must be at the top level");
     if (dt->kind == DT_ARRAY) {
-        if (local_declared(s->as.decl.name))
+        if (local_declared(s->as.decl.name, g_scope))
             cg_fail("array '%s' is already declared", s->as.decl.name);
         WType el = wt_base(dt->base);
         if (el == WT_VOID || el == WT_UNKNOWN) cg_fail("unknown array type '%s'", s->as.decl.name);
         VType vt; vt.ck = CK_ARRAY; vt.elem = el; vt.key = WT_UNKNOWN;
         sym_add(g_loc, &g_nloc, s->as.decl.name, vt);
         indent(o, ind);
-        fprintf(o, "%s%s %s[", ctype(el), local_qualifier(), s->as.decl.name);
-        emit_expr(o, dt->array_size);
-        fputs("] = {0};\n", o);
+        fprintf(o, "%s%s %s[%" PRId64 "] = {0};\n",
+                ctype(el), local_qualifier(), s->as.decl.name, array_size(dt->array_size));
         emit_gc_collection_root(o, s->as.decl.name, vt, ind);
         return;
     }
-    if (dt->kind == DT_LIST) {
-        if (local_declared(s->as.decl.name))
-            cg_fail("list '%s' is already declared", s->as.decl.name);
-        WType el = wt_base(dt->base);
-        if (el == WT_VOID || el == WT_UNKNOWN) cg_fail("unknown list type '%s'", s->as.decl.name);
-        VType vt; vt.ck = CK_LIST; vt.elem = el; vt.key = WT_UNKNOWN;
-        sym_add(g_loc, &g_nloc, s->as.decl.name, vt);
+    if (dt->kind == DT_LIST || dt->kind == DT_DICT) {
+        int list = dt->kind == DT_LIST;
+        const char *name = s->as.decl.name, *storage = name, *type = list ? "_wl" : "_wd";
+        if (local_declared(name, g_scope)) cg_fail("collection '%s' is already declared", name);
+        VType v = {list ? CK_LIST : CK_DICT, wt_base(list ? dt->base : dt->val),
+                   list ? WT_UNKNOWN : wt_base(dt->key)};
+        if (v.elem == WT_VOID || v.elem == WT_UNKNOWN ||
+            (!list && (v.key == WT_VOID || v.key == WT_UNKNOWN)))
+            cg_fail("unknown collection type '%s'", name);
+        char temporary[40];
+        if (s->as.decl.init && var_vtype(name).elem != WT_UNKNOWN) {
+            snprintf(temporary, sizeof temporary, "_wind_init_%d", g_gc_id++);
+            storage = temporary;
+        }
         indent(o, ind);
-        fprintf(o, "_wl *%s %s = _wl_new(sizeof(%s)", local_qualifier(), s->as.decl.name, ctype(el));
-        if (g_gc_strings) fprintf(o, ", %d", el == WT_STR);
+        fprintf(o, "%s *%s %s = ", type, local_qualifier(), storage);
+        if (list) fprintf(o, "_wl_new(sizeof(%s)", ctype(v.elem));
+        else fprintf(o, "_wd_new(%d", v.key == WT_STR);
+        if (g_gc_strings) fprintf(o, ", %d", v.elem == WT_STR);
         fputs(");\n", o);
-        emit_gc_collection_root(o, s->as.decl.name, vt, ind);
-        emit_list_items(o, s, el, ind);
-        return;
-    }
-    if (dt->kind == DT_DICT) {
-        if (local_declared(s->as.decl.name))
-            cg_fail("dict '%s' is already declared", s->as.decl.name);
-        WType kt = wt_base(dt->key), vt = wt_base(dt->val);
-        if (kt == WT_VOID || kt == WT_UNKNOWN || vt == WT_VOID || vt == WT_UNKNOWN)
-            cg_fail("unknown dict type '%s'", s->as.decl.name);
-        VType v; v.ck = CK_DICT; v.elem = vt; v.key = kt;
-        sym_add(g_loc, &g_nloc, s->as.decl.name, v);
-        indent(o, ind);
-        fprintf(o, "_wd *%s %s = _wd_new(%d", local_qualifier(), s->as.decl.name, kt == WT_STR);
-        if (g_gc_strings) fprintf(o, ", %d", vt == WT_STR);
-        fputs(");\n", o);
-        emit_gc_collection_root(o, s->as.decl.name, v, ind);
-        emit_dict_items(o, s, kt, vt, ind);
+        emit_gc_collection_root(o, storage, v, ind);
+        if (list) emit_list_items(o, s, storage, v.elem, ind);
+        else emit_dict_items(o, s, storage, v.key, v.elem, ind);
+        if (storage == temporary) {
+            indent(o, ind);
+            fprintf(o, "%s *%s %s = %s;\n", type, local_qualifier(), name, storage);
+            emit_gc_collection_root(o, name, v, ind);
+            indent(o, ind); fprintf(o, "%s = NULL;\n", storage);
+        }
+        sym_add(g_loc, &g_nloc, name, v);
         return;
     }
     WType t;
@@ -1488,8 +1556,8 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
     if (dt->kind != DT_INFER && (cg_has_handles || cg_has_records))
         reject_handle_type(infer_as(s->as.decl.init, t), "in a scalar declaration; use var");
     if (t == WT_VOID || t == WT_UNKNOWN) cg_fail("cannot infer type of variable '%s'", s->as.decl.name);
-    /* Повторное объявление того же типа — присваивание. */
-    if (local_declared(s->as.decl.name)) {
+
+    if (local_declared(s->as.decl.name, g_scope)) {
         VType prev = var_vtype(s->as.decl.name);
         if (prev.ck != CK_SCALAR || prev.elem != t)
             cg_fail("variable '%s' is already declared with a different type", s->as.decl.name);
@@ -1500,30 +1568,24 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
         fputs(";\n", o);
         return;
     }
-    if (g_gc_strings || fixed(t)) {
-        int temporary = g_gc_id++;
-        if (s->as.decl.init) {
-            /* Вычисляем до объявления: имя может совпадать с глобальным. */
-            indent(o, ind);
-            fprintf(o, "%s _wind_init_%d = ", ctype(t), temporary);
-            emit_initializer(o, s->as.decl.init, t);
-            fputs(";\n", o);
-        }
+    int temporary = g_gc_id++;
+    if (s->as.decl.init) {
+        /* Инициализатор видит внешнюю переменную, а не новую. */
         indent(o, ind);
-        fprintf(o, "%s%s %s = ", ctype(t), local_qualifier(), s->as.decl.name);
-        if (s->as.decl.init) fprintf(o, "_wind_init_%d", temporary);
-        else fputs(t == WT_STR ? "\"\"" : "0", o);
+        fprintf(o, "%s _wind_init_%d = ", ctype(t), temporary);
+        emit_initializer(o, s->as.decl.init, t);
         fputs(";\n", o);
-        sym_add(g_loc, &g_nloc, s->as.decl.name, vt_scalar(t));
+    }
+    indent(o, ind);
+    fprintf(o, "%s%s %s = ", ctype(t), local_qualifier(), s->as.decl.name);
+    if (s->as.decl.init) fprintf(o, "_wind_init_%d", temporary);
+    else fputs(t == WT_STR ? "\"\"" : "0", o);
+    fputs(";\n", o);
+    sym_add(g_loc, &g_nloc, s->as.decl.name, vt_scalar(t));
+    if (g_gc_strings) {
         if (t == WT_STR) emit_gc_root(o, s->as.decl.name, ind);
         if (t == WT_JSON) emit_gc_json_root(o, s->as.decl.name, ind);
-        return;
     }
-    sym_add(g_loc, &g_nloc, s->as.decl.name, vt_scalar(t));
-    indent(o, ind);
-    fprintf(o, "%s %s", ctype(t), s->as.decl.name);
-    if (s->as.decl.init) { fputs(" = ", o); emit_initializer(o, s->as.decl.init, t); }
-    fputs(";\n", o);
 }
 
 static const char *assignop_c(TokenKind op) {
@@ -1532,11 +1594,6 @@ static const char *assignop_c(TokenKind op) {
         case TK_MINUS_EQ: return "-="; case TK_STAR_EQ: return "*=";
         case TK_SLASH_EQ: return "/="; default: cg_fail("unknown assignment operator"); return "?";
     }
-}
-
-static void emit_loop_collection(FILE *o, const Expr *coll, int id) {
-    if (g_gc_strings) fprintf(o, "_wind_iter_%d", id);
-    else emit_expr(o, coll);
 }
 
 static void emit_wgc_try(FILE *o, const Stmt *s, int ind) {
@@ -1553,8 +1610,7 @@ static void emit_wgc_try(FILE *o, const Stmt *s, int ind) {
         emit_gc_root(o, name, ind + 2);
     }
     indent(o, ind + 2); fputs("_wt_msg = \"\";\n", o);
-    emit_block(o, &s->as.tryc.catch_b, ind + 2);
-    g_nloc = saved_locals;
+    emit_block_from(o, &s->as.tryc.catch_b, ind + 2, saved_locals);
     indent(o, ind + 1); fputs("}\n", o);
     indent(o, ind); fputs("}\n", o);
 }
@@ -1569,14 +1625,33 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             const Expr *value = s->as.assign.value;
             WType target = infer(tgt);
             TokenKind op = s->as.assign.op;
-            match_fixed(target, infer_as(value, target));
-            if (fixed(target)) {
+            WType actual = infer_as(value, target);
+            int array_element = tgt->kind == EX_INDEX && coll_vtype(tgt->as.index.coll).ck == CK_ARRAY;
+            if (array_element) {
+                if (op != TK_ASSIGN && !integer_type(target) && target != WT_FRAC)
+                    cg_fail("compound assignment requires a numeric array element");
+                check_collection_value(target, actual, "array element");
+            }
+            if (tgt->kind == EX_IDENT || tgt->kind == EX_TYPED || fixed(fixed_ref_prefix(tgt))) {
+                VType dst = coll_vtype(tgt);
+                if (dst.ck != CK_SCALAR) {
+                    VType src = coll_vtype(value);
+                    if (op != TK_ASSIGN || dst.ck == CK_ARRAY ||
+                        src.ck != dst.ck || src.elem != dst.elem || src.key != dst.key)
+                        cg_fail("collection assignment requires '=' and matching list or dictionary types");
+                }
+            }
+            match_fixed(target, actual);
+            if (fixed(target) || (legacy_int(target) && op != TK_ASSIGN && tgt->kind != EX_DOT &&
+                                  (tgt->kind != EX_INDEX || array_element))) {
                 int place = tgt->kind == EX_IDENT || tgt->kind == EX_TYPED ||
                             fixed(fixed_ref_prefix(tgt)) ||
                             (tgt->kind == EX_INDEX && coll_vtype(tgt->as.index.coll).ck == CK_ARRAY);
                 if (!place) cg_fail("assignment requires an addressable integer");
-                if (op == TK_SLASH_EQ)
+                if (fixed(target) && op == TK_SLASH_EQ)
                     cg_fail("division and remainder are not available for fixed-width integers");
+                if (!fixed(target) && !legacy_int(actual))
+                    cg_fail("integer compound assignment requires an integer value");
                 indent(o, ind);
                 fputs("{ __auto_type _wind_dst = ", o);
                 int protect = g_gc_strings && needs_temps(tgt);
@@ -1591,11 +1666,12 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                 emit_full_expr_as(o, value, target);
                 fputs("; *_wind_dst = ", o);
                 if (op == TK_ASSIGN) fputs("_wind_rhs", o);
-                else {
+                else if (fixed(target)) {
                     emit_narrow_start(o, target);
                     fprintf(o, "(uint32_t)_wind_old %s (uint32_t)_wind_rhs))",
                             binop_c(op == TK_PLUS_EQ ? TK_PLUS : op == TK_MINUS_EQ ? TK_MINUS : TK_STAR));
-                }
+                } else fprintf(o, "%s_wind_int('%c', _wind_old, _wind_rhs)",
+                               array_element && target == WT_BOOL ? "!!" : "", *assignop_c(op));
                 fputs("; }\n", o);
                 break;
             }
@@ -1614,7 +1690,6 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                 break;
             }
             if (cg_has_handles || cg_has_records) {
-                WType actual = infer(value);
                 if ((handle_type(target) || handle_type(actual)) &&
                     (target != actual || s->as.assign.op != TK_ASSIGN))
                     cg_fail("C handle assignment requires '=' and matching handle types");
@@ -1627,13 +1702,14 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                 if (cv.ck == CK_LIST) {
                     if (s->as.assign.op != TK_ASSIGN)
                         cg_fail("list: only '=' is supported for elements (not +=)");
-                    reject_fixed(tgt->as.index.idx, "as a list index");
+                    check_index(tgt->as.index.idx, cv.ck);
+                    check_collection_value(cv.elem, actual, "list element");
                     indent(o, ind);
                     emit_gc_expr_start(o);
                     fprintf(o, "_wl_set_%s(", list_suffix(cv.elem));
                     emit_expr(o, tgt->as.index.coll); fputs(", ", o);
                     emit_expr(o, tgt->as.index.idx);  fputs(", ", o);
-                    emit_expr(o, s->as.assign.value); fputc(')', o);
+                    emit_collection_value(o, cv.elem, value); fputc(')', o);
                     emit_gc_expr_end(o); fputs(";\n", o);
                     break;
                 }
@@ -1644,26 +1720,27 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                     emit_gc_expr_start(o);
                     fputs("_wd_set(", o);
                     emit_expr(o, tgt->as.index.coll); fputs(", ", o);
-                    emit_dict_pack(o, cv.key, tgt->as.index.idx, 1);
+                    emit_dict_pack(o, cv.key, tgt->as.index.idx, 1, "dictionary key");
                     fputs(", ", o);
-                    emit_dict_pack(o, cv.elem, s->as.assign.value, 1);
+                    emit_dict_pack(o, cv.elem, value, 1, "dictionary value");
                     fputc(')', o);
                     emit_gc_expr_end(o); fputs(";\n", o);
                     break;
                 }
-                if (g_gc_strings && cv.ck == CK_ARRAY) {
+                if (cv.ck == CK_ARRAY) {
                     indent(o, ind);
-                    int protect = needs_temps(tgt) || needs_temps(s->as.assign.value);
+                    int protect = g_gc_strings && (needs_temps(tgt) || needs_temps(value));
                     if (protect) emit_gc_expr_start(o);
+                    check_index(tgt->as.index.idx, cv.ck);
                     emit_expr(o, tgt->as.index.coll); fputc('[', o);
                     emit_expr(o, tgt->as.index.idx); fputc(']', o);
                     fprintf(o, " %s ", assignop_c(s->as.assign.op));
-                    emit_expr(o, s->as.assign.value);
+                    emit_collection_value(o, cv.elem, value);
                     if (protect) emit_gc_expr_end(o);
                     fputs(";\n", o);
                     break;
                 }
-                if (g_gc_strings) cg_fail("--gc-strings only supports indexed writes to collections");
+                cg_fail("indexed assignment requires an array, list or dictionary");
             }
             if (tgt->kind != EX_IDENT && tgt->kind != EX_TYPED && tgt->kind != EX_INDEX)
                 cg_fail("assignment supported to a variable or element a[i]");
@@ -1713,33 +1790,26 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             indent(o, ind); fputs("}\n", o);
             break;
         }
-        case ST_FOR: {                              /* for i in A..B → for(int i=A; i<B; i++) */
+        case ST_FOR: {
             reject_handle(s->as.forr.from, "as loop bounds");
-            reject_handle(s->as.forr.to, "as loop bounds");
             reject_fixed(s->as.forr.from, "as a range bound");
-            reject_fixed(s->as.forr.to, "as a range bound");
             const char *v = s->as.forr.var;
             int before_loop = g_nloc;
+            int temporary = g_gc_id++;
             indent(o, ind);
-            if (g_gc_strings) {
-                int temporary = g_gc_id++;
-                fprintf(o, "int _wind_init_%d = ", temporary);
-                emit_full_expr(o, s->as.forr.from);
-                fputs(";\n", o);
-                indent(o, ind);
-                fprintf(o, "for (int%s %s = (_wind_init_%d", local_qualifier(), v, temporary);
-                sym_add(g_loc, &g_nloc, v, vt_scalar(WT_INT));
-            } else {
-                fprintf(o, "for (int %s = (", v);
-                emit_expr(o, s->as.forr.from);
-            }
-            fprintf(o, "); %s < (", v);
+            fprintf(o, "int _wind_init_%d = ", temporary);
+            emit_full_expr(o, s->as.forr.from);
+            fputs(";\n", o);
+            sym_add(g_loc, &g_nloc, v, vt_scalar(WT_INT));
+            reject_handle(s->as.forr.to, "as loop bounds");
+            reject_fixed(s->as.forr.to, "as a range bound");
+            indent(o, ind);
+            fprintf(o, "for (int%s %s = _wind_init_%d; %s < (",
+                    local_qualifier(), v, temporary, v);
             emit_full_expr(o, s->as.forr.to);
-            fprintf(o, "); %s++) {\n", v);
-            if (!g_gc_strings) sym_add(g_loc, &g_nloc, v, vt_scalar(WT_INT));
+            fprintf(o, "); %s = _wind_int('+', %s, 1)) {\n", v, v);
             if (g_gc_strings && needs_temps(s->as.forr.to)) emit_gc_checkpoint(o, ind + 1);
-            emit_block(o, &s->as.forr.body, ind + 1);
-            if (g_gc_strings) g_nloc = before_loop;
+            emit_block_from(o, &s->as.forr.body, ind + 1, before_loop);
             indent(o, ind); fputs("}\n", o);
             break;
         }
@@ -1759,7 +1829,10 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             indent(o, ind); fputs("return", o);
             if (s->as.ret.value) {
                 fputc(' ', o);
-                emit_full_expr_as(o, s->as.ret.value, cg_func ? wt_base(cg_func->as.func.ret) : WT_UNKNOWN);
+                WType expected = cg_func ? wt_base(cg_func->as.func.ret) : WT_UNKNOWN;
+                if (expected == WT_BOOL) fputs("!!(", o);
+                emit_full_expr_as(o, s->as.ret.value, expected);
+                if (expected == WT_BOOL) fputc(')', o);
             }
             fputs(";\n", o);
             break;
@@ -1777,13 +1850,14 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             fputs("if (setjmp(_wt_jb[_wt_guard.index]) == 0) {\n", o);
             emit_block(o, &s->as.tryc.body, ind + 2);
             indent(o, ind + 1); fputs("} else {\n", o);
+            int before_catch = g_nloc;
             if (s->as.tryc.catch_var) {
                 sym_add(g_loc, &g_nloc, s->as.tryc.catch_var, vt_scalar(WT_STR));
                 indent(o, ind + 2);
-                fprintf(o, "char *%s = (char*)_wt_msg; (void)%s;\n",
+                fprintf(o, "char *volatile %s = (char*)_wt_msg; (void)%s;\n",
                         s->as.tryc.catch_var, s->as.tryc.catch_var);
             }
-            emit_block(o, &s->as.tryc.catch_b, ind + 2);
+            emit_block_from(o, &s->as.tryc.catch_b, ind + 2, before_catch);
             indent(o, ind + 1); fputs("}\n", o);
             indent(o, ind); fputs("}\n", o);
             break;
@@ -1806,57 +1880,44 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             emit_print(o, s->as.output.value, ind);
             break;
         }
-        case ST_LOOP: {                              /* loop v in <список|словарь> ... end */
+        case ST_LOOP: {
             VType cv = coll_vtype(s->as.loopl.coll);
             int id = g_rep_id++;
             int before_loop = g_nloc;
-            if (g_gc_strings && (cv.ck == CK_LIST || cv.ck == CK_DICT)) {
-                char name[40];
-                snprintf(name, sizeof name, "_wind_iter_%d", id);
-                indent(o, ind); fputs("{\n", o);
-                indent(o, ++ind);
-                fprintf(o, "%s *%s = ", cv.ck == CK_LIST ? "_wl" : "_wd", name);
-                emit_full_expr(o, s->as.loopl.coll); fputs(";\n", o);
-                emit_gc_collection_root(o, name, cv, ind);
-            }
+            if (cv.ck != CK_LIST && cv.ck != CK_DICT) cg_fail("loop..in is supported over lists and dicts");
+            char name[40];
+            snprintf(name, sizeof name, "_wind_iter_%d", id);
+            indent(o, ind); fputs("{\n", o);
+            indent(o, ++ind);
+            fprintf(o, "%s *%s = ", cv.ck == CK_LIST ? "_wl" : "_wd", name);
+            emit_full_expr(o, s->as.loopl.coll); fputs(";\n", o);
+            emit_gc_collection_root(o, name, cv, ind);
             if (cv.ck == CK_LIST) {
                 indent(o, ind);
-                fprintf(o, "for (int __it%d = 0; __it%d < _wl_len(", id, id);
-                emit_loop_collection(o, s->as.loopl.coll, id);
-                fprintf(o, "); __it%d++) {\n", id);
+                fprintf(o, "for (int __it%d = 0; __it%d < _wl_len(%s); __it%d++) {\n", id, id, name, id);
                 indent(o, ind + 1);
-                fprintf(o, "%s%s %s = _wl_get_%s(", ctype(cv.elem), local_qualifier(),
-                        s->as.loopl.var, list_suffix(cv.elem));
-                emit_loop_collection(o, s->as.loopl.coll, id);
-                fprintf(o, ", __it%d);\n", id);
+                fprintf(o, "%s%s %s = _wl_get_%s(%s, __it%d);\n", ctype(cv.elem), local_qualifier(),
+                        s->as.loopl.var, list_suffix(cv.elem), name, id);
                 sym_add(g_loc, &g_nloc, s->as.loopl.var, vt_scalar(cv.elem));
                 if (g_gc_strings && cv.elem == WT_STR) emit_gc_root(o, s->as.loopl.var, ind + 1);
-                emit_block(o, &s->as.loopl.body, ind + 1);
+                emit_block_from(o, &s->as.loopl.body, ind + 1, before_loop);
                 indent(o, ind); fputs("}\n", o);
-            } else if (cv.ck == CK_DICT) {
+            } else {
                 indent(o, ind);
-                fprintf(o, "for (int __b%d = 0; __b%d < (", id, id);
-                emit_loop_collection(o, s->as.loopl.coll, id);
-                fprintf(o, ")->nb; __b%d++)\n", id);
+                fprintf(o, "for (int __b%d = 0; __b%d < %s->nb; __b%d++)\n", id, id, name, id);
                 indent(o, ind + 1);
-                fprintf(o, "for (_wde *__e%d = (", id);
-                emit_loop_collection(o, s->as.loopl.coll, id);
-                fprintf(o, ")->b[__b%d]; __e%d; __e%d = __e%d->next) {\n", id, id, id, id);
+                fprintf(o, "for (_wde *__e%d = %s->b[__b%d]; __e%d; __e%d = __e%d->next) {\n",
+                        id, name, id, id, id, id);
                 indent(o, ind + 2);
                 fprintf(o, "%s%s %s = ", ctype(cv.key), local_qualifier(), s->as.loopl.var);
                 emit_unpack_open(o, cv.key);
                 fprintf(o, "__e%d->key);\n", id);
                 sym_add(g_loc, &g_nloc, s->as.loopl.var, vt_scalar(cv.key));
                 if (g_gc_strings && cv.key == WT_STR) emit_gc_root(o, s->as.loopl.var, ind + 2);
-                emit_block(o, &s->as.loopl.body, ind + 2);
+                emit_block_from(o, &s->as.loopl.body, ind + 2, before_loop);
                 indent(o, ind + 1); fputs("}\n", o);
-            } else {
-                cg_fail("loop..in is supported over lists and dicts");
             }
-            if (g_gc_strings) {
-                g_nloc = before_loop;
-                indent(o, ind - 1); fputs("}\n", o);
-            }
+            indent(o, ind - 1); fputs("}\n", o);
             break;
         }
         case ST_EXPR:
@@ -1912,7 +1973,7 @@ static int stmt_needs_checkpoint(const Stmt *s) {
             return 0;
         case ST_WHILE: return needs_temps(s->as.whilel.cond);
         case ST_REPEAT: return needs_temps(s->as.repeatl.count);
-        case ST_FOR: return needs_temps(s->as.forr.from) || needs_temps(s->as.forr.to);
+        case ST_FOR: return 1;
         default: return 0;
     }
 }
@@ -1928,10 +1989,16 @@ static void emit_stmt_at_checkpoint(FILE *o, const Stmt *s, int ind) {
     cg_source = saved_source;
 }
 
-static void emit_block(FILE *o, const Block *b, int ind) {
-    int before_block = g_nloc;
+static void emit_block_from(FILE *o, const Block *b, int ind, int first_local) {
+    int before_scope = g_scope;
+    g_scope = first_local;
     for (int i = 0; i < b->n; i++) emit_stmt_at_checkpoint(o, b->items[i], ind);
-    if (g_gc_strings) g_nloc = before_block;
+    g_nloc = first_local;
+    g_scope = before_scope;
+}
+
+static void emit_block(FILE *o, const Block *b, int ind) {
+    emit_block_from(o, b, ind, g_nloc);
 }
 
 static int block_has_try(const Block *block) {
@@ -1969,21 +2036,17 @@ static void emit_func_signature(FILE *o, const Stmt *s) {
 static void emit_func(FILE *o, const Stmt *s) {
     cg_at(s);
     cg_func = s;
-    int has_fixed = fixed_signature(s);
-    if (has_fixed && s->as.func.ret != TK_KW_VOID && !ast_block_returns(&s->as.func.body))
-        cg_fail("not all paths return a value in function `%s`", s->as.func.name);
-    g_volatile = g_gc_strings && block_has_try(&s->as.func.body);
+    g_volatile = block_has_try(&s->as.func.body);
     emit_func_signature(o, s);
     fputs(" {\n", o);
     g_nloc = 0;
     for (int i = 0; i < s->as.func.nparams; i++) {
         const Param *p = &s->as.func.params[i];
         WType t = wt_base(p->type);
-        if (has_fixed && local_declared(p->name)) cg_fail("duplicate parameter name `%s`", p->name);
         sym_add(g_loc, &g_nloc, p->name, vt_scalar(t));
         if (g_gc_strings && t == WT_STR) emit_gc_root(o, p->name, 1);
     }
-    emit_block(o, &s->as.func.body, 1);
+    emit_block_from(o, &s->as.func.body, 1, 0);
     fputs("}\n\n", o);
     g_volatile = 0;
     cg_func = NULL;
@@ -2003,7 +2066,7 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
         if (p->c_imports[i].binding->auto_header) cg_has_records = 1;
     }
     unsigned previous = diags->count;
-    g_nglob = g_nloc = g_nfunc = g_rep_id = 0;
+    g_nglob = g_nloc = g_nfunc = g_rep_id = g_scope = 0;
     g_gc_strings = gc_strings;
     g_in_main = g_gc_id = g_volatile = 0;
 
@@ -2014,21 +2077,18 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
         if (s->kind != ST_FUNC) continue;
         cg_at(s);
         if (g_nfunc >= 256) cg_fail("too many functions");
-        snprintf(g_func[g_nfunc].name, sizeof g_func[g_nfunc].name, "%s", s->as.func.name);
-        g_func[g_nfunc++].stmt = s;
+        if ((size_t)s->as.func.nparams > sizeof g_loc / sizeof *g_loc) cg_fail("too many parameters");
+        if (find_func(s->as.func.name)) cg_fail("duplicate function name `%s`", s->as.func.name);
+        if (!wind_check_hosted_signature(s, diags)) return 0;
+        g_func[g_nfunc++] = s;
     }
     for (int i = 0; i < p->body.n; i++) {
         Stmt *s = p->body.items[i];
         cg_at(s);
         if (s->kind == ST_VAR_DECL && s->as.decl.is_global) {
+                    if (var_vtype(s->as.decl.name).elem != WT_UNKNOWN)
+                        cg_fail("global variable '%s' is already declared", s->as.decl.name);
                     const DeclType *dt = &s->as.decl.dtype;
-                    if (g_gc_strings && (dt->kind == DT_LIST || dt->kind == DT_DICT)) {
-                        VType coll = dt->kind == DT_LIST
-                            ? (VType){CK_LIST, wt_base(dt->base), WT_UNKNOWN}
-                            : (VType){CK_DICT, wt_base(dt->val), wt_base(dt->key)};
-                        sym_add(g_glob, &g_nglob, s->as.decl.name, coll);
-                        continue;
-                    }
                     VType vt;
                     if (dt->kind == DT_ARRAY) {
                         WType el = wt_base(dt->base);
@@ -2053,13 +2113,14 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
                     sym_add(g_glob, &g_nglob, s->as.decl.name, vt);
                 }
             }
-    /* преамбула */
-    fputs("/* Generated by Wind AST codegen */\n", out);
+
+    fputs("/* Includes Wind support code licensed GPL-3.0-only, without an output exception. */\n", out);
     fputs("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdarg.h>\n#include <stdint.h>\n#include <time.h>\n#include <math.h>\n\n", out);
     wind_emit_signed32(out, "int32_t", "uint32_t");
-    for (const WindCModule *m = wind_c_modules; m->name; m++)
-        if (!ast_has_c_import(p, m) && legacy_c_link(m))
-            fprintf(out, "#include <%s>\n", m->header);
+    fputs("#include <limits.h>\n"
+          "_Static_assert(INT_MIN == INT32_MIN && INT_MAX == INT32_MAX, \"Wind requires 32-bit int\");\n", out);
+    wind_emit_checked_int(out, 1);
+    fputs("static inline char *_wind_bool_text(int value) { return value ? \"true\" : \"false\"; }\n", out);
     for (int i = 0; i < p->nc_imports; i++)
         wind_c_emit_header(out, p->c_imports[i].binding, i);
 
@@ -2098,7 +2159,7 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
               "    fprintf(stderr, \"uncaught: %s\\n\", _wt_msg); exit(1);\n"
               "}\n\n", out);
     } else {
-    /* Boehm GC: весь malloc/calloc/realloc уходит под сборщик, free — пустышка */
+
     fputs("#include <gc.h>\n"
           "#define wind_str_alloc malloc\n"
           "#define WIND_GROW(p,used,n) realloc((p),(n))\n"
@@ -2143,7 +2204,6 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
           "    if(!s || i < 0 || (size_t)i >= strlen(s)){ fprintf(stderr, \"str index %d out of range\\n\", i); exit(1); }\n"
           "    char *r = malloc(2); r[0] = s[i]; r[1] = 0; return r; }\n\n", out);
 
-    /* рантайм динамических списков */
     fputs("typedef struct { void *data; int len; int cap; int esz; } _wl;\n"
           "__attribute__((unused)) static _wl *_wl_new(int esz){\n"
           "    _wl *l=malloc(sizeof *l); l->data=NULL; l->len=0; l->cap=0; l->esz=esz; return l; }\n"
@@ -2164,7 +2224,6 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
           "__attribute__((unused)) static int  _wl_len(_wl *l){ return l->len; }\n"
           "__attribute__((unused)) static void _wl_pop(_wl *l){ if(l->len>0) l->len--; }\n\n", out);
 
-    /* рантайм словарей (хеш-таблица с цепочками; ключи/значения упакованы в uint64) */
     fputs("typedef struct _wde { struct _wde *next; uint64_t key; uint64_t val; } _wde;\n"
           "typedef struct { _wde **b; int nb; int count; int ks; } _wd;\n"
           "__attribute__((unused)) static char *wstr_dup(const char *s){ size_t n=strlen(s)+1; char *r=malloc(n); memcpy(r,s,n); return r; }\n"
@@ -2177,7 +2236,7 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
           "__attribute__((unused)) static uint64_t _wd_get(_wd *d,uint64_t k){ uint64_t i=_wd_h(d,k)%(uint64_t)d->nb; for(_wde*e=d->b[i];e;e=e->next) if(_wd_eq(d,e->key,k)) return e->val; fprintf(stderr,\"dict: key not found\\n\"); exit(1); }\n"
           "__attribute__((unused)) static int _wd_has(_wd *d,uint64_t k){ uint64_t i=_wd_h(d,k)%(uint64_t)d->nb; for(_wde*e=d->b[i];e;e=e->next) if(_wd_eq(d,e->key,k)) return 1; return 0; }\n"
           "__attribute__((unused)) static int _wd_len(_wd *d){ return d->count; }\n\n", out);
-    
+
     }
 
     fputs("__attribute__((unused)) static long _wtime_now(void){ return (long)time(NULL); }\n"
@@ -2199,7 +2258,6 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
           "__attribute__((unused)) static int _wf_exists(const char *path){\n"
           "    FILE *f=fopen(path,\"r\"); if(f){ fclose(f); return 1;} return 0; }\n\n", out);
 
-    /* JSON: \\u-эскейпы пока не декодируются. */
     fputs(
       "typedef enum { WJ_NUL,WJ_BOO,WJ_INT,WJ_FRC,WJ_STR,WJ_ARR,WJ_OBJ } _wjt;\n"
       "typedef struct _wj { _wjt t; long i; double f; char *s; struct _wj **el; char **ky; int n; } _wj;\n", out);
@@ -2288,8 +2346,6 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
       "__attribute__((unused)) static char *_wj_enc_list_frac(_wl *l){ _wjb b={0,0,0}; char t[64]; _wjb_ch(&b,'['); for(int i=0;i<l->len;i++){ if(i)_wjb_ch(&b,','); snprintf(t,sizeof t,\"%g\",((double*)l->data)[i]); _wjb_s(&b,t); } _wjb_ch(&b,']'); _wjb_ch(&b,0); return b.p; }\n"
       "__attribute__((unused)) static char *_wj_enc_list_str(_wl *l){ _wjb b={0,0,0}; _wjb_ch(&b,'['); for(int i=0;i<l->len;i++){ if(i)_wjb_ch(&b,','); _wjb_q(&b,((char**)l->data)[i]); } _wjb_ch(&b,']'); _wjb_ch(&b,0); return b.p; }\n\n", out);
 
-    /* рантайм модуля http: raw-сокеты, HTTP/1.0 + Connection: close (без chunked), без TLS.
-     * Буфер ответа собирается через _wjb (из json-рантайма). */
     fputs(
       "#ifdef _WIN32\n"
       "#include <winsock2.h>\n#include <ws2tcpip.h>\n"
@@ -2357,8 +2413,7 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
           "    return wstr_dup(value);\n"
           "}\n\n", out);
     if (p->nc_imports)
-        fputs("#include <limits.h>\n"
-              "__attribute__((unused)) static int _wind_buffer_length(size_t n) {\n"
+        fputs("__attribute__((unused)) static int _wind_buffer_length(size_t n) {\n"
               "    if (n > INT_MAX) { fputs(\"Wind: C buffer length exceeds INT_MAX\\n\", stderr); exit(EXIT_FAILURE); }\n"
               "    return (int)n;\n}\n"
               "__attribute__((unused)) static size_t _wind_shared_length(size_t a, size_t b) {\n"
@@ -2383,22 +2438,20 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
     }
     fputs("\n", out);
 
-    /* глобалы в file-scope (скаляры — init в main; массивы — zero-init тут) */
     for (int i = 0; i < p->body.n; i++) {
         Stmt *s = p->body.items[i];
         if (s->kind != ST_VAR_DECL || !s->as.decl.is_global) continue;
         cg_at(s);
         const DeclType *dt = &s->as.decl.dtype;
         if (dt->kind == DT_ARRAY) {
-            fprintf(out, "%s %s[", ctype(wt_base(dt->base)), s->as.decl.name);
-            emit_expr(out, dt->array_size);
-            fputs("];\n", out);
-        } else if (g_gc_strings && (dt->kind == DT_LIST || dt->kind == DT_DICT)) {
+            fprintf(out, "%s %s[%" PRId64 "];\n",
+                    ctype(wt_base(dt->base)), s->as.decl.name, array_size(dt->array_size));
+        } else if (dt->kind == DT_LIST || dt->kind == DT_DICT) {
             fprintf(out, "%s *%s;\n", dt->kind == DT_LIST ? "_wl" : "_wd", s->as.decl.name);
         } else {
             WType t = (dt->kind == DT_INFER) ? infer(s->as.decl.init) : wt_base(dt->base);
             fprintf(out, "%s %s%s;\n", ctype(t), s->as.decl.name,
-                    g_gc_strings && t == WT_STR ? " = \"\"" : "");
+                    t == WT_STR ? " = \"\"" : "");
         }
     }
     fputs("\n", out);
@@ -2406,7 +2459,6 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
     for (int i = 0; i < p->body.n; i++)
         if (p->body.items[i]->kind == ST_FUNC) emit_func(out, p->body.items[i]);
 
-/* main: сперва инициализация глобалов, потом top-level инструкции */
     fputs("int main(void) {\n", out);
     if (!g_gc_strings) fputs("    GC_INIT();\n", out);
     fputs("#ifdef _WIN32\n", out);
@@ -2414,7 +2466,7 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
     fputs("#endif\n", out);
     g_nloc = 0;
     g_in_main = 1;
-    g_volatile = g_gc_strings && block_has_try(&p->body);
+    g_volatile = block_has_try(&p->body);
     if (g_gc_strings) {
         emit_gc_root(out, "_wt_msg", 1);
         for (int i = 0; i < g_nglob; i++) {
@@ -2432,15 +2484,19 @@ int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_str
         if (s->kind != ST_VAR_DECL || !s->as.decl.is_global) continue;
         cg_at(s);
         const DeclType *dt = &s->as.decl.dtype;
-        if (g_gc_strings && dt->kind == DT_LIST) {
+        if (dt->kind == DT_LIST) {
             WType el = wt_base(dt->base);
-            fprintf(out, "    %s = _wl_new(sizeof(%s), %d);\n", s->as.decl.name, ctype(el), el == WT_STR);
-            emit_list_items(out, s, el, 1);
+            fprintf(out, "    %s = _wl_new(sizeof(%s)", s->as.decl.name, ctype(el));
+            if (g_gc_strings) fprintf(out, ", %d", el == WT_STR);
+            fputs(");\n", out);
+            emit_list_items(out, s, s->as.decl.name, el, 1);
             emit_gc_checkpoint(out, 1);
-        } else if (g_gc_strings && dt->kind == DT_DICT) {
+        } else if (dt->kind == DT_DICT) {
             WType key = wt_base(dt->key), value = wt_base(dt->val);
-            fprintf(out, "    %s = _wd_new(%d, %d);\n", s->as.decl.name, key == WT_STR, value == WT_STR);
-            emit_dict_items(out, s, key, value, 1);
+            fprintf(out, "    %s = _wd_new(%d", s->as.decl.name, key == WT_STR);
+            if (g_gc_strings) fprintf(out, ", %d", value == WT_STR);
+            fputs(");\n", out);
+            emit_dict_items(out, s, s->as.decl.name, key, value, 1);
             emit_gc_checkpoint(out, 1);
         } else if (s->as.decl.init) {
             indent(out, 1);

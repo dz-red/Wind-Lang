@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -215,12 +217,6 @@ int ast_has_link(const Program *p, const char *name) {
              link[length + 1] == '"'))
             return 1;
     }
-    return 0;
-}
-
-int ast_has_c_import(const Program *p, const WindCModule *module) {
-    for (int i = 0; i < p->nc_imports; i++)
-        if (p->c_imports[i].binding == module) return 1;
     return 0;
 }
 

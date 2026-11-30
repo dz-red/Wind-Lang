@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_GC_H
 #define WIND_GC_H
 
@@ -15,15 +17,12 @@ typedef struct {
     size_t count;
 } WindGc;
 
-
 void *wind_gc_alloc(WindGc *gc, size_t size);
 
 typedef void (*WindGcVisit)(void *context, const void *ref);
 typedef void (*WindGcTrace)(const void *data, WindGcVisit visit, void *context);
 
-
 void *wind_gc_alloc_traced(WindGc *gc, size_t size, WindGcTrace trace);
-
 
 size_t wind_gc_collect(WindGc *gc, const void *const *roots, size_t count);
 

@@ -1,21 +1,25 @@
-MIT License
+Wind licensing
 
 Copyright (c) 2026 dz-red
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+* Project-owned compiler and runtime source files under src/ and runtime/
+  are licensed under GNU GPL version 3 only (GPL-3.0-only). The full text
+  is in LICENSES/GPL-3.0-only.txt.
+* Project-owned .wnd files are licensed under MIT. The full text and
+  copyright notice are in LICENSES/MIT.txt. Other first-party files
+  retain their previous MIT license unless marked otherwise.
+* Third-party and separately licensed components retain their own
+  licenses and notices. See wind-vscode/LICENSE. External libraries keep their own terms.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Compiler output
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Using Wind to compile an input file does not change the license on that
+file. Wind emits portions of its GPL-licensed support code into generated
+C, including helpers in Freestanding output. Hosted output also includes
+runtime code emitted inline or obtained from runtime/ when building the
+program. There is no special exception for compiler output or for
+linking with the Wind runtime. Distribution of generated C or compiled
+binaries that incorporate or form a combined work with GPL-covered code
+must comply with the GPL as applicable, including its corresponding
+source requirements. The MIT license on a .wnd input does not relicense
+the Wind support code.

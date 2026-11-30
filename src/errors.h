@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_ERRORS_H
 #define WIND_ERRORS_H
 
@@ -54,4 +56,4 @@ void wind_diag_free(WindDiagnostics *diags);
 int wind_diag_mode(const char *value, WindDiagMode *mode);
 int wind_diag_explain(const char *code);
 
-#endif /* WIND_ERRORS_H */
+#endif

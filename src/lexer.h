@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
 #ifndef WIND_LEXER_H
 #define WIND_LEXER_H
 
@@ -44,7 +46,7 @@ typedef enum {
     TK_KW_CLASS,
     TK_KW_ON,
     TK_KW_LINK,
-    TK_KW_USE, 
+    TK_KW_USE,
     TK_KW_TAKE,
     TK_KW_FROM,
 
@@ -82,8 +84,6 @@ typedef enum {
     TK_OR,
     TK_ARROW,
     TK_BAD,
-    TK_C_SQLITE_DB,
-    TK_C_SQLITE_STMT,
     TK_C_INT_BUFFER,
     TK_C_CONST_INT_BUFFER,
     TK_C_FRAC_BUFFER,
@@ -111,14 +111,13 @@ typedef struct {
     uint64_t magnitude;
     int magnitude_overflow;
     double fval;
-    int line;          /* 1-based */
-    int col;           /* 1-based, на старте токена */
+    int line;
+    int col;
     int end_line, end_col;
     const char *problem;
     const char *string_source;
 } Token;
 
-/* out_count включает TK_EOF. Массив освобождает wind_tokens_free. */
 Token *wind_lex(const char *src, int *out_count);
 
 void wind_tokens_free(Token *tokens, int count);
@@ -128,4 +127,4 @@ TokenKind wind_fixed_integer_type(const char *name);
 TokenKind wind_pointer_type(TokenKind pointee);
 TokenKind wind_pointer_pointee(TokenKind type);
 
-#endif /* WIND_LEXER_H */
+#endif
