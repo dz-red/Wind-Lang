@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "ast.h"
+#include "ast/ast.h"
 
 #ifndef WIND_RUNTIME_DIR
 #define WIND_RUNTIME_DIR "runtime"
@@ -150,15 +150,15 @@ static int build_program(const Program *program, int gc_strings, int nlinks,
 }
 #endif
 
-#include "errors.h"
-#include "lexer.h"
-#include "astparse.h"
-#include "astcodegen.h"
-#include "modules.h"
-#include "target.h"
-#include "targetcheck.h"
-#include "freestanding.h"
-#include "objectbuild.h"
+#include "diagnostics/errors.h"
+#include "lexer/lexer.h"
+#include "parser/astparse.h"
+#include "codegen/astcodegen.h"
+#include "modules/modules.h"
+#include "target/target.h"
+#include "sema/targetcheck.h"
+#include "codegen/freestanding.h"
+#include "build/objectbuild.h"
 
 static int report_c_build_error(const Program *p, WindDiagnostics *diags, FILE *log) {
     char line[4096];
