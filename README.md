@@ -59,6 +59,16 @@ terminal.paste -> math.pow(2.0, 8.0)
 
 This prints `256`. See the [FFI reference](LANGUAGE.md#внешние-библиотеки) for signature checks, strings, buffers, resource ownership, and callbacks. The [math and zlib example](examples/ffi/main.wnd) also requires zlib development files.
 
+## WindFetch
+
+[WindFetch](wnd%20files/windfetch.wnd) is a complete Linux example that displays system information in the terminal. Its three WindBind files ship alongside it. Install the libclang development headers before building Wind and keep the shared library available when compiling the example.
+
+```sh
+./wind -s "wnd files/windfetch.wnd"
+```
+
+Optional system utilities provide GPU, display, disk, and package information when available.
+
 ## Runtime and targets
 
 On Linux, `--boehm` selects Boehm GC instead of WGC and requires its development headers and library. The Windows Hosted target uses Boehm GC. The compiler and runtime sources are in [`src/`](src/) and [`runtime/`](runtime/); regression tests are in [`tests/`](tests/).

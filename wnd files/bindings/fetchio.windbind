@@ -1,0 +1,8 @@
+header <stdio.h>
+link "c"
+
+resource file fopen fclose
+borrow_cstr fopen 1
+borrow_cstr fopen 2
+borrow_handle fgetc 1 file
+borrow_handle ferror 1 file

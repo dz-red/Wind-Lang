@@ -1,0 +1,8 @@
+header <stdio.h>
+link "c"
+
+resource pipe popen pclose
+borrow_cstr popen 1
+borrow_cstr popen 2
+borrow_handle fgetc 1 pipe
+borrow_handle ferror 1 pipe
