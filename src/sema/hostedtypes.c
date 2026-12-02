@@ -42,12 +42,12 @@ static WType type_error(const HostedTypeQuery *q, const char *fmt, ...) {
 }
 
 const WindCRecord *hosted_record_type(const HostedTypes *types, WType type) {
-    return type >= WT_C_RECORD_BASE && type < WT_C_RECORD_BASE + types->nrecords
+    return type >= WT_C_RECORD_BASE && type < (WType)(WT_C_RECORD_BASE + types->nrecords)
         ? types->records[type - WT_C_RECORD_BASE] : NULL;
 }
 
 const char *hosted_type_name(const HostedTypes *types, WType type) {
-    if (type >= WT_C_RESOURCE_BASE && type < WT_C_RESOURCE_BASE + types->nresources)
+    if (type >= WT_C_RESOURCE_BASE && type < (WType)(WT_C_RESOURCE_BASE + types->nresources))
         return wind_c_resource_name(types->resources[type - WT_C_RESOURCE_BASE]);
     const WindCRecord *record = hosted_record_type(types, type);
     if (record) return record->c_type;

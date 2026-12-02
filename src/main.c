@@ -64,30 +64,29 @@ static const char *binding_runtime(const Program *program, int index) {
 #include <sys/wait.h>
 #include <unistd.h>
 
-static int build_program(const Program *program, int gc_strings, int nlinks,
+static int build_program(const Program *program, const char *cc, int gc_strings, int nlinks,
                          const char *const *links, FILE *log) {
     char *wgc[] = {
         "gcc", "-O2", "-Werror=int-conversion", "-Werror=incompatible-pointer-types",
-        "-Werror=return-type", "-I", WIND_RUNTIME_DIR, "-o", "app", "output_ast.c",
+        "-Werror=return-type", "-iquote", WIND_RUNTIME_DIR, "-o", "app", "output_ast.c",
         WIND_RUNTIME_DIR "/gc.c", WIND_RUNTIME_DIR "/strings_gc.c",
-        WIND_RUNTIME_DIR "/collections_gc.c", "-lm", NULL
+        WIND_RUNTIME_DIR "/collections_gc.c", WIND_RUNTIME_DIR "/hosted.c",
+        WIND_RUNTIME_DIR "/hosted_control.c", WIND_RUNTIME_DIR "/hosted_http.c", WIND_RUNTIME_DIR "/hosted_json.c", "-lm", NULL
     };
-    char *boehm[] = {"gcc", "-O2", "-o", "app", "output_ast.c", "-lgc", "-lm", NULL};
+    char *boehm[] = {"gcc", "-O2", "-DWIND_USE_BOEHM", "-iquote", WIND_RUNTIME_DIR,
+                    "-o", "app", "output_ast.c", WIND_RUNTIME_DIR "/hosted.c",
+                    WIND_RUNTIME_DIR "/collections_gc.c", WIND_RUNTIME_DIR "/hosted_control.c",
+                    WIND_RUNTIME_DIR "/hosted_http.c", WIND_RUNTIME_DIR "/hosted_json.c", "-lgc", "-lm", NULL};
     char **base = gc_strings ? wgc : boehm;
     char *args[sizeof wgc / sizeof *wgc + MAX_BUILD_LINKS + WIND_MAX_C_IMPORTS + 2];
     char flags[MAX_BUILD_LINKS][LINK_FLAG_SIZE];
     char runtime[WIND_MAX_C_IMPORTS][sizeof WIND_RUNTIME_DIR + 64];
     size_t argc = 0;
     while (base[argc]) { args[argc] = base[argc]; argc++; }
-    int needs_include = !gc_strings;
+    args[0] = (char *)cc;
     for (int i = 0; i < program->nc_imports; i++) {
         const char *source = binding_runtime(program, i);
         if (!source) continue;
-        if (needs_include) {
-            args[argc++] = "-iquote";
-            args[argc++] = WIND_RUNTIME_DIR;
-            needs_include = 0;
-        }
         int written = snprintf(runtime[i], sizeof runtime[i], "%s/%s", WIND_RUNTIME_DIR, source);
         if (written < 0 || (size_t)written >= sizeof runtime[i]) return 0;
         args[argc++] = runtime[i];
@@ -102,11 +101,11 @@ static int build_program(const Program *program, int gc_strings, int nlinks,
     if (child == 0) {
         if (log && dup2(fileno(log), STDERR_FILENO) < 0) _exit(127);
         if (setenv("LC_ALL", "C", 1) != 0) {
-            fputs("[wind] cannot set the locale for GCC\n", stderr);
+            fputs("[wind] cannot set the locale for the C compiler\n", stderr);
             _exit(127);
         }
         execvp(args[0], args);
-        perror("gcc");
+        perror(cc);
         _exit(127);
     }
     int status;
@@ -118,10 +117,14 @@ static int build_program(const Program *program, int gc_strings, int nlinks,
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 #else
-static int build_program(const Program *program, int gc_strings, int nlinks,
+static int build_program(const Program *program, const char *cc, int gc_strings, int nlinks,
                          const char *const *links, FILE *log) {
     (void)gc_strings;
-    char cmd[1024] = "set \"LC_ALL=C\" && gcc -O2 -DGC_NOT_DLL -o app output_ast.c -static -lgc -lm -lws2_32";
+    (void)cc;
+    char cmd[1024] = "set \"LC_ALL=C\" && gcc -O2 -DGC_NOT_DLL -DWIND_USE_BOEHM -o app output_ast.c "
+                     "-iquote \"" WIND_RUNTIME_DIR "\" \"" WIND_RUNTIME_DIR "/hosted.c\" "
+                     "\"" WIND_RUNTIME_DIR "/collections_gc.c\" \"" WIND_RUNTIME_DIR "/hosted_control.c\" "
+                     "\"" WIND_RUNTIME_DIR "/hosted_http.c\" \"" WIND_RUNTIME_DIR "/hosted_json.c\" -static -lgc -lm -lws2_32";
     for (int i = 0; i < program->nc_imports; i++) {
         const char *source = binding_runtime(program, i);
         if (!source) continue;
@@ -166,7 +169,8 @@ static int report_c_build_error(const Program *p, WindDiagnostics *diags, FILE *
     while (fgets(line, sizeof line, log)) {
         int i = -1, fn = -1;
         WindDiagCode code;
-        if (strstr(line, ": fatal error: ") && strstr(line, "No such file or directory") &&
+        if (strstr(line, ": fatal error: ") &&
+            (strstr(line, "No such file or directory") || strstr(line, "file not found")) &&
             sscanf(line, "wind-ffi-header-%d:", &i) == 1) {
             code = WD_C_HEADER;
         } else if (strstr(line, ": error: ") &&
@@ -221,11 +225,12 @@ static void print_help(const char *prog) {
         "  %s <file.wnd>       compile; produces ./app\n"
         "  %s -s <file.wnd>    compile AND run immediately\n"
         "  %s --ast <file.wnd> print the AST and exit\n"
-        "  %s --check <file.wnd> check Wind code without running GCC\n"
+        "  %s --check <file.wnd> check Wind code without running a C compiler\n"
         "  %s --check --stdin --diag-json <file.wnd> check an editor buffer with its real path\n"
         "  %s --diag=compact|normal|learn <file.wnd> choose diagnostics (default: normal)\n"
         "  %s --explain W2001  explain a diagnostic code\n"
         "  %s --hosted <file.wnd> select the hosted target (default)\n"
+        "  %s --cc=<executable> <file.wnd> select the Hosted C compiler (default: gcc)\n"
         "  %s --freestanding --check <file.wnd> check types and ABI without running GCC\n"
         "  %s --freestanding --target=x86_64-elf --check <file.wnd> select the freestanding ABI profile\n"
         "  %s --freestanding --emit-c <file.wnd> write freestanding C to stdout\n"
@@ -233,14 +238,14 @@ static void print_help(const char *prog) {
         "  %s --wgc <file.wnd> use WGC (the default on Linux)\n"
         "  %s --boehm <file.wnd> use the legacy Boehm collector\n"
         "  %s --help           this help\n",
-        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
+        prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog, prog);
 }
 
 int main(int argc, char *argv[]) {
     int run_after = 0, mode_ast = 0, mode_check = 0, from_stdin = 0;
     int mode_emit_c = 0;
     int collector_requested = 0;
-    const char *object_path = NULL, *object_compiler = NULL;
+    const char *object_path = NULL, *compiler = NULL;
     int invalid_object_options = 0;
     WindTargetOptions target_options = {0};
     WindDiagnostics diags = {0};
@@ -269,9 +274,10 @@ int main(int argc, char *argv[]) {
         } else if (!strcmp(argv[i], "-o")) {
             if (object_path || i + 1 == argc || !*argv[i + 1]) invalid_object_options = 1;
             if (i + 1 < argc) object_path = argv[++i];
-        } else if (!strncmp(argv[i], "--cc=", 5)) {
-            if (object_compiler || !argv[i][5]) invalid_object_options = 1;
-            object_compiler = argv[i] + 5;
+        } else if (!strcmp(argv[i], "--cc") || !strncmp(argv[i], "--cc=", 5)) {
+            const char *value = argv[i][4] == '=' ? argv[i] + 5 : i + 1 < argc ? argv[++i] : "";
+            if (compiler || !*value || *value == '-') invalid_object_options = 1;
+            compiler = value;
         } else if (strcmp(argv[i], "--stdin") == 0) {
             from_stdin = 1;
         } else if (strcmp(argv[i], "--diag-json") == 0) {
@@ -320,6 +326,7 @@ int main(int argc, char *argv[]) {
     current_file = input;
 
     Program prog = {0};
+    HostedAnalysis *analysis = NULL;
 #ifdef _WIN32
     if (from_stdin) _setmode(_fileno(stdin), _O_BINARY);
 #endif
@@ -336,10 +343,15 @@ int main(int argc, char *argv[]) {
 
     WindBuildTarget target;
     if (!wind_target_resolve(&target_options, prog.target, src, &diags, &target)) goto failed;
-    if ((object_path || object_compiler) &&
+    if (object_path &&
         (target.mode != WIND_TARGET_FREESTANDING || mode_ast || mode_check || mode_emit_c)) {
         wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_TARGET_FEATURE, .source = src,
-            .message = "`-o` and `--cc` are only available when building a freestanding object"});
+            .message = "`-o` is only available when building a freestanding object"});
+        goto failed;
+    }
+    if (compiler && (mode_ast || mode_emit_c || (mode_check && target.mode == WIND_TARGET_FREESTANDING))) {
+        wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_TARGET_FEATURE, .source = src,
+            .message = "`--cc` is not available in this mode"});
         goto failed;
     }
     if (mode_emit_c && (target.mode != WIND_TARGET_FREESTANDING || mode_ast || mode_check ||
@@ -376,12 +388,17 @@ int main(int argc, char *argv[]) {
                 });
                 goto failed;
             }
-        } else if (!wind_build_object(&prog, target.profile, object_compiler, object_path, src, &diags)) {
+        } else if (!wind_build_object(&prog, target.profile, compiler, object_path, src, &diags)) {
             goto failed;
         }
         goto done;
     }
 #ifdef _WIN32
+    if (compiler) {
+        wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_TARGET_FEATURE, .source = src,
+            .message = "Hosted `--cc` is not available on Windows"});
+        goto failed;
+    }
     if (gc_strings) {
         wind_diag_emit(&diags, &(WindDiagnostic){
             .code = WD_TARGET_FEATURE, .source = src, .message = "`--wgc` is not available on Windows"
@@ -397,7 +414,8 @@ int main(int argc, char *argv[]) {
         goto done;
     }
 
-    if (!wind_check_hosted_unit(&prog, &diags, gc_strings)) goto failed;
+    analysis = wind_analyze_hosted(&prog, &diags, gc_strings);
+    if (!analysis) goto failed;
     if (mode_check) goto done;
 
     FILE *o = tmpfile();
@@ -405,7 +423,7 @@ int main(int argc, char *argv[]) {
         wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_IO, .message = "cannot open temporary file for generated code"});
         goto failed;
     }
-    ok = wind_codegen(&prog, o, &diags, gc_strings);
+    ok = wind_codegen(&prog, analysis, o, &diags, gc_strings);
     if (ok) {
         ok = fflush(o) == 0 && fseek(o, 0, SEEK_SET) == 0;
         FILE *generated = ok ? fopen("output_ast.c", "wb") : NULL;
@@ -426,7 +444,8 @@ int main(int argc, char *argv[]) {
     const char *links[MAX_BUILD_LINKS];
     int nlinks = build_links(&prog, links);
     FILE *gcc_log = prog.nc_imports ? tmpfile() : NULL;
-    int built = build_program(&prog, gc_strings, nlinks, links, gcc_log);
+    const char *cc = compiler ? compiler : "gcc";
+    int built = build_program(&prog, cc, gc_strings, nlinks, links, gcc_log);
     if (gcc_log) {
         rewind(gcc_log);
         int reported = !built && report_c_build_error(&prog, &diags, gcc_log);
@@ -450,13 +469,15 @@ int main(int argc, char *argv[]) {
         (void)r;
     }
 done:
+    hosted_analysis_destroy(analysis);
     ast_free_program(&prog);
     wind_diag_free(&diags);
     return 0;
 
 gcc_failed:
-    wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_GCC, .message = "GCC could not build the generated C code"});
+    wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_GCC, .message = "C compiler could not build the generated C code"});
 failed:
+    hosted_analysis_destroy(analysis);
     wind_diag_summary(&diags);
     ast_free_program(&prog);
     wind_diag_free(&diags);

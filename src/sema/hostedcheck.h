@@ -23,6 +23,7 @@ typedef struct {
 typedef struct {
     WType operand;
     WType expected;
+    WType target;
 } HostedConversion;
 
 typedef struct {
@@ -31,8 +32,32 @@ typedef struct {
     int has_callback, has_resources;
 } HostedBindingPlan;
 
+typedef struct HostedAnalysis HostedAnalysis;
+typedef struct {
+    VType type;
+    int redeclared, member;
+} HostedDeclaration;
+
+typedef struct {
+    WindCFunction function;
+    HostedBindingPlan plan;
+} HostedBindingCall;
+
+HostedAnalysis *wind_analyze_hosted(const Program *program, WindDiagnostics *diags, int wgc);
+void hosted_analysis_destroy(HostedAnalysis *analysis);
+HostedNames *hosted_analysis_names(const HostedAnalysis *analysis);
+HostedTypes *hosted_analysis_types(const HostedAnalysis *analysis);
+const HostedDeclaration *hosted_analysis_declaration(const HostedAnalysis *analysis, const Stmt *stmt);
+const HostedAssignment *hosted_analysis_assignment(const HostedAnalysis *analysis, const Stmt *stmt);
+const int64_t *hosted_analysis_array_size(const HostedAnalysis *analysis, const Expr *expr);
+const HostedConversion *hosted_analysis_conversion(const HostedAnalysis *analysis, const Expr *call);
+const HostedBindingCall *hosted_analysis_binding(const HostedAnalysis *analysis, const Expr *call);
+const Stmt *hosted_analysis_function(const HostedAnalysis *analysis, const Expr *call);
+const HostedBinaryType *hosted_analysis_binary(const HostedAnalysis *analysis, const Expr *expr);
+const WType *hosted_analysis_unary(const HostedAnalysis *analysis, const Expr *expr);
+int hosted_analysis_has_try(const HostedAnalysis *analysis, const Block *body);
+
 int wind_check_hosted_imported_unit(const Program *program, WindDiagnostics *diags);
-int wind_check_hosted_unit(const Program *program, WindDiagnostics *diags, int wgc);
 int hosted_check_error(const HostedTypeQuery *q, const char *format, ...)
 #if defined(__GNUC__)
     __attribute__((format(printf, 2, 3)))
@@ -50,6 +75,7 @@ int hosted_local_decl_type(const HostedTypeQuery *q, const HostedNames *names, c
                            int check_bindings, VType *type, int *redeclared);
 int hosted_member_decl(const HostedTypeQuery *q, const HostedNames *names, const Stmt *stmt,
                        Expr *owner, Expr *member, Stmt *replacement);
+void hosted_member_stmt(const Stmt *stmt, Expr *owner, Expr *member, Stmt *replacement);
 int wind_check_hosted_signature(const Stmt *func, WindDiagnostics *diags);
 int wind_check_hosted_call(const HostedTypeQuery *q, const Stmt *func, int nargs);
 int wind_check_hosted_argument(const HostedTypeQuery *q, const Stmt *func, int index,

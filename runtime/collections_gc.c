@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "collections_gc.h"
+#ifdef WIND_USE_BOEHM
+#include <gc.h>
+#define wind_str_alloc GC_MALLOC
+#define wind_str_alloc_traced(size, tracer) GC_MALLOC(size)
+#else
 #include "strings_gc.h"
+#endif
 
 #include <limits.h>
 #include <stdio.h>
@@ -14,6 +20,7 @@ static void check_structure(int iterators) {
     exit(EXIT_FAILURE);
 }
 
+#ifndef WIND_USE_BOEHM
 static void trace_list(const void *data, WindGcVisit visit, void *context) {
     const _wl *l = data;
     visit(context, l->data);
@@ -24,6 +31,7 @@ void _wl_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit,
     _wl *const volatile *lists = slot;
     for (size_t i = 0; i < count; i++) visit(context, lists[i]);
 }
+#endif
 
 _wl *_wl_new(int esz, int strings) {
     _wl *l = wind_str_alloc_traced(sizeof *l, trace_list);
@@ -77,6 +85,7 @@ void _wl_pop(_wl *l) {
     }
 }
 
+#ifndef WIND_USE_BOEHM
 static void trace_dict(const void *data, WindGcVisit visit, void *context) {
     const _wd *d = data;
     visit(context, d->b);
@@ -92,6 +101,7 @@ void _wd_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit,
     _wd *const volatile *dicts = slot;
     for (size_t i = 0; i < count; i++) visit(context, dicts[i]);
 }
+#endif
 
 _wd *_wd_new(int string_keys, int string_values) {
     _wd *d = wind_str_alloc_traced(sizeof *d, trace_dict);
@@ -155,6 +165,12 @@ uint64_t _wd_get(_wd *d, uint64_t key) {
 
 int _wd_has(_wd *d, uint64_t key) { return *find_entry(d, key) != NULL; }
 int _wd_len(const _wd *d) { return d->count; }
+
+_wde *_wd_next(const _wd *d, int *bucket, _wde *prev) {
+    _wde *entry = prev ? prev->next : NULL;
+    while (!entry && *bucket < d->nb) entry = d->b[(*bucket)++];
+    return entry;
+}
 
 char *wstr_dup(const char *s) {
     size_t size = strlen(s) + 1;

@@ -8,6 +8,10 @@
 #include <string.h>
 
 #include "codegen/astcodegen.h"
+#include "codegen/hostedffi.h"
+#include "codegen/hostedflow.h"
+#include "codegen/hostedprogram.h"
+#include "codegen/hostedexpr.h"
 #include "common/fixedint.h"
 #include "sema/hostedcheck.h"
 
@@ -16,10 +20,10 @@ static WindDiagnostics *cg_diags;
 static const Stmt *cg_stmt, *cg_func;
 static const WindSource *cg_source;
 static const Program *cg_program;
+static const HostedAnalysis *cg_analysis;
 static HostedNames *cg_names;
 static HostedTypes *cg_types;
 static WindRange cg_interp_range;
-static int cg_has_handles;
 static int cg_has_callbacks;
 static int cg_has_retained;
 
@@ -117,25 +121,6 @@ static int is_record_field(const Expr *e, WType *type) {
     return field;
 }
 
-static const WindCFunction *imported_c_function(const Expr *callee) {
-    HostedTypeQuery q = cg_type_query();
-    const WindCFunction *function;
-    if (!hosted_binding_function(&q, callee, &function)) longjmp(cg_jb, 1);
-    return function;
-}
-
-static int integer_type(WType type) {
-    return hosted_is_integer(type);
-}
-
-static int legacy_int(WType type) {
-    return hosted_is_legacy_int(type);
-}
-
-static int checked_op(TokenKind op) {
-    return hosted_wrap_operator(op) || op == TK_SLASH || op == TK_MOD;
-}
-
 static HostedLiteral integer_literal(const Expr *expr, WType expected) {
     HostedTypeQuery q = cg_type_query();
     HostedLiteral literal = hosted_integer_literal(&q, expr, expected);
@@ -144,17 +129,15 @@ static HostedLiteral integer_literal(const Expr *expr, WType expected) {
 }
 
 static int64_t array_size(const Expr *e) {
-    HostedTypeQuery q = cg_type_query();
-    int64_t size;
-    if (!hosted_array_size(&q, e, &size)) longjmp(cg_jb, 1);
-    return size;
+    const int64_t *size = hosted_analysis_array_size(cg_analysis, e);
+    if (!size) cg_fail("missing analyzed array size");
+    return *size;
 }
 
-static HostedBinaryType binary_type(const Expr *e, WType expected) {
-    HostedTypeQuery q = cg_type_query();
-    HostedBinaryType result = hosted_binary_type(&q, e, expected);
-    if (result.type == WT_ERROR) longjmp(cg_jb, 1);
-    return result;
+static HostedBinaryType binary_type(const Expr *e) {
+    const HostedBinaryType *type = hosted_analysis_binary(cg_analysis, e);
+    if (!type) cg_fail("missing analyzed binary operator");
+    return *type;
 }
 
 static WType infer_as(const Expr *e, WType expected) {
@@ -171,9 +154,9 @@ static WType infer(const Expr *e) {
 static void emit_expr(FILE *o, const Expr *e);
 
 static void emit_collection_value(FILE *o, WType type, const Expr *e) {
-    if (type == WT_BOOL) fputs("!!(", o);
+    if (type == WT_BOOL) fputs("((", o);
     emit_expr_as(o, e, type);
-    if (type == WT_BOOL) fputc(')', o);
+    if (type == WT_BOOL) fputs(") != 0)", o);
 }
 
 static void emit_c_chars(FILE *o, const char *s, int dbl_pct) {
@@ -191,17 +174,6 @@ static void emit_c_chars(FILE *o, const char *s, int dbl_pct) {
 }
 static void emit_c_string(FILE *o, const char *s) {
     fputc('"', o); emit_c_chars(o, s, 0); fputc('"', o);
-}
-
-static const char *interp_spec(WType t) {
-    switch (t) {
-        case WT_I32: return "%lld";
-        case WT_U32: case WT_U8: return "%llu";
-        case WT_INT: return "%d";
-        case WT_FRAC: return "%g";
-        case WT_STR: case WT_BOOL: return "%s";
-        default: return NULL;
-    }
 }
 
 static void emit_dict_pack(FILE *o, WType t, const Expr *e, int dup_str) {
@@ -222,19 +194,6 @@ static void emit_unpack_open(FILE *o, WType t) {
     else                   fputs("(int)(", o);
 }
 
-static const char *binop_c(TokenKind op) {
-    switch (op) {
-        case TK_PLUS: return "+"; case TK_MINUS: return "-";
-        case TK_STAR: return "*"; case TK_SLASH: return "/";
-        case TK_MOD:  return "%";
-        case TK_EQ: return "=="; case TK_NEQ: return "!=";
-        case TK_LT: return "<";  case TK_GT: return ">";
-        case TK_LE: return "<="; case TK_GE: return ">=";
-        case TK_AND: return "&&"; case TK_OR: return "||";
-        default: cg_fail("unsupported binary operator"); return "?";
-    }
-}
-
 static void emit_var_ref(FILE *o, const Expr *e, int read) {
     const char *name = e->kind == EX_TYPED ? e->as.typed.name : e->as.ident;
     VType t = coll_vtype(e);
@@ -245,212 +204,11 @@ static void emit_var_ref(FILE *o, const Expr *e, int read) {
     else fputs(name, o);
 }
 
-static int scalar_callback(const Stmt *s) {
-    WType result = wt_base(s->as.func.ret);
-    if (result != WT_INT && result != WT_FRAC && result != WT_VOID) return 0;
-    for (int i = 0; i < s->as.func.nparams; i++) {
-        WType arg = wt_base(s->as.func.params[i].type);
-        if (arg != WT_INT && arg != WT_FRAC) return 0;
-    }
-    return 1;
+static HostedFfiEmitter ffi_emitter(void) {
+    return (HostedFfiEmitter){cg_program, emit_expr, c_value_type, ctype};
 }
 
-static void emit_callback(FILE *o, const Stmt *s, int id, int retained) {
-    if (!scalar_callback(s)) return;
-    int returns = wt_base(s->as.func.ret) != WT_VOID;
-    const char *type = ctype(wt_base(s->as.func.ret));
-    if (retained) fprintf(o, "static _Thread_local WindFfiSubscription *_wind_cb_saved_%d;\n", id);
-    else fprintf(o, "static _Thread_local int _wind_cb_active_%d;\n", id);
-    fprintf(o, "__attribute__((unused)) static %s _wind_cb_%s%d(", type, retained ? "retained_" : "", id);
-    if (!s->as.func.nparams) fputs("void", o);
-    for (int i = 0; i < s->as.func.nparams; i++)
-        fprintf(o, "%s%s _arg%d", i ? ", " : "", ctype(wt_base(s->as.func.params[i].type)), i);
-    fputs(") {\n", o);
-    if (retained)
-        fprintf(o, "    WindFfiSubscription *_sub = _wind_cb_saved_%d;\n    wind_ffi_callback_enter(_sub);\n", id);
-    else
-        fprintf(o, "    if (!_wind_cb_active_%d) { fputs(\"Wind: C callback called outside its native call or on another thread\\n\", stderr); exit(EXIT_FAILURE); }\n", id);
-    fputs("    int _old_floor = _wind_cb_floor;\n    _wind_cb_floor = _wt_depth;\n    ", o);
-    if (returns) fprintf(o, "%s _result = ", type);
-    fprintf(o, "_wind$function%d(", id);
-    for (int i = 0; i < s->as.func.nparams; i++) fprintf(o, "%s_arg%d", i ? ", " : "", i);
-    fputs(");\n    _wt_depth = _wind_cb_floor;\n    _wind_cb_floor = _old_floor;\n", o);
-    if (retained) fputs("    wind_ffi_callback_leave(_sub);\n", o);
-    if (returns) fputs("    return _result;\n", o);
-    fputs("}\n", o);
-}
-
-static int subscription_index(const WindCSubscription *wanted, FILE *declarations) {
-    int id = 0;
-    for (int i = 0; i < cg_program->nc_imports; i++) {
-        const WindCSubscription *sub = cg_program->c_imports[i].binding->subscriptions;
-        for (; sub; sub = sub->next, id++) {
-            if (sub == wanted) return id;
-            if (declarations)
-                fprintf(declarations, "static _Thread_local WindFfiSubscription _wind_sub_%d __attribute__((unused));\n", id);
-        }
-    }
-    if (wanted) cg_fail("unknown C callback subscription");
-    return -1;
-}
-
-static void emit_buffer_length(FILE *o, const Expr *e, const WindCFunction *binding,
-                               const int *arg_index, unsigned sources) {
-    int i = 0;
-    while (!(sources & (1u << i))) i++;
-    sources &= ~(1u << i);
-    if (sources) fputs("_wind_shared_length(", o);
-    const Expr *array = e->as.call.args[arg_index[i]];
-    fputs("sizeof(", o);
-    emit_expr(o, array);
-    fputc(')', o);
-    if (!wind_c_byte_buffer(binding->args[i])) {
-        fputs(" / sizeof((", o);
-        emit_expr(o, array);
-        fputs(")[0])", o);
-    }
-    if (sources) {
-        fputs(", ", o);
-        emit_buffer_length(o, e, binding, arg_index, sources);
-        fputc(')', o);
-    }
-}
-
-static void emit_c_call(FILE *o, const Expr *e, const WindCFunction *binding) {
-    /* Вложенный вызов может расширить таблицу привязки. */
-    WindCFunction signature = *binding;
-    binding = &signature;
-    HostedBindingPlan plan;
-    HostedTypeQuery q = cg_type_query();
-    if (!hosted_check_binding_call(&q, cg_names, e, binding, g_volatile, &plan))
-        longjmp(cg_jb, 1);
-    const int *arg_index = plan.arg_index, *callback = plan.callback;
-    const unsigned *source_buffers = plan.source_buffers;
-    int sub = binding->subscription ? subscription_index(binding->subscription, NULL) : -1;
-    int wrapped = plan.has_callback || plan.has_resources || sub >= 0;
-    if (wrapped) {
-        fputs("({ ", o);
-        for (int i = 0; i < binding->nargs; i++) {
-            if (arg_index[i] < 0 || callback[i] >= 0) continue;
-            fprintf(o, "__auto_type _wind_arg_%d = (", i);
-            emit_expr(o, e->as.call.args[arg_index[i]]);
-            fputs("); ", o);
-        }
-        for (int i = 0; i < binding->nargs; i++) {
-            if (!binding->arg_resources[i]) continue;
-            WType type = c_value_type(TK_C_RESOURCE, NULL, binding->arg_resources[i]);
-            fprintf(o, "void *_wind_ptr_%d = wind_ffi_%s(_wind_arg_%d, %u, \"%s\"); ",
-                    i, binding->consumes_resource ? "take" : "pin", i, (unsigned)type, binding->symbol);
-        }
-        if (sub >= 0) {
-            if (binding->stops_subscription)
-                fprintf(o, "wind_ffi_unsubscribe(&_wind_sub_%d, \"%s\"); ", sub, binding->symbol);
-            else
-                fprintf(o, "wind_ffi_subscribe(&_wind_sub_%d, &_wind_cb_saved_%d, \"%s\"); ",
-                        sub, callback[0], binding->symbol);
-        } else {
-            for (int i = 0; i < binding->nargs; i++)
-                if (callback[i] >= 0) fprintf(o, "++_wind_cb_active_%d; ", callback[i]);
-        }
-        if (binding->result != TK_KW_VOID) fputs("__auto_type _wind_cb_result = ", o);
-    }
-    if (binding->result_resource) fputs("wind_ffi_open(", o);
-    if (binding->copy_string) fputs("_wind_copy_cstr(", o);
-    fprintf(o, "(%s)(", binding->symbol);
-    for (int i = 0; i < binding->nargs; i++) {
-        if (i) fputs(", ", o);
-        if (source_buffers[i]) {
-            int int_length = binding->args[i] == TK_KW_INT;
-            if (int_length) fputs("_wind_buffer_length(", o);
-            emit_buffer_length(o, e, binding, arg_index, source_buffers[i]);
-            if (int_length) fputc(')', o);
-        } else if (callback[i] >= 0) {
-            fprintf(o, "_wind_cb_%s%d", sub >= 0 ? "retained_" : "", callback[i]);
-        } else if (binding->arg_resources[i]) {
-            fprintf(o, "_wind_ptr_%d", i);
-        } else {
-            if (binding->args[i] == TK_C_UCHAR_BUFFER) fputs("(unsigned char *)", o);
-            if (binding->args[i] == TK_C_CONST_UCHAR_BUFFER) fputs("(const unsigned char *)", o);
-            if (wrapped) fprintf(o, "_wind_arg_%d", i);
-            else emit_expr(o, e->as.call.args[arg_index[i]]);
-        }
-    }
-    fputc(')', o);
-    if (binding->result_resource) {
-        WType type = c_value_type(TK_C_RESOURCE, NULL, binding->result_resource);
-        fprintf(o, ", %u, \"%s\")", (unsigned)type, binding->symbol);
-    }
-    if (binding->copy_string) fprintf(o, ", \"%s\")", binding->symbol);
-    if (wrapped) {
-        fputs("; ", o);
-        if (sub >= 0) {
-            fprintf(o, "wind_ffi_%s(&_wind_sub_%d); ",
-                    binding->stops_subscription ? "unsubscribed" : "subscribed", sub);
-        } else {
-            for (int i = 0; i < binding->nargs; i++)
-                if (callback[i] >= 0) fprintf(o, "--_wind_cb_active_%d; ", callback[i]);
-        }
-        for (int i = 0; i < binding->nargs; i++)
-            if (binding->arg_resources[i])
-                fprintf(o, "wind_ffi_%s(_wind_arg_%d); ", binding->consumes_resource ? "retire" : "unpin", i);
-        fputs(binding->result == TK_KW_VOID ? " (void)0; })" : "_wind_cb_result; })", o);
-    }
-}
-
-static void emit_narrow_start(FILE *o, WType type) {
-    if (type == WT_I32) fputs("_wind_signed32((uint32_t)(", o);
-    else fprintf(o, "((%s)(", ctype(type));
-}
-
-static void emit_fixed_text(FILE *o, const Expr *e, WType t) {
-    fprintf(o, "wstr_build(\"%s\", (%s long long)(", interp_spec(t), t == WT_I32 ? "signed" : "unsigned");
-    emit_expr(o, e);
-    fputs("))", o);
-}
-
-static void emit_conversion(FILE *o, const Expr *call, WType target) {
-    HostedTypeQuery q = cg_type_query();
-    HostedConversion plan;
-    if (!hosted_check_conversion(&q, call, target, &plan)) longjmp(cg_jb, 1);
-    const Expr *callee = call->as.call.callee;
-    const Expr *arg = callee->kind == EX_DOT ? callee->as.dot.obj : call->as.call.args[0];
-    WType at = plan.operand;
-    if (fixed(target)) {
-        emit_narrow_start(o, target);
-        emit_expr_as(o, arg, plan.expected);
-        fputs("))", o);
-        return;
-    }
-    const char *prefix;
-    switch (target) {
-        case WT_STR:
-            if (at == WT_STR) { emit_expr(o, arg); return; }
-            if (fixed(at)) { emit_fixed_text(o, arg, at); return; }
-            prefix = at == WT_BOOL ? "_wind_bool_text(" :
-                     at == WT_FRAC ? "wstr_from_frac(" : "wstr_from_int(";
-            break;
-        case WT_INT: prefix = at == WT_STR ? "wstr_to_int(" : at == WT_U32 ? "_wind_signed32(" : "(int)("; break;
-        case WT_FRAC: prefix = at == WT_STR ? "wstr_to_frac(" : "(double)("; break;
-        case WT_BOOL: prefix = "(("; break;
-        default: cg_fail("unknown conversion");
-    }
-    fputs(prefix, o);
-    emit_expr(o, arg);
-    fputs(target == WT_BOOL ? ")!=0)" : ")", o);
-}
-
-static void emit_fixed_binary(FILE *o, const Expr *e, WType lt, WType rt, WType result) {
-    fprintf(o, "({ %s _wind_l = ", ctype(lt));
-    emit_expr_as(o, e->as.binary.l, lt);
-    fprintf(o, "; %s _wind_r = ", ctype(rt));
-    emit_expr_as(o, e->as.binary.r, rt);
-    fputs("; ", o);
-    const char *op = binop_c(e->as.binary.op);
-    if (fixed(result)) {
-        emit_narrow_start(o, result);
-        fprintf(o, "(uint32_t)_wind_l %s (uint32_t)_wind_r)); })", op);
-    } else fprintf(o, "_wind_l %s _wind_r; })", op);
-}
+static const HostedOperandEmitter operands = {emit_expr_as, ctype};
 
 static void emit_expr(FILE *o, const Expr *e) {
     emit_expr_as(o, e, WT_UNKNOWN);
@@ -478,7 +236,7 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 cg_interp_range = outer.line ? outer : e->as.interp.ranges[i];
                 const Expr *expr = e->as.interp.exprs[i];
                 WType type = infer(expr);
-                const char *spec = interp_spec(type);
+                const char *spec = wind_c_interp_spec(type);
                 if (!spec) longjmp(cg_jb, 1);
                 fputs(spec, o);
             }
@@ -509,63 +267,26 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
             break;
         case EX_GROUP: fputc('(', o); emit_expr_as(o, e->as.group.inner, expected); fputc(')', o); break;
         case EX_UNARY: {
-            WType type = infer_as(e->as.unary.e, expected);
-            if (fixed(type)) {
-                emit_narrow_start(o, type);
-                fputs("0U - (uint32_t)(", o);
-                emit_expr_as(o, e->as.unary.e, type);
-                fputs(")))", o);
-                break;
-            }
-            if (legacy_int(type)) fputs("_wind_int('-', 0, ", o);
-            else fputs("(-", o);
-            emit_expr(o, e->as.unary.e);
-            fputc(')', o);
+            const WType *type = hosted_analysis_unary(cg_analysis, e);
+            if (!type) cg_fail("missing analyzed unary operator");
+            wind_emit_hosted_unary(o, &operands, e->as.unary.e, *type);
             break;
         }
-        case EX_BINARY: {
-            TokenKind op = e->as.binary.op;
-            HostedBinaryType resolved = binary_type(e, expected);
-            WType lt = resolved.left, rt = resolved.right, type = resolved.type;
-            if ((fixed(lt) || fixed(rt)) && op != TK_AND && op != TK_OR) {
-                emit_fixed_binary(o, e, lt, rt, type);
-                break;
-            }
-            if (op == TK_PLUS && type == WT_STR) {
-                fputs("wstr_cat(", o);
-                emit_expr(o, e->as.binary.l); fputs(", ", o);
-                emit_expr(o, e->as.binary.r); fputc(')', o);
-                break;
-            }
-            if ((op == TK_EQ || op == TK_NEQ)
-                && lt == WT_STR && rt == WT_STR) {
-                fputs("(strcmp(", o);
-                emit_expr(o, e->as.binary.l); fputs(", ", o);
-                emit_expr(o, e->as.binary.r);
-                fprintf(o, ") %s 0)", op == TK_EQ ? "==" : "!=");
-                break;
-            }
-            if (checked_op(op) && legacy_int(lt) && legacy_int(rt)) {
-                fputs("({ int _wind_l = ", o);
-                emit_expr(o, e->as.binary.l);
-                fputs("; int _wind_r = ", o);
-                emit_expr(o, e->as.binary.r);
-                fprintf(o, "; _wind_int('%c', _wind_l, _wind_r); })", *binop_c(op));
-                break;
-            }
-            fputc('(', o);
-            emit_expr(o, e->as.binary.l);
-            fprintf(o, " %s ", binop_c(op));
-            emit_expr(o, e->as.binary.r);
-            fputc(')', o);
+        case EX_BINARY:
+            wind_emit_hosted_binary(o, &operands, e, binary_type(e));
             break;
-        }
         case EX_CALL: {
+            const HostedConversion *conversion = hosted_analysis_conversion(cg_analysis, e);
+            if (conversion) {
+                if (!wind_emit_hosted_conversion(o, &operands, e, conversion)) cg_fail("invalid analyzed conversion");
+                break;
+            }
             const Expr *c = e->as.call.callee;
             if (c->kind == EX_DOT) {
-                const WindCFunction *binding = imported_c_function(c);
+                const HostedBindingCall *binding = hosted_analysis_binding(cg_analysis, e);
                 if (binding) {
-                    emit_c_call(o, e, binding);
+                    HostedFfiEmitter ffi = ffi_emitter();
+                    if (!wind_emit_hosted_c_call(o, &ffi, e, binding)) cg_fail("missing analyzed C subscription");
                     break;
                 }
                 const Expr *obj = c->as.dot.obj;
@@ -626,14 +347,6 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 if (!strcmp(m, "has")) { fputs("_wj_has(", o); emit_expr(o, obj); fputs(", ", o); emit_expr(o, e->as.call.args[0]); fputc(')', o); break; }
                 cg_fail("json value has no method .%s", m);
             }
-            {
-                WType ot = infer(obj);
-                WType conversion = hosted_scalar_conversion(m);
-                if (conversion != WT_UNKNOWN && (integer_type(ot) || ot == WT_FRAC || ot == WT_STR)) {
-                    emit_conversion(o, e, conversion);
-                    break;
-                }
-            }
 
                 VType ov = coll_vtype(obj);
                 if (ov.ck == CK_LIST) {
@@ -671,22 +384,8 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 emit_expr(o, e->as.call.args[0]); fputc(')', o);
                 break;
             }
-            WType conversion = hosted_scalar_conversion(fn);
-            if (conversion == WT_UNKNOWN && !strcmp(fn, "to_str") && e->as.call.nargs == 1)
-                conversion = WT_STR;
-            if (conversion != WT_UNKNOWN) {
-                emit_conversion(o, e, conversion);
-                break;
-            }
-            const Stmt *func = hosted_names_function(cg_names, fn);
+            const Stmt *func = hosted_analysis_function(cg_analysis, e);
             WType user_ret = func ? wt_base(func->as.func.ret) : WT_UNKNOWN;
-            if (!func) {
-                WType cast = wt_base(wind_fixed_integer_type(fn));
-                if (fixed(cast) && hosted_names_value(cg_names, fn).elem == WT_UNKNOWN) {
-                    emit_conversion(o, e, cast);
-                    break;
-                }
-            }
             int keep = g_gc_strings && user_ret == WT_STR;
             if (keep) fputs("WIND_STR_KEEP(", o);
             if (func) fprintf(o, "_wind$function%d(", hosted_names_function_index(cg_names, func));
@@ -695,9 +394,9 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
                 if (i) fputs(", ", o);
                 const Expr *arg = e->as.call.args[i];
                 WType expected_arg = func ? wt_base(func->as.func.params[i].type) : WT_UNKNOWN;
-                if (expected_arg == WT_BOOL) fputs("!!(", o);
+                if (expected_arg == WT_BOOL) fputs("((", o);
                 emit_expr_as(o, arg, expected_arg);
-                if (expected_arg == WT_BOOL) fputc(')', o);
+                if (expected_arg == WT_BOOL) fputs(") != 0)", o);
             }
             fputc(')', o);
             if (keep) fputc(')', o);
@@ -773,6 +472,12 @@ static void emit_expr_as(FILE *o, const Expr *e, WType expected) {
 static void emit_block(FILE *o, const Block *b, int ind);
 static void emit_block_body(FILE *o, const Block *b, int ind);
 static void emit_stmt(FILE *o, const Stmt *s, int ind);
+static void emit_flow_body(FILE *o, const Block *b, int ind, const char *var) {
+    HostedScope scope = hosted_names_enter(cg_names);
+    if (var) add_local(var, vt_scalar(WT_INT));
+    emit_block_body(o, b, ind);
+    hosted_names_leave(cg_names, scope);
+}
 static void indent(FILE *o, int n) { for (int i = 0; i < n; i++) fputs("    ", o); }
 
 static int needs_temps_as(const Expr *e, WType expected) {
@@ -790,7 +495,7 @@ static int needs_temps_as(const Expr *e, WType expected) {
         case EX_GROUP: return needs_temps_as(e->as.group.inner, expected);
         case EX_UNARY: return needs_temps_as(e->as.unary.e, expected);
         case EX_BINARY: {
-            HostedBinaryType resolved = binary_type(e, expected);
+            HostedBinaryType resolved = binary_type(e);
             return (e->as.binary.op == TK_PLUS && resolved.type == WT_STR) ||
                    needs_temps_as(e->as.binary.l, resolved.left) ||
                    needs_temps_as(e->as.binary.r, resolved.right);
@@ -812,6 +517,15 @@ static void emit_full_expr_as(FILE *o, const Expr *e, WType expected) {
 
 static void emit_full_expr(FILE *o, const Expr *e) {
     emit_full_expr_as(o, e, WT_UNKNOWN);
+}
+
+static void emit_store_value(FILE *o, const Expr *e, WType type) {
+    int checked_frac = type == WT_INT && infer(e) == WT_FRAC;
+    if (type == WT_BOOL) fputs("((", o);
+    else if (checked_frac) fputs("wfrac_to_int(", o);
+    emit_full_expr_as(o, e, type);
+    if (type == WT_BOOL) fputs(") != 0)", o);
+    else if (checked_frac) fputc(')', o);
 }
 
 static void emit_gc_root(FILE *o, const char *name, int ind) {
@@ -889,7 +603,7 @@ static void emit_gc_checkpoint(FILE *o, int ind) {
 
 static void emit_print(FILE *o, const Expr *val, int ind) {
     WType t = infer(val);
-    const char *fmt = interp_spec(t);
+    const char *fmt = wind_c_interp_spec(t);
     if (!fmt) cg_fail("terminal.paste: cannot determine value type");
     indent(o, ind);
     fprintf(o, "printf(\"%s\\n\", ", fmt);
@@ -910,18 +624,17 @@ static const char *local_qualifier(void) {
 
 static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
     const DeclType *dt = &s->as.decl.dtype;
-    HostedTypeQuery q = cg_type_query();
-    Expr owner, member;
-    Stmt original;
-    int member_decl = hosted_member_decl(&q, cg_names, s, &owner, &member, &original);
-    if (member_decl) {
+    const HostedDeclaration *plan = hosted_analysis_declaration(cg_analysis, s);
+    if (!plan) cg_fail("missing analyzed declaration");
+    if (plan->member) {
+        Expr owner, member;
+        Stmt original;
+        hosted_member_stmt(s, &owner, &member, &original);
         emit_stmt(o, &original, ind);
         return;
     }
-    VType v;
-    int redeclared;
-    if (!hosted_local_decl_type(&q, cg_names, s, cg_program->nc_imports != 0, &v, &redeclared))
-        longjmp(cg_jb, 1);
+    VType v = plan->type;
+    int redeclared = plan->redeclared;
     if (v.ck == CK_ARRAY) {
         add_local(s->as.decl.name, v);
         indent(o, ind);
@@ -942,7 +655,7 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
         fprintf(o, "%s *%s %s = ", type, local_qualifier(), storage);
         if (list) fprintf(o, "_wl_new(sizeof(%s)", ctype(v.elem));
         else fprintf(o, "_wd_new(%d", v.key == WT_STR);
-        if (g_gc_strings) fprintf(o, ", %d", v.elem == WT_STR);
+        fprintf(o, ", %d", v.elem == WT_STR);
         fputs(");\n", o);
         emit_gc_collection_root(o, storage, v, ind);
         if (list) emit_list_items(o, s, storage, v.elem, ind);
@@ -961,7 +674,7 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
         if (!s->as.decl.init) return;
         indent(o, ind);
         fprintf(o, "%s = ", s->as.decl.name);
-        emit_full_expr_as(o, s->as.decl.init, t);
+        emit_store_value(o, s->as.decl.init, t);
         fputs(";\n", o);
         return;
     }
@@ -970,7 +683,7 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
         /* Инициализатор видит внешнюю переменную, а не новую. */
         indent(o, ind);
         fprintf(o, "%s _wind$init%d = ", ctype(t), temporary);
-        emit_full_expr_as(o, s->as.decl.init, t);
+        emit_store_value(o, s->as.decl.init, t);
         fputs(";\n", o);
     }
     indent(o, ind);
@@ -1003,7 +716,7 @@ static void emit_wgc_try(FILE *o, const Stmt *s, int ind) {
     if (s->as.tryc.catch_var) {
         const char *name = s->as.tryc.catch_var;
         add_local(name, vt_scalar(WT_STR));
-        indent(o, ind + 2); fprintf(o, "char *volatile %s = _wt_msg;\n", name);
+        indent(o, ind + 2); fprintf(o, "char *volatile %s = (char *)_wt_msg;\n", name);
         emit_gc_root(o, name, ind + 2);
     }
     indent(o, ind + 2); fputs("_wt_msg = \"\";\n", o);
@@ -1022,9 +735,9 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             const Expr *tgt = s->as.assign.target;
             const Expr *value = s->as.assign.value;
             TokenKind op = s->as.assign.op;
-            HostedTypeQuery q = cg_type_query();
-            HostedAssignment plan;
-            if (!hosted_check_assignment(&q, s, &plan)) longjmp(cg_jb, 1);
+            const HostedAssignment *checked = hosted_analysis_assignment(cg_analysis, cg_stmt);
+            if (!checked) cg_fail("missing analyzed assignment");
+            HostedAssignment plan = *checked;
             WType target = plan.type;
             if (plan.kind == HOSTED_STORE_INTEGER) {
                 indent(o, ind);
@@ -1042,11 +755,11 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                 fputs("; *_wind_dst = ", o);
                 if (op == TK_ASSIGN) fputs("_wind_rhs", o);
                 else if (fixed(target)) {
-                    emit_narrow_start(o, target);
+                    wind_emit_narrow_start(o, &operands, target);
                     fprintf(o, "(uint32_t)_wind_old %s (uint32_t)_wind_rhs))",
-                            binop_c(op == TK_PLUS_EQ ? TK_PLUS : op == TK_MINUS_EQ ? TK_MINUS : TK_STAR));
+                            wind_c_binop(op == TK_PLUS_EQ ? TK_PLUS : op == TK_MINUS_EQ ? TK_MINUS : TK_STAR));
                 } else fprintf(o, "%s_wind_int('%c', _wind_old, _wind_rhs)",
-                                plan.collection.ck == CK_ARRAY && target == WT_BOOL ? "!!" : "", *assignop_c(op));
+                                target == WT_BOOL ? "!!" : "", *assignop_c(op));
                 fputs("; }\n", o);
                 break;
             }
@@ -1097,65 +810,17 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             if (g_gc_strings) emit_var_ref(o, tgt, 0);
             else emit_expr(o, tgt);
             fprintf(o, " %s ", assignop_c(op));
-            emit_full_expr(o, value);
+            if (op == TK_ASSIGN && coll_vtype(tgt).ck == CK_SCALAR)
+                emit_store_value(o, value, target);
+            else emit_full_expr(o, value);
             fputs(";\n", o);
             break;
         }
-        case ST_IF: {
-            for (int i = 0; i < s->as.iff.nclauses; i++) {
-                indent(o, ind);
-                fputs(i == 0 ? "if (" : "else if (", o);
-                emit_full_expr(o, s->as.iff.clauses[i].cond);
-                fputs(") {\n", o);
-                emit_block(o, &s->as.iff.clauses[i].body, ind + 1);
-                indent(o, ind); fputs("}\n", o);
-            }
-            if (s->as.iff.has_else) {
-                indent(o, ind); fputs("else {\n", o);
-                emit_block(o, &s->as.iff.else_b, ind + 1);
-                indent(o, ind); fputs("}\n", o);
-            }
-            break;
-        }
-        case ST_WHILE:
-            indent(o, ind); fputs("while (", o);
-            emit_full_expr(o, s->as.whilel.cond); fputs(") {\n", o);
-            if (g_gc_strings && needs_temps(s->as.whilel.cond)) emit_gc_checkpoint(o, ind + 1);
-            emit_block(o, &s->as.whilel.body, ind + 1);
-            indent(o, ind); fputs("}\n", o);
-            break;
-        case ST_REPEAT: {
-            int id = g_rep_id++;
-            indent(o, ind);
-            fprintf(o, "for (int _wind$repeat%d = 0; _wind$repeat%d < (", id, id);
-            emit_full_expr(o, s->as.repeatl.count);
-            fprintf(o, "); _wind$repeat%d++) {\n", id);
-            if (g_gc_strings && needs_temps(s->as.repeatl.count)) emit_gc_checkpoint(o, ind + 1);
-            emit_block(o, &s->as.repeatl.body, ind + 1);
-            indent(o, ind); fputs("}\n", o);
-            break;
-        }
+        case ST_IF: case ST_WHILE: case ST_REPEAT:
         case ST_FOR: {
-            const char *v = s->as.forr.var;
-            int temporary = g_gc_id++;
-            indent(o, ind);
-            fprintf(o, "int _wind$begin%d = ", temporary);
-            emit_full_expr(o, s->as.forr.from);
-            fputs(";\n", o);
-            indent(o, ind);
-            fprintf(o, "__auto_type _wind$end%d = ", temporary);
-            emit_full_expr(o, s->as.forr.to);
-            fputs(";\n", o);
-            if (g_gc_strings && (needs_temps(s->as.forr.from) || needs_temps(s->as.forr.to)))
-                emit_gc_checkpoint(o, ind);
-            HostedScope loop_scope = hosted_names_enter(cg_names);
-            add_local(v, vt_scalar(WT_INT));
-            indent(o, ind);
-            fprintf(o, "for (int%s %s = _wind$begin%d; %s < _wind$end%d; %s = _wind_int('+', %s, 1)) {\n",
-                    local_qualifier(), v, temporary, v, temporary, v, v);
-            emit_block_body(o, &s->as.forr.body, ind + 1);
-            hosted_names_leave(cg_names, loop_scope);
-            indent(o, ind); fputs("}\n", o);
+            HostedFlow flow = {&g_rep_id, g_gc_strings, local_qualifier(),
+                               emit_full_expr, needs_temps, emit_flow_body};
+            wind_emit_hosted_flow(o, &flow, s, ind);
             break;
         }
         case ST_RETURN: {
@@ -1163,16 +828,16 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                 indent(o, ind); fputs("{ int _wind_status = ", o);
                 if (s->as.ret.value) emit_full_expr(o, s->as.ret.value);
                 else fputc('0', o);
-                fputs("; _wind_iter_unwind(NULL); wind_str_destroy(); return _wind_status; }\n", o);
+                fputs("; _wind_iter_clear(); wind_str_destroy(); return _wind_status; }\n", o);
                 break;
             }
             WType expected = cg_func ? wt_base(cg_func->as.func.ret) : WT_UNKNOWN;
             indent(o, ind); fputs("return", o);
             if (s->as.ret.value) {
                 fputc(' ', o);
-                if (expected == WT_BOOL) fputs("!!(", o);
+                if (expected == WT_BOOL) fputs("((", o);
                 emit_full_expr_as(o, s->as.ret.value, expected);
-                if (expected == WT_BOOL) fputc(')', o);
+                if (expected == WT_BOOL) fputs(") != 0)", o);
             }
             fputs(";\n", o);
             break;
@@ -1184,11 +849,7 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             }
             indent(o, ind); fputs("{\n", o);
             indent(o, ind + 1);
-            fputs("if (_wt_depth >= 32) { fprintf(stderr, \"try: too deep\\n\"); exit(1); }\n", o);
-            indent(o, ind + 1);
-            fputs("_wt_iterators[_wt_depth] = _wind_iter_top;\n", o);
-            indent(o, ind + 1);
-            fputs("_wt_frame _wt_guard __attribute__((cleanup(_wt_leave))) = {_wt_depth++};\n", o);
+            fputs("_wt_frame _wt_guard __attribute__((cleanup(_wt_leave))) = _wt_enter();\n", o);
             indent(o, ind + 1);
             fputs("if (setjmp(_wt_jb[_wt_guard.index]) == 0) {\n", o);
             emit_block(o, &s->as.tryc.body, ind + 2);
@@ -1234,10 +895,9 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             emit_full_expr(o, s->as.loopl.coll); fputs(";\n", o);
             emit_gc_collection_root(o, name, cv, ind);
             indent(o, ind);
-            fprintf(o, "_wind_iteration _wind$guard%d __attribute__((cleanup(_wind_iter_leave))) "
-                       "= { _wind_iter_top, &%s->iterators };\n", id, name);
+            fprintf(o, "_wind_iteration _wind$guard%d __attribute__((cleanup(_wind_iter_leave)));\n", id);
             indent(o, ind);
-            fprintf(o, "_wind_iter_top = &_wind$guard%d; ++%s->iterators;\n", id, name);
+            fprintf(o, "_wind_iter_enter(&_wind$guard%d, &%s->iterators);\n", id, name);
             HostedScope loop_scope = hosted_names_enter(cg_names);
             if (cv.ck == CK_LIST) {
                 indent(o, ind);
@@ -1271,17 +931,18 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
         }
         case ST_EXPR:
             indent(o, ind);
+            fputs("(void)(", o);
             emit_full_expr(o, s->as.expr.expr);
-            fputs(";\n", o);
+            fputs(");\n", o);
             break;
         case ST_HTTP_SERVE: {
             indent(o, ind);   fputs("{\n", o);
-            indent(o, ind+1); fputs("int _wh_sfd = _wh_listen((int)(", o);
+            indent(o, ind+1); fputs("WindSocket _wh_sfd = _wh_listen((int)(", o);
             emit_full_expr(o, s->as.serve.port); fputs("));\n", o);
             indent(o, ind+1); fputs("char _wh_path[2048];\n", o);
             indent(o, ind+1); fputs("for(;;){\n", o);
-            indent(o, ind+2); fputs("int _wh_cfd = _wh_accept(_wh_sfd, _wh_path, sizeof _wh_path);\n", o);
-            indent(o, ind+2); fputs("if(_wh_cfd < 0) continue;\n", o);
+            indent(o, ind+2); fputs("WindSocket _wh_cfd = _wh_accept(_wh_sfd, _wh_path, sizeof _wh_path);\n", o);
+            indent(o, ind+2); fputs("if(_wh_cfd == WIND_INVALID_SOCKET) continue;\n", o);
             indent(o, ind+2); fputs("const char *_wh_body;\n", o);
             for (int i = 0; i < s->as.serve.nroutes; i++) {
                 const Route *rt = &s->as.serve.routes[i];
@@ -1364,7 +1025,7 @@ static void emit_func(FILE *o, const Stmt *s) {
     hosted_names_set_module(cg_names, s->as.func.hosted_module);
     cg_at(s);
     cg_func = s;
-    g_volatile = hosted_block_has_try(&s->as.func.body);
+    g_volatile = hosted_analysis_has_try(cg_analysis, &s->as.func.body);
     emit_func_signature(o, s);
     fputs(" {\n", o);
     HostedScope function_scope = hosted_names_enter(cg_names);
@@ -1382,15 +1043,55 @@ static void emit_func(FILE *o, const Stmt *s) {
     hosted_names_set_module(cg_names, 0);
 }
 
+static void emit_callbacks(FILE *out) {
+    if (!cg_has_callbacks) return;
+    HostedFfiEmitter ffi = ffi_emitter();
+    wind_emit_hosted_callbacks(out, &ffi, cg_has_retained);
+}
+
+static void enter_main(FILE *out, const Block *body) {
+    g_in_main = 1;
+    g_volatile = hosted_analysis_has_try(cg_analysis, body);
+    if (!g_gc_strings) return;
+    emit_gc_root(out, "_wt_msg", 1);
+    int count;
+    const HostedSymbol *globals = hosted_names_globals(cg_names, &count);
+    for (int i = 0; i < count; i++) {
+        VType type = globals[i].value;
+        if (type.ck == CK_SCALAR && type.elem == WT_STR)
+            emit_gc_root(out, globals[i].name, 1);
+        else if (type.ck == CK_SCALAR && type.elem == WT_JSON)
+            emit_gc_json_root(out, globals[i].name, 1);
+        else
+            emit_gc_collection_root(out, globals[i].name, type, 1);
+    }
+}
+
+static void emit_global_init(FILE *out, const Stmt *s, VType type) {
+    cg_at(s);
+    const char *name = s->as.decl.name;
+    if (type.ck == CK_LIST) {
+        fprintf(out, "    %s = _wl_new(sizeof(%s), %d);\n", name, ctype(type.elem), type.elem == WT_STR);
+        emit_list_items(out, s, name, type.elem, 1);
+    } else if (type.ck == CK_DICT) {
+        fprintf(out, "    %s = _wd_new(%d, %d);\n", name, type.key == WT_STR, type.elem == WT_STR);
+        emit_dict_items(out, s, name, type.key, type.elem, 1);
+    } else if (s->as.decl.init) {
+        fprintf(out, "    %s = ", name);
+        emit_store_value(out, s->as.decl.init, type.elem);
+        fputs(";\n", out);
+    } else return;
+    emit_gc_checkpoint(out, 1);
+}
+
 static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int gc_strings) {
     cg_diags = diags;
     cg_program = p;
     cg_stmt = cg_func = NULL;
     cg_source = NULL;
     cg_interp_range = (WindRange){0};
-    cg_has_handles = cg_has_callbacks = cg_has_retained = 0;
+    cg_has_callbacks = cg_has_retained = 0;
     for (int i = 0; i < p->nc_imports; i++) {
-        if (p->c_imports[i].binding->runtime_source) cg_has_handles = 1;
         if (wind_c_has_callbacks(p->c_imports[i].binding)) cg_has_callbacks = 1;
         if (p->c_imports[i].binding->subscriptions) cg_has_retained = 1;
     }
@@ -1400,8 +1101,6 @@ static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int
     g_in_main = g_gc_id = g_volatile = 0;
 
     if (setjmp(cg_jb)) return 0;
-
-    if (!hosted_register_globals(cg_types, cg_names, p, diags)) return 0;
 
     fputs("/* Includes Wind support code licensed GPL-3.0-only, without an output exception. */\n", out);
     fputs("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdarg.h>\n#include <stdint.h>\n#include <time.h>\n#include <math.h>\n\n", out);
@@ -1413,315 +1112,17 @@ static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int
     for (int i = 0; i < p->nc_imports; i++)
         wind_c_emit_header(out, p->c_imports[i].binding, i);
 
-    if (cg_has_callbacks)
-        fputs("static _Thread_local int _wind_cb_floor = -1;\n"
-              "static void _wind_cb_check_throw(int depth) {\n"
-              "    if (_wind_cb_floor >= 0 && depth <= _wind_cb_floor) {\n"
-              "        fputs(\"Wind: exception cannot escape a C callback\\n\", stderr); exit(EXIT_FAILURE);\n"
-              "    }\n}\n", out);
-    else fputs("#define _wind_cb_check_throw(depth) ((void)0)\n", out);
-    fputs("typedef struct _wind_iteration { struct _wind_iteration *prev; int *count; } _wind_iteration;\n"
-          "static _Thread_local _wind_iteration *_wind_iter_top;\n"
-          "static _wind_iteration *_wt_iterators[32];\n"
-          "static inline void _wind_iter_leave(_wind_iteration *guard) {\n"
-          "    if (!guard->count) return;\n"
-          "    --*guard->count; _wind_iter_top = guard->prev; guard->count = NULL;\n"
-          "}\n"
-          "static void _wind_iter_unwind(_wind_iteration *saved) {\n"
-          "    while (_wind_iter_top != saved) _wind_iter_leave(_wind_iter_top);\n"
-          "}\n", out);
-    if (g_gc_strings) {
-        fputs("#include \"strings_gc.h\"\n#include \"collections_gc.h\"\n"
-              "#define WIND_GROW(p,used,n) wind_str_grow((p),(used),(n))\n"
-              "#include <setjmp.h>\n"
-              "typedef struct {int index;} _wt_frame;\n"
-              "static jmp_buf _wt_jb[32];\n"
-              "static WindStrState _wt_state[32];\n"
-              "static int _wt_depth;\n"
-              "static char *_wt_msg = \"\";\n"
-              "__attribute__((unused)) static _wt_frame _wt_enter(void) {\n"
-              "    if (_wt_depth >= 32) { fputs(\"try: too deep\\n\", stderr); exit(1); }\n"
-              "    _wt_state[_wt_depth] = wind_str_snapshot();\n"
-              "    _wt_iterators[_wt_depth] = _wind_iter_top;\n"
-              "    return (_wt_frame){_wt_depth++};\n"
-              "}\n"
-              "__attribute__((unused)) static void _wt_leave(_wt_frame *frame) {\n"
-              "    if (_wt_depth == frame->index + 1) --_wt_depth;\n"
-              "}\n"
-              "__attribute__((unused,noreturn)) static void _wt_throw(char *msg) {\n"
-              "    _wind_cb_check_throw(_wt_depth);\n"
-              "    _wt_msg = msg ? msg : \"\";\n"
-              "    if (_wt_depth) {\n"
-              "        int index = --_wt_depth;\n"
-              "        _wind_iter_unwind(_wt_iterators[index]);\n"
-              "        wind_str_unwind(_wt_state[index]);\n"
-              "        longjmp(_wt_jb[index], 1);\n"
-              "    }\n"
-              "    fprintf(stderr, \"uncaught: %s\\n\", _wt_msg); exit(1);\n"
-              "}\n\n", out);
-    } else {
+    fputs("#include \"hosted_control.h\"\n", out);
+    if (g_gc_strings)
+        fputs("#include \"strings_gc.h\"\n", out);
+    else
+        fputs("#include <gc.h>\n", out);
 
-    fputs("#include <gc.h>\n"
-          "#define wind_str_alloc malloc\n"
-          "#define WIND_GROW(p,used,n) realloc((p),(n))\n"
-          "#define malloc(n)    GC_MALLOC(n)\n"
-          "#define calloc(n,m)  GC_MALLOC((size_t)(n)*(size_t)(m))\n"
-          "#define realloc(p,n) GC_REALLOC((p),(n))\n"
-          "#define free(p)      ((void)(p))\n\n", out);
+    fputs("#include \"hosted.h\"\n#include \"collections_gc.h\"\n", out);
 
-    fputs("#include <setjmp.h>\n"
-          "static jmp_buf _wt_jb[32]; static int _wt_depth = 0;\n"
-          "static const char *_wt_msg = \"\";\n"
-          "typedef struct {int index;} _wt_frame;\n"
-          "__attribute__((unused)) static void _wt_leave(_wt_frame *frame) {\n"
-          "    if (_wt_depth == frame->index + 1) --_wt_depth;\n"
-          "}\n"
-          "__attribute__((unused)) static void _wt_throw(const char *m){\n"
-          "    _wind_cb_check_throw(_wt_depth);\n"
-          "    _wt_msg = m ? m : \"\";\n"
-           "    if (_wt_depth > 0) {\n"
-           "        int index = --_wt_depth;\n"
-           "        _wind_iter_unwind(_wt_iterators[index]);\n"
-           "        longjmp(_wt_jb[index], 1);\n"
-           "    }\n"
-          "    fprintf(stderr, \"uncaught: %s\\n\", _wt_msg); exit(1);\n}\n\n", out);
-    }
+    fputs("#include \"hosted_json.h\"\n", out);
 
-    fputs("__attribute__((unused)) static char *wstr_cat(const char *a, const char *b){\n"
-          "    size_t la=strlen(a), lb=strlen(b);\n"
-          "    char *r=wind_str_alloc(la+lb+1); memcpy(r,a,la); memcpy(r+la,b,lb+1); return r;\n}\n"
-          "__attribute__((unused)) static char *wstr_build(const char *fmt, ...){\n"
-          "    va_list a, b; va_start(a, fmt); va_copy(b, a);\n"
-          "    int n = vsnprintf(NULL, 0, fmt, a); va_end(a);\n"
-          "    char *r = wind_str_alloc((size_t)n + 1); vsnprintf(r, (size_t)n + 1, fmt, b); va_end(b);\n"
-          "    return r;\n}\n"
-          "__attribute__((unused)) static char *wstr_from_int(long v){\n"
-          "    char t[32]; int n = snprintf(t, sizeof t, \"%ld\", v);\n"
-          "    char *r = wind_str_alloc((size_t)n + 1); memcpy(r, t, (size_t)n + 1); return r;\n}\n"
-          "__attribute__((unused)) static char *wstr_from_frac(double v){\n"
-          "    char t[64]; int n = snprintf(t, sizeof t, \"%g\", v);\n"
-          "    char *r = wind_str_alloc((size_t)n + 1); memcpy(r, t, (size_t)n + 1); return r;\n}\n"
-          "__attribute__((unused)) static long   wstr_to_int(const char *s){ return strtol(s, NULL, 10); }\n"
-          "__attribute__((unused)) static double wstr_to_frac(const char *s){ return strtod(s, NULL); }\n\n", out);
-
-    if (!g_gc_strings) {
-    fputs("__attribute__((unused)) static char *wstr_at(const char *s, int i){\n"
-          "    if(!s || i < 0 || (size_t)i >= strlen(s)){ fprintf(stderr, \"str index %d out of range\\n\", i); exit(1); }\n"
-          "    char *r = malloc(2); r[0] = s[i]; r[1] = 0; return r; }\n\n", out);
-
-    fputs("static inline void _wind_check_structure(int iterators) {\n"
-          "    if (!iterators) return;\n"
-          "    fputs(\"Wind: cannot structurally modify a collection during iteration\\n\", stderr);\n"
-          "    exit(EXIT_FAILURE);\n}\n"
-          "typedef struct { void *data; int len, cap, esz, iterators; } _wl;\n"
-          "__attribute__((unused)) static _wl *_wl_new(int esz){\n"
-          "    _wl *l=malloc(sizeof *l); *l=(_wl){.esz=esz}; return l; }\n"
-          "__attribute__((unused)) static void _wl_grow(_wl *l){\n"
-          "    _wind_check_structure(l->iterators);\n"
-          "    if(l->len<l->cap) return; int nc=l->cap?l->cap*2:4;\n"
-          "    l->data=realloc(l->data,(size_t)nc*l->esz); l->cap=nc; }\n"
-          "__attribute__((unused)) static void _wl_oob(_wl *l,int i){\n"
-          "    if(i<0||i>=l->len){ fprintf(stderr,\"list index %d out of range (len=%d)\\n\",i,l->len); exit(1);} }\n"
-          "__attribute__((unused)) static void _wl_push_int(_wl *l,int v){ _wl_grow(l); ((int*)l->data)[l->len++]=v; }\n"
-          "__attribute__((unused)) static void _wl_push_frac(_wl *l,double v){ _wl_grow(l); ((double*)l->data)[l->len++]=v; }\n"
-          "__attribute__((unused)) static void _wl_push_str(_wl *l,char *v){ _wl_grow(l); ((char**)l->data)[l->len++]=v; }\n"
-          "__attribute__((unused)) static int    _wl_get_int(_wl *l,int i){ _wl_oob(l,i); return ((int*)l->data)[i]; }\n"
-          "__attribute__((unused)) static double _wl_get_frac(_wl *l,int i){ _wl_oob(l,i); return ((double*)l->data)[i]; }\n"
-          "__attribute__((unused)) static char  *_wl_get_str(_wl *l,int i){ _wl_oob(l,i); return ((char**)l->data)[i]; }\n"
-          "__attribute__((unused)) static void _wl_set_int(_wl *l,int i,int v){ _wl_oob(l,i); ((int*)l->data)[i]=v; }\n"
-          "__attribute__((unused)) static void _wl_set_frac(_wl *l,int i,double v){ _wl_oob(l,i); ((double*)l->data)[i]=v; }\n"
-          "__attribute__((unused)) static void _wl_set_str(_wl *l,int i,char *v){ _wl_oob(l,i); ((char**)l->data)[i]=v; }\n"
-          "__attribute__((unused)) static int  _wl_len(_wl *l){ return l->len; }\n"
-          "__attribute__((unused)) static void _wl_pop(_wl *l){ if(l->len>0){ _wind_check_structure(l->iterators); l->len--; } }\n\n", out);
-
-    fputs("typedef struct _wde { struct _wde *next; uint64_t key; uint64_t val; } _wde;\n"
-          "typedef struct { _wde **b; int nb, count, ks, iterators; } _wd;\n"
-          "__attribute__((unused)) static char *wstr_dup(const char *s){ size_t n=strlen(s)+1; char *r=malloc(n); memcpy(r,s,n); return r; }\n"
-          "__attribute__((unused)) static uint64_t _wd_packf(double d){ uint64_t u; memcpy(&u,&d,8); return u; }\n"
-          "__attribute__((unused)) static double _wd_unpackf(uint64_t u){ double d; memcpy(&d,&u,8); return d; }\n"
-          "__attribute__((unused)) static _wd *_wd_new(int ks){ _wd *d=malloc(sizeof *d); *d=(_wd){.nb=16,.ks=ks}; d->b=calloc((size_t)d->nb,sizeof(_wde*)); return d; }\n"
-          "__attribute__((unused)) static uint64_t _wd_h(_wd *d,uint64_t k){ if(d->ks){ const char*s=(const char*)(uintptr_t)k; uint64_t h=1469598103934665603ULL; while(*s){ h^=(unsigned char)*s++; h*=1099511628211ULL; } return h; } return k*1099511628211ULL+1234567ULL; }\n"
-          "__attribute__((unused)) static int _wd_eq(_wd *d,uint64_t a,uint64_t b){ if(d->ks) return strcmp((const char*)(uintptr_t)a,(const char*)(uintptr_t)b)==0; return a==b; }\n"
-          "__attribute__((unused)) static void _wd_set(_wd *d,uint64_t k,uint64_t v){ uint64_t i=_wd_h(d,k)%(uint64_t)d->nb; for(_wde*e=d->b[i];e;e=e->next) if(_wd_eq(d,e->key,k)){ e->val=v; return; } _wind_check_structure(d->iterators); _wde*e=malloc(sizeof*e); e->key=k; e->val=v; e->next=d->b[i]; d->b[i]=e; d->count++; }\n"
-          "__attribute__((unused)) static uint64_t _wd_get(_wd *d,uint64_t k){ uint64_t i=_wd_h(d,k)%(uint64_t)d->nb; for(_wde*e=d->b[i];e;e=e->next) if(_wd_eq(d,e->key,k)) return e->val; fprintf(stderr,\"dict: key not found\\n\"); exit(1); }\n"
-          "__attribute__((unused)) static int _wd_has(_wd *d,uint64_t k){ uint64_t i=_wd_h(d,k)%(uint64_t)d->nb; for(_wde*e=d->b[i];e;e=e->next) if(_wd_eq(d,e->key,k)) return 1; return 0; }\n"
-          "__attribute__((unused)) static int _wd_len(_wd *d){ return d->count; }\n\n", out);
-
-    }
-
-    fputs("static inline _wde *_wd_next(const _wd *d, int *bucket, _wde *prev) {\n"
-          "    _wde *e = prev ? prev->next : NULL;\n"
-          "    while (!e && *bucket < d->nb) e = d->b[(*bucket)++];\n"
-          "    return e;\n}\n", out);
-
-    fputs("__attribute__((unused)) static long _wtime_now(void){ return (long)time(NULL); }\n"
-          "__attribute__((unused)) static double _wtime_clock(void){\n"
-          "    struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);\n"
-          "    return (double)ts.tv_sec + (double)ts.tv_nsec/1e9; }\n"
-          "__attribute__((unused)) static void _wtime_sleep(double s){\n"
-          "    struct timespec ts; ts.tv_sec=(time_t)s; ts.tv_nsec=(long)((s-(double)ts.tv_sec)*1e9);\n"
-          "    nanosleep(&ts,NULL); }\n\n", out);
-
-    fputs("__attribute__((unused)) static char *_wf_read(const char *path){\n"
-          "    FILE *f=fopen(path,\"rb\"); if(!f){ fprintf(stderr,\"file.read: cannot open %s\\n\",path); exit(1);} \n"
-          "    fseek(f,0,SEEK_END); long sz=ftell(f); fseek(f,0,SEEK_SET); if(sz<0) sz=0;\n"
-          "    char *b=wind_str_alloc((size_t)sz+1); size_t g=fread(b,1,(size_t)sz,f); b[g]=0; fclose(f); return b; }\n"
-          "__attribute__((unused)) static void _wf_write(const char *path,const char *t){\n"
-          "    FILE *f=fopen(path,\"w\"); if(!f){ fprintf(stderr,\"file.write: cannot open %s\\n\",path); exit(1);} if(t) fputs(t,f); fclose(f); }\n"
-          "__attribute__((unused)) static void _wf_append(const char *path,const char *t){\n"
-          "    FILE *f=fopen(path,\"a\"); if(!f){ fprintf(stderr,\"file.append: cannot open %s\\n\",path); exit(1);} if(t) fputs(t,f); fclose(f); }\n"
-          "__attribute__((unused)) static int _wf_exists(const char *path){\n"
-          "    FILE *f=fopen(path,\"r\"); if(f){ fclose(f); return 1;} return 0; }\n\n", out);
-
-    fputs(
-      "typedef enum { WJ_NUL,WJ_BOO,WJ_INT,WJ_FRC,WJ_STR,WJ_ARR,WJ_OBJ } _wjt;\n"
-      "typedef struct _wj { _wjt t; long i; double f; char *s; struct _wj **el; char **ky; int n; } _wj;\n", out);
-    if (g_gc_strings) {
-        fputs("static void _wj_trace(const void *data, WindGcVisit visit, void *context) {\n"
-              "    const _wj *j = data;\n"
-              "    visit(context, j->s); visit(context, j->el); visit(context, j->ky);\n"
-              "    for (int i = 0; i < j->n; i++) {\n"
-              "        visit(context, j->el[i]);\n"
-              "        if (j->ky) visit(context, j->ky[i]);\n"
-              "    }\n"
-              "}\n"
-              "__attribute__((unused)) static void _wj_trace_slots(const volatile void *data, size_t n, WindGcVisit visit, void *context) {\n"
-              "    _wj *const volatile *slots = data;\n"
-              "    for (size_t i = 0; i < n; i++) visit(context, slots[i]);\n"
-              "}\n"
-              "#define WIND_JSON_NEW() wind_str_alloc_traced(sizeof(_wj), _wj_trace)\n", out);
-    } else {
-        fputs("#define WIND_JSON_NEW() malloc(sizeof(_wj))\n", out);
-    }
-    fputs(
-      "static _wj *_wj_pv(const char **p);\n"
-      "__attribute__((unused)) static _wj *_wj_mk(_wjt t){ _wj *j=WIND_JSON_NEW(); *j=(_wj){.t=t}; return j; }\n"
-      "__attribute__((unused)) static void _wj_ws(const char **p){ while(**p==' '||**p=='\\t'||**p=='\\n'||**p=='\\r') (*p)++; }\n"
-      "__attribute__((unused)) static char *_wj_pstr(const char **p){\n"
-      "    (*p)++; size_t cap=16,n=0; char *b=wind_str_alloc(cap);\n"
-      "    while(**p && **p!='\"'){ char c=**p;\n"
-      "        if(c=='\\\\'){ (*p)++; char e=**p; switch(e){ case 'n':c='\\n';break; case 't':c='\\t';break; case 'r':c='\\r';break; default:c=e; } }\n"
-      "        if(n+1>=cap){ cap*=2; b=WIND_GROW(b,n,cap); }\n"
-      "        b[n++]=c; (*p)++; }\n"
-      "    if(**p=='\"') (*p)++;\n"
-      "    b[n]=0; return b; }\n"
-      "__attribute__((unused)) static _wj *_wj_pv(const char **p){ _wj_ws(p); char c=**p;\n"
-      "    if(c=='\"'){ _wj *j=_wj_mk(WJ_STR); j->s=_wj_pstr(p); return j; }\n"
-      "    if(c=='{'){ (*p)++; _wj *j=_wj_mk(WJ_OBJ); _wj_ws(p); if(**p=='}'){ (*p)++; return j; }\n"
-      "        int cap=4; j->ky=wind_str_alloc((size_t)cap*sizeof(char*)); j->el=wind_str_alloc((size_t)cap*sizeof(_wj*));\n"
-      "        for(;;){ _wj_ws(p); char *k=_wj_pstr(p); _wj_ws(p); if(**p==':')(*p)++; _wj *v=_wj_pv(p);\n"
-      "            if(j->n>=cap){ cap*=2; j->ky=WIND_GROW(j->ky,(size_t)j->n*sizeof(char*),(size_t)cap*sizeof(char*)); j->el=WIND_GROW(j->el,(size_t)j->n*sizeof(_wj*),(size_t)cap*sizeof(_wj*)); }\n"
-      "            j->ky[j->n]=k; j->el[j->n]=v; j->n++; _wj_ws(p);\n"
-      "            if(**p==','){ (*p)++; continue; } if(**p=='}') (*p)++; break; }\n"
-      "        return j; }\n"
-      "    if(c=='['){ (*p)++; _wj *j=_wj_mk(WJ_ARR); _wj_ws(p); if(**p==']'){ (*p)++; return j; }\n"
-      "        int cap=4; j->el=wind_str_alloc((size_t)cap*sizeof(_wj*));\n"
-      "        for(;;){ _wj *v=_wj_pv(p);\n"
-      "            if(j->n>=cap){ cap*=2; j->el=WIND_GROW(j->el,(size_t)j->n*sizeof(_wj*),(size_t)cap*sizeof(_wj*)); }\n"
-      "            j->el[j->n++]=v; _wj_ws(p);\n"
-      "            if(**p==','){ (*p)++; continue; } if(**p==']') (*p)++; break; }\n"
-      "        return j; }\n"
-      "    if(c=='t'){ *p+=4; _wj *j=_wj_mk(WJ_BOO); j->i=1; return j; }\n"
-      "    if(c=='f'){ *p+=5; _wj *j=_wj_mk(WJ_BOO); j->i=0; return j; }\n"
-      "    if(c=='n'){ *p+=4; return _wj_mk(WJ_NUL); }\n"
-      "    char *end; double d=strtod(*p,&end); int isf=0;\n"
-      "    for(const char *q=*p;q<end;q++) if(*q=='.'||*q=='e'||*q=='E') isf=1;\n"
-      "    _wj *j; if(isf){ j=_wj_mk(WJ_FRC); j->f=d; } else { j=_wj_mk(WJ_INT); j->i=(long)d; }\n"
-      "    *p=end; return j; }\n"
-      "__attribute__((unused)) static _wj *_wj_parse(const char *s){ const char *p=s; return _wj_pv(&p); }\n", out);
-    fputs(
-      "__attribute__((unused)) static _wj _wj_nul_s = { WJ_NUL,0,0,0,0,0,0 };\n"
-      "__attribute__((unused)) static _wj *_wj_get(_wj *j,const char *k){ if(j&&j->t==WJ_OBJ) for(int i=0;i<j->n;i++) if(!strcmp(j->ky[i],k)) return j->el[i]; return &_wj_nul_s; }\n"
-      "__attribute__((unused)) static _wj *_wj_at(_wj *j,int i){ if(j&&j->t==WJ_ARR&&i>=0&&i<j->n) return j->el[i]; return &_wj_nul_s; }\n"
-      "__attribute__((unused)) static int _wj_has(_wj *j,const char *k){ if(j&&j->t==WJ_OBJ) for(int i=0;i<j->n;i++) if(!strcmp(j->ky[i],k)) return 1; return 0; }\n"
-      "__attribute__((unused)) static long _wj_int(_wj *j){ if(!j) return 0; switch(j->t){ case WJ_INT: case WJ_BOO: return j->i; case WJ_FRC: return (long)j->f; case WJ_STR: return strtol(j->s,0,10); default: return 0; } }\n"
-      "__attribute__((unused)) static double _wj_frac(_wj *j){ if(!j) return 0; switch(j->t){ case WJ_FRC: return j->f; case WJ_INT: case WJ_BOO: return (double)j->i; case WJ_STR: return strtod(j->s,0); default: return 0; } }\n"
-      "__attribute__((unused)) static int _wj_bool(_wj *j){ if(!j) return 0; switch(j->t){ case WJ_BOO: case WJ_INT: return j->i!=0; case WJ_NUL: return 0; default: return 1; } }\n"
-      "__attribute__((unused)) static int _wj_len(_wj *j){ if(!j) return 0; if(j->t==WJ_ARR||j->t==WJ_OBJ) return j->n; if(j->t==WJ_STR) return (int)strlen(j->s); return 0; }\n"
-      "__attribute__((unused)) static char *_wj_type(_wj *j){ static const char *nm[]={\"null\",\"bool\",\"int\",\"frac\",\"str\",\"array\",\"object\"}; return (char*)(j?nm[j->t]:\"null\"); }\n", out);
-    fputs(
-      "typedef struct { char *p; size_t n,cap; } _wjb;\n"
-      "__attribute__((unused)) static void _wjb_ch(_wjb *b,char c){ if(b->n+1>=b->cap){ b->cap=b->cap?b->cap*2:32; b->p=WIND_GROW(b->p,b->n,b->cap); } b->p[b->n++]=c; }\n"
-      "__attribute__((unused)) static void _wjb_s(_wjb *b,const char *s){ while(*s) _wjb_ch(b,*s++); }\n"
-      "__attribute__((unused)) static void _wjb_q(_wjb *b,const char *s){ _wjb_ch(b,'\"'); for(;*s;s++){ unsigned char c=(unsigned char)*s; switch(c){ case '\"': _wjb_s(b,\"\\\\\\\"\"); break; case '\\\\': _wjb_s(b,\"\\\\\\\\\"); break; case '\\n': _wjb_s(b,\"\\\\n\"); break; case '\\t': _wjb_s(b,\"\\\\t\"); break; case '\\r': _wjb_s(b,\"\\\\r\"); break; default: _wjb_ch(b,(char)c); } } _wjb_ch(b,'\"'); }\n"
-      "__attribute__((unused)) static void _wj_enc(_wjb *b,_wj *j){ char t[64]; if(!j){ _wjb_s(b,\"null\"); return; }\n"
-      "    switch(j->t){ case WJ_NUL: _wjb_s(b,\"null\"); break; case WJ_BOO: _wjb_s(b,j->i?\"true\":\"false\"); break;\n"
-      "        case WJ_INT: snprintf(t,sizeof t,\"%ld\",j->i); _wjb_s(b,t); break;\n"
-      "        case WJ_FRC: snprintf(t,sizeof t,\"%g\",j->f); _wjb_s(b,t); break;\n"
-      "        case WJ_STR: _wjb_q(b,j->s); break;\n"
-      "        case WJ_ARR: _wjb_ch(b,'['); for(int i=0;i<j->n;i++){ if(i)_wjb_ch(b,','); _wj_enc(b,j->el[i]); } _wjb_ch(b,']'); break;\n"
-      "        case WJ_OBJ: _wjb_ch(b,'{'); for(int i=0;i<j->n;i++){ if(i)_wjb_ch(b,','); _wjb_q(b,j->ky[i]); _wjb_ch(b,':'); _wj_enc(b,j->el[i]); } _wjb_ch(b,'}'); break; } }\n"
-      "__attribute__((unused)) static char *_wj_encode(_wj *j){ _wjb b={0,0,0}; _wj_enc(&b,j); _wjb_ch(&b,0); return b.p; }\n"
-      "__attribute__((unused)) static char *_wj_str(_wj *j){ if(!j) return wstr_dup(\"\"); switch(j->t){ case WJ_STR: return j->s; case WJ_INT: return wstr_from_int(j->i); case WJ_BOO: return wstr_dup(j->i?\"true\":\"false\"); case WJ_FRC: return wstr_from_frac(j->f); case WJ_NUL: return wstr_dup(\"null\"); default: return _wj_encode(j); } }\n", out);
-    fputs(
-      "__attribute__((unused)) static char *_wj_enc_dict_str(_wd *d){ _wjb b={0,0,0}; _wjb_ch(&b,'{'); int f=1; for(int i=0;i<d->nb;i++) for(_wde *e=d->b[i];e;e=e->next){ if(!f)_wjb_ch(&b,','); f=0; _wjb_q(&b,(char*)(uintptr_t)e->key); _wjb_ch(&b,':'); _wjb_q(&b,(char*)(uintptr_t)e->val); } _wjb_ch(&b,'}'); _wjb_ch(&b,0); return b.p; }\n"
-      "__attribute__((unused)) static char *_wj_enc_dict_int(_wd *d){ _wjb b={0,0,0}; char t[32]; _wjb_ch(&b,'{'); int f=1; for(int i=0;i<d->nb;i++) for(_wde *e=d->b[i];e;e=e->next){ if(!f)_wjb_ch(&b,','); f=0; _wjb_q(&b,(char*)(uintptr_t)e->key); _wjb_ch(&b,':'); snprintf(t,sizeof t,\"%d\",(int)e->val); _wjb_s(&b,t); } _wjb_ch(&b,'}'); _wjb_ch(&b,0); return b.p; }\n"
-      "__attribute__((unused)) static char *_wj_enc_dict_frac(_wd *d){ _wjb b={0,0,0}; char t[64]; _wjb_ch(&b,'{'); int f=1; for(int i=0;i<d->nb;i++) for(_wde *e=d->b[i];e;e=e->next){ if(!f)_wjb_ch(&b,','); f=0; _wjb_q(&b,(char*)(uintptr_t)e->key); _wjb_ch(&b,':'); snprintf(t,sizeof t,\"%g\",_wd_unpackf(e->val)); _wjb_s(&b,t); } _wjb_ch(&b,'}'); _wjb_ch(&b,0); return b.p; }\n"
-      "__attribute__((unused)) static char *_wj_enc_list_int(_wl *l){ _wjb b={0,0,0}; char t[32]; _wjb_ch(&b,'['); for(int i=0;i<l->len;i++){ if(i)_wjb_ch(&b,','); snprintf(t,sizeof t,\"%d\",((int*)l->data)[i]); _wjb_s(&b,t); } _wjb_ch(&b,']'); _wjb_ch(&b,0); return b.p; }\n"
-      "__attribute__((unused)) static char *_wj_enc_list_frac(_wl *l){ _wjb b={0,0,0}; char t[64]; _wjb_ch(&b,'['); for(int i=0;i<l->len;i++){ if(i)_wjb_ch(&b,','); snprintf(t,sizeof t,\"%g\",((double*)l->data)[i]); _wjb_s(&b,t); } _wjb_ch(&b,']'); _wjb_ch(&b,0); return b.p; }\n"
-      "__attribute__((unused)) static char *_wj_enc_list_str(_wl *l){ _wjb b={0,0,0}; _wjb_ch(&b,'['); for(int i=0;i<l->len;i++){ if(i)_wjb_ch(&b,','); _wjb_q(&b,((char**)l->data)[i]); } _wjb_ch(&b,']'); _wjb_ch(&b,0); return b.p; }\n\n", out);
-
-    fputs(
-      "#ifdef _WIN32\n"
-      "#include <winsock2.h>\n#include <ws2tcpip.h>\n"
-      "#include <windows.h>\n"
-      "#ifndef _SSIZE_T_DEFINED\n#define _SSIZE_T_DEFINED\ntypedef long long ssize_t;\n#endif\n"
-      "static int _wsa_ready=0;\n"
-      "static void _wsa_init(void){ if(!_wsa_ready){ WSADATA _w; WSAStartup(MAKEWORD(2,2),&_w); _wsa_ready=1; } }\n"
-      "#define close closesocket\n"
-      "#define read(f,b,n) recv((f),(char*)(b),(int)(n),0)\n"
-      "#define write(f,b,n) send((f),(const char*)(b),(int)(n),0)\n"
-      "#else\n"
-      "#include <sys/socket.h>\n#include <netinet/in.h>\n#include <arpa/inet.h>\n#include <netdb.h>\n#include <unistd.h>\n"
-      "static void _wsa_init(void){}\n"
-      "#endif\n"
-      "__attribute__((unused)) static char *_wh_req(const char *method,const char *url,const char *body){\n"
-      "    _wsa_init();\n"
-      "    const char *u=url; if(!strncmp(u,\"http://\",7)) u+=7;\n"
-      "    char host[256]; int port=80; char path[1024];\n"
-      "    const char *slash=strchr(u,'/'); const char *hostend=slash?slash:(u+strlen(u));\n"
-      "    const char *colon=memchr(u,':',(size_t)(hostend-u));\n"
-      "    size_t hl=(size_t)((colon?colon:hostend)-u); if(hl>=sizeof host) hl=sizeof host-1;\n"
-      "    memcpy(host,u,hl); host[hl]=0; if(colon) port=atoi(colon+1);\n"
-      "    if(slash) snprintf(path,sizeof path,\"%s\",slash); else { path[0]='/'; path[1]=0; }\n"
-      "    struct addrinfo hints; memset(&hints,0,sizeof hints); hints.ai_family=AF_INET; hints.ai_socktype=SOCK_STREAM;\n"
-      "    char ps[16]; snprintf(ps,sizeof ps,\"%d\",port); struct addrinfo *res;\n"
-      "    if(getaddrinfo(host,ps,&hints,&res)){ fprintf(stderr,\"http: cannot resolve %s\\n\",host); exit(1); }\n"
-      "    int fd=socket(res->ai_family,res->ai_socktype,res->ai_protocol);\n"
-      "    if(fd<0||connect(fd,res->ai_addr,res->ai_addrlen)){ fprintf(stderr,\"http: cannot connect %s:%d\\n\",host,port); exit(1); }\n"
-      "    freeaddrinfo(res);\n"
-      "    _wjb rq={0,0,0}; _wjb_s(&rq,method); _wjb_ch(&rq,' '); _wjb_s(&rq,path);\n"
-      "    _wjb_s(&rq,\" HTTP/1.0\\r\\nHost: \"); _wjb_s(&rq,host); _wjb_s(&rq,\"\\r\\nConnection: close\\r\\n\");\n"
-      "    if(body){ char cl[96]; snprintf(cl,sizeof cl,\"Content-Type: application/json\\r\\nContent-Length: %zu\\r\\n\",strlen(body)); _wjb_s(&rq,cl); }\n"
-      "    _wjb_s(&rq,\"\\r\\n\"); if(body) _wjb_s(&rq,body); _wjb_ch(&rq,0);\n"
-      "    size_t total=rq.n-1,sent=0; while(sent<total){ ssize_t w=write(fd,rq.p+sent,total-sent); if(w<=0) break; sent+=(size_t)w; }\n"
-      "    _wjb rs={0,0,0}; char buf[4096]; ssize_t r;\n"
-      "    while((r=read(fd,buf,sizeof buf))>0) for(ssize_t i=0;i<r;i++) _wjb_ch(&rs,buf[i]);\n"
-      "    close(fd); _wjb_ch(&rs,0); if(!rs.p) return wstr_dup(\"\");\n"
-      "    char *sep=strstr(rs.p,\"\\r\\n\\r\\n\"); return wstr_dup(sep?sep+4:rs.p); }\n"
-      "__attribute__((unused)) static char *_wh_get(const char *url){ return _wh_req(\"GET\",url,0); }\n"
-      "__attribute__((unused)) static char *_wh_post(const char *url,const char *body){ return _wh_req(\"POST\",url,body); }\n", out);
-    fputs(
-      "__attribute__((unused)) static int _wh_listen(int port){\n"
-      "    _wsa_init();\n"
-      "    int sfd=socket(AF_INET,SOCK_STREAM,0); if(sfd<0){ perror(\"socket\"); exit(1); }\n"
-      "    int yes=1; setsockopt(sfd,SOL_SOCKET,SO_REUSEADDR,(char*)&yes,(int)sizeof yes);\n"
-      "    struct sockaddr_in addr; memset(&addr,0,sizeof addr);\n"
-      "    addr.sin_family=AF_INET; addr.sin_addr.s_addr=INADDR_ANY; addr.sin_port=htons((unsigned short)port);\n"
-      "    if(bind(sfd,(struct sockaddr*)&addr,sizeof addr)<0){ fprintf(stderr,\"http.serve: cannot bind port %d\\n\",port); exit(1); }\n"
-      "    if(listen(sfd,16)<0){ perror(\"listen\"); exit(1); }\n"
-      "    fprintf(stderr,\"http.serve: listening on port %d\\n\",port); return sfd; }\n"
-      "__attribute__((unused)) static int _wh_accept(int sfd,char *path,size_t cap){\n"
-      "    int cfd=accept(sfd,0,0); if(cfd<0) return -1;\n"
-      "    char req[8192]; ssize_t n=read(cfd,req,sizeof req-1); if(n<0) n=0; req[n]=0;\n"
-      "    path[0]='/'; path[1]=0; char *sp=strchr(req,' ');\n"
-      "    if(sp){ char *sp2=strchr(sp+1,' '); if(sp2){ size_t pl=(size_t)(sp2-sp-1); if(pl>=cap) pl=cap-1; memcpy(path,sp+1,pl); path[pl]=0; } }\n"
-      "    return cfd; }\n"
-      "__attribute__((unused)) static void _wh_respond(int cfd,const char *body){\n"
-      "    if(!body) body=\"\";\n"
-      "    char hdr[256]; int hn=snprintf(hdr,sizeof hdr,\"HTTP/1.1 200 OK\\r\\nContent-Type: text/html; charset=utf-8\\r\\nContent-Length: %zu\\r\\nConnection: close\\r\\n\\r\\n\",strlen(body));\n"
-      "    if(write(cfd,hdr,(size_t)hn)>=0){ size_t bl=strlen(body),off=0; while(off<bl){ ssize_t ww=write(cfd,body+off,bl-off); if(ww<=0) break; off+=(size_t)ww; } }\n"
-      "    close(cfd); }\n\n", out);
+    fputs("#include \"hosted_http.h\"\n#ifdef _WIN32\n#include <windows.h>\n#endif\n", out);
 
     fputs("__attribute__((unused)) static char *_wind_copy_cstr(const char *value, const char *name) {\n"
           "    if (!value) { fprintf(stderr, \"Wind: C function '%s' returned NULL\\n\", name); exit(EXIT_FAILURE); }\n"
@@ -1735,119 +1136,19 @@ static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int
               "    if (a != b) { fputs(\"Wind: C buffers sharing a length must have equal lengths\\n\", stderr); exit(EXIT_FAILURE); }\n"
               "    return a;\n}\n\n", out);
 
-    for (int i = 0; i < p->body.n; i++)
-        if (p->body.items[i]->kind == ST_FUNC) {
-            cg_at(p->body.items[i]);
-            emit_func_signature(out, p->body.items[i]); fputs(";\n", out);
-        }
-    if (cg_has_callbacks) {
-        if (cg_has_retained) subscription_index(NULL, out);
-        int id = 0;
-        for (int i = 0; i < p->body.n; i++) {
-            const Stmt *s = p->body.items[i];
-            if (s->kind != ST_FUNC) continue;
-            emit_callback(out, s, id, 0);
-            if (cg_has_retained) emit_callback(out, s, id, 1);
-            id++;
-        }
-    }
-    fputs("\n", out);
-
-    for (int i = 0; i < p->body.n; i++) {
-        Stmt *s = p->body.items[i];
-        if (s->kind != ST_VAR_DECL || !s->as.decl.is_global) continue;
-        cg_at(s);
-        const DeclType *dt = &s->as.decl.dtype;
-        if (dt->kind == DT_ARRAY) {
-            fprintf(out, "%s %s[%" PRId64 "];\n",
-                    ctype(wt_base(dt->base)), s->as.decl.name, array_size(dt->array_size));
-        } else if (dt->kind == DT_LIST || dt->kind == DT_DICT) {
-            fprintf(out, "%s *%s;\n", dt->kind == DT_LIST ? "_wl" : "_wd", s->as.decl.name);
-        } else {
-            WType t = (dt->kind == DT_INFER) ? infer(s->as.decl.init) : wt_base(dt->base);
-            fprintf(out, "%s %s%s;\n", ctype(t), s->as.decl.name,
-                    t == WT_STR ? " = \"\"" : "");
-        }
-    }
-    fputs("\n", out);
-
-    for (int i = 0; i < p->body.n; i++)
-        if (p->body.items[i]->kind == ST_FUNC) emit_func(out, p->body.items[i]);
-
-    fputs("int main(void) {\n", out);
-    if (!g_gc_strings) fputs("    GC_INIT();\n", out);
-    fputs("#ifdef _WIN32\n", out);
-    fputs("    SetConsoleOutputCP(65001);\n", out);
-    fputs("#endif\n", out);
-    g_in_main = 1;
-    g_volatile = hosted_block_has_try(&p->body);
-    if (g_gc_strings) {
-        emit_gc_root(out, "_wt_msg", 1);
-        int count;
-        const HostedSymbol *globals = hosted_names_globals(cg_names, &count);
-        for (int i = 0; i < count; i++) {
-            VType type = globals[i].value;
-            if (type.ck == CK_SCALAR && type.elem == WT_STR)
-                emit_gc_root(out, globals[i].name, 1);
-            else if (type.ck == CK_SCALAR && type.elem == WT_JSON)
-                emit_gc_json_root(out, globals[i].name, 1);
-            else
-                emit_gc_collection_root(out, globals[i].name, type, 1);
-        }
-    }
-    for (int i = 0; i < p->body.n; i++) {
-        Stmt *s = p->body.items[i];
-        if (s->kind != ST_VAR_DECL || !s->as.decl.is_global) continue;
-        cg_at(s);
-        const DeclType *dt = &s->as.decl.dtype;
-        if (dt->kind == DT_LIST) {
-            WType el = wt_base(dt->base);
-            fprintf(out, "    %s = _wl_new(sizeof(%s)", s->as.decl.name, ctype(el));
-            if (g_gc_strings) fprintf(out, ", %d", el == WT_STR);
-            fputs(");\n", out);
-            emit_list_items(out, s, s->as.decl.name, el, 1);
-            emit_gc_checkpoint(out, 1);
-        } else if (dt->kind == DT_DICT) {
-            WType key = wt_base(dt->key), value = wt_base(dt->val);
-            fprintf(out, "    %s = _wd_new(%d", s->as.decl.name, key == WT_STR);
-            if (g_gc_strings) fprintf(out, ", %d", value == WT_STR);
-            fputs(");\n", out);
-            emit_dict_items(out, s, s->as.decl.name, key, value, 1);
-            emit_gc_checkpoint(out, 1);
-        } else if (s->as.decl.init) {
-            indent(out, 1);
-            fprintf(out, "%s = ", s->as.decl.name);
-            WType type = dt->kind == DT_INFER ? infer(s->as.decl.init) : wt_base(dt->base);
-            emit_full_expr_as(out, s->as.decl.init, type);
-            fputs(";\n", out);
-            emit_gc_checkpoint(out, 1);
-        }
-    }
-    for (int i = 0; i < p->body.n; i++) {
-        Stmt *s = p->body.items[i];
-        if (s->kind == ST_FUNC) continue;
-        if (s->kind == ST_VAR_DECL && s->as.decl.is_global) continue;
-        emit_stmt_at_checkpoint(out, s, 1);
-    }
-    if (g_gc_strings) fputs("    wind_str_destroy();\n", out);
-    indent(out, 1); fputs("return 0;\n}\n", out);
-    for (int i = 0; i < p->nc_imports; i++)
-        wind_c_emit_checks(out, p->c_imports[i].binding, i);
+    HostedProgramEmitter emitter = {cg_analysis, g_gc_strings, emit_func_signature, emit_callbacks,
+                                    ctype, emit_func, enter_main, emit_global_init, emit_stmt_at_checkpoint};
+    if (!wind_emit_hosted_program(out, p, &emitter)) cg_fail("missing analyzed global array size");
     return diags->count == previous;
 }
 
-int wind_codegen(const Program *p, FILE *out, WindDiagnostics *diags, int gc_strings) {
-    HostedNames *names = hosted_names_create();
-    int ok = hosted_names_register_functions(names, p, diags, wind_check_hosted_signature);
-    if (ok) {
-        HostedTypes *types = hosted_types_create(p, names);
-        cg_names = names;
-        cg_types = types;
-        ok = emit_program(p, out, diags, gc_strings);
-        cg_types = NULL;
-        cg_names = NULL;
-        hosted_types_destroy(types);
-    }
-    hosted_names_destroy(names);
+int wind_codegen(const Program *p, const HostedAnalysis *analysis, FILE *out, WindDiagnostics *diags, int gc_strings) {
+    cg_analysis = analysis;
+    cg_names = hosted_analysis_names(analysis);
+    cg_types = hosted_analysis_types(analysis);
+    int ok = emit_program(p, out, diags, gc_strings);
+    cg_analysis = NULL;
+    cg_types = NULL;
+    cg_names = NULL;
     return ok;
 }

@@ -3,10 +3,11 @@
 #include <string.h>
 
 #include "common/fixedint.h"
-#include "sema/hostedcheck.h"
+#include "sema/hostedanalysis.h"
 
 typedef struct {
     const Program *program;
+    HostedAnalysis *analysis;
     HostedNames *names;
     HostedTypes *types;
     WindDiagnostics *diags;
@@ -44,6 +45,7 @@ static int args(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
 static int conversion(HostedUnit *u, const HostedTypeQuery *q, const Expr *call, WType target) {
     HostedConversion plan;
     if (!hosted_check_conversion(q, call, target, &plan)) return 0;
+    hosted_analysis_record(u->analysis, HA_CONVERSION, call, &plan, sizeof plan);
     const Expr *callee = call->as.call.callee;
     return expr(u, q, callee->kind == EX_DOT ? callee->as.dot.obj : call->as.call.args[0], plan.expected);
 }
@@ -56,12 +58,13 @@ static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
     if (!hosted_binding_function(q, callee, &binding)) return 0;
     if (binding) {
         /* Разрешение вложенного вызова может расширить таблицу привязки. */
-        WindCFunction signature = *binding;
-        HostedBindingPlan plan;
-        if (!hosted_check_binding_call(q, u->names, call, &signature, u->has_try, &plan)) return 0;
-        for (int i = 0; i < signature.nargs; i++)
-            if (plan.arg_index[i] >= 0 && plan.callback[i] < 0 &&
-                !expr(u, q, call->as.call.args[plan.arg_index[i]], WT_UNKNOWN)) return 0;
+        HostedBindingCall resolved = {.function = *binding};
+        HostedBindingPlan *plan = &resolved.plan;
+        if (!hosted_check_binding_call(q, u->names, call, &resolved.function, u->has_try, plan)) return 0;
+        hosted_analysis_record(u->analysis, HA_BINDING, call, &resolved, sizeof resolved);
+        for (int i = 0; i < resolved.function.nargs; i++)
+            if (plan->arg_index[i] >= 0 && plan->callback[i] < 0 &&
+                !expr(u, q, call->as.call.args[plan->arg_index[i]], WT_UNKNOWN)) return 0;
         return 1;
     }
     for (int i = 0; i < call->as.call.nargs; i++)
@@ -164,6 +167,7 @@ static int check_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *call)
     const Stmt *function = hosted_names_function(u->names, name);
     if (function) {
         if (!wind_check_hosted_call(q, function, n)) return 0;
+        hosted_analysis_record(u->analysis, HA_FUNCTION, call, &function, sizeof function);
     } else {
         cast = hosted_base_type(wind_fixed_integer_type(name));
         if (hosted_is_fixed(cast) && hosted_names_value(u->names, name).elem == WT_UNKNOWN)
@@ -202,15 +206,17 @@ static int expr(HostedUnit *u, const HostedTypeQuery *q, const Expr *e, WType ex
         case EX_UNARY: {
             const Expr *arg = e->as.unary.e;
             WType type = hosted_expr_type(q, arg, expected);
-            return type != WT_ERROR && hosted_check_unary(q, arg, type) &&
-                   expr(u, q, arg, hosted_is_fixed(type) ? type : WT_UNKNOWN);
+            if (type == WT_ERROR || !hosted_check_unary(q, arg, type)) return 0;
+            hosted_analysis_record(u->analysis, HA_UNARY, e, &type, sizeof type);
+            return expr(u, q, arg, hosted_is_fixed(type) ? type : WT_UNKNOWN);
         }
         case EX_BINARY: {
             HostedBinaryType type = hosted_binary_type(q, e, expected);
             int fixed = (hosted_is_fixed(type.left) || hosted_is_fixed(type.right)) &&
                         e->as.binary.op != TK_AND && e->as.binary.op != TK_OR;
-            return type.type != WT_ERROR && hosted_check_binary(q, e, type) &&
-                   expr(u, q, e->as.binary.l, fixed ? type.left : WT_UNKNOWN) &&
+            if (type.type == WT_ERROR || !hosted_check_binary(q, e, type)) return 0;
+            hosted_analysis_record(u->analysis, HA_BINARY, e, &type, sizeof type);
+            return expr(u, q, e->as.binary.l, fixed ? type.left : WT_UNKNOWN) &&
                    expr(u, q, e->as.binary.r, fixed ? type.right : WT_UNKNOWN);
         }
         case EX_INTERP: {
@@ -265,7 +271,10 @@ static int initializer(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s, V
     const Expr *init = s->as.decl.init;
     int64_t size;
     switch (type.ck) {
-        case CK_ARRAY: return hosted_array_size(q, s->as.decl.dtype.array_size, &size);
+        case CK_ARRAY:
+            if (!hosted_array_size(q, s->as.decl.dtype.array_size, &size)) return 0;
+            hosted_analysis_record(u->analysis, HA_ARRAY_SIZE, s->as.decl.dtype.array_size, &size, sizeof size);
+            return 1;
         case CK_LIST:
             if (hosted_is_fixed(type.elem)) return hosted_check_error(q, "fixed-width list elements are not supported");
             if (!init) return 1;
@@ -300,15 +309,24 @@ static int initializer(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s, V
 
 static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s);
 
+static int assignment(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s, const Stmt *site) {
+    HostedAssignment plan;
+    if (!hosted_check_assignment(q, s, &plan) || !expr(u, q, s->as.assign.target, WT_UNKNOWN)) return 0;
+    hosted_analysis_record(u->analysis, HA_ASSIGNMENT, site, &plan, sizeof plan);
+    WType expected = plan.kind == HOSTED_STORE_INTEGER || plan.kind == HOSTED_STORE_INDEX ? plan.type : WT_UNKNOWN;
+    return expr(u, q, s->as.assign.value, expected);
+}
+
 static int local_decl(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
     Expr owner, member;
     Stmt replacement;
-    int member_decl = hosted_member_decl(q, u->names, s, &owner, &member, &replacement);
-    if (member_decl) return stmt(u, q, &replacement);
-    VType type;
-    int redeclared;
-    return hosted_local_decl_type(q, u->names, s, u->program->nc_imports != 0, &type, &redeclared) &&
-           initializer(u, q, s, type) && (redeclared || add_local(u, q, s->as.decl.name, type));
+    HostedDeclaration plan = {.member = hosted_member_decl(q, u->names, s, &owner, &member, &replacement)};
+    if (!plan.member && !hosted_local_decl_type(q, u->names, s, u->program->nc_imports != 0,
+                                               &plan.type, &plan.redeclared)) return 0;
+    hosted_analysis_record(u->analysis, HA_DECLARATION, s, &plan, sizeof plan);
+    if (plan.member)
+        return replacement.kind == ST_ASSIGN ? assignment(u, q, &replacement, s) : stmt(u, q, &replacement);
+    return initializer(u, q, s, plan.type) && (plan.redeclared || add_local(u, q, s->as.decl.name, plan.type));
 }
 
 static HostedTypeQuery stmt_query(const HostedUnit *u, const Stmt *s) {
@@ -341,13 +359,7 @@ static int loop_body(HostedUnit *u, const HostedTypeQuery *q, const Block *b, co
 static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
     switch (s->kind) {
         case ST_VAR_DECL: return local_decl(u, q, s);
-        case ST_ASSIGN: {
-            HostedAssignment plan;
-            if (!hosted_check_assignment(q, s, &plan) || !expr(u, q, s->as.assign.target, WT_UNKNOWN)) return 0;
-            WType expected = plan.kind == HOSTED_STORE_INTEGER || plan.kind == HOSTED_STORE_INDEX ?
-                             plan.type : WT_UNKNOWN;
-            return expr(u, q, s->as.assign.value, expected);
-        }
+        case ST_ASSIGN: return assignment(u, q, s, s);
         case ST_IF:
             for (int i = 0; i < s->as.iff.nclauses; i++) {
                 const IfClause *clause = &s->as.iff.clauses[i];
@@ -428,6 +440,7 @@ static int unit(HostedUnit *u) {
         hosted_names_set_module(u->names, f->as.func.hosted_module);
         u->function = f;
         u->has_try = hosted_block_has_try(&f->as.func.body);
+        if (u->has_try) hosted_analysis_record(u->analysis, HA_TRY, &f->as.func.body, &u->has_try, sizeof u->has_try);
         HostedTypeQuery q = stmt_query(u, f);
         HostedScope scope = hosted_names_enter(u->names);
         for (int j = 0; j < f->as.func.nparams; j++) {
@@ -440,6 +453,7 @@ static int unit(HostedUnit *u) {
     u->function = NULL;
     hosted_names_set_module(u->names, 0);
     u->has_try = hosted_block_has_try(b);
+    if (u->has_try) hosted_analysis_record(u->analysis, HA_TRY, b, &u->has_try, sizeof u->has_try);
     for (int i = 0; i < b->n; i++) {
         const Stmt *s = b->items[i];
         if (s->kind != ST_VAR_DECL || !s->as.decl.is_global || s->as.decl.dtype.kind == DT_ARRAY) continue;
@@ -468,14 +482,16 @@ int wind_check_hosted_imported_unit(const Program *program, WindDiagnostics *dia
     return 1;
 }
 
-int wind_check_hosted_unit(const Program *program, WindDiagnostics *diags, int wgc) {
-    HostedNames *names = hosted_names_create();
-    HostedTypes *types = hosted_types_create(program, names);
-    HostedUnit u = {.program = program, .names = names, .types = types, .diags = diags, .wgc = wgc};
+HostedAnalysis *wind_analyze_hosted(const Program *program, WindDiagnostics *diags, int wgc) {
+    HostedAnalysis *analysis = hosted_analysis_create(program);
+    HostedNames *names = hosted_analysis_names(analysis);
+    HostedTypes *types = hosted_analysis_types(analysis);
+    HostedUnit u = {.program = program, .analysis = analysis, .names = names, .types = types,
+                    .diags = diags, .wgc = wgc};
     unsigned before = diags->count;
     int ok = hosted_names_register_functions(names, program, diags, wind_check_hosted_signature) &&
              hosted_register_globals(types, names, program, diags) && unit(&u) && diags->count == before;
-    hosted_types_destroy(types);
-    hosted_names_destroy(names);
-    return ok;
+    if (ok) return analysis;
+    hosted_analysis_destroy(analysis);
+    return NULL;
 }

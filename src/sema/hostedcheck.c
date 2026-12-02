@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "common/fixedint.h"
+#include "../../runtime/hosted_numeric.h"
 #include "sema/hostedcheck.h"
 
 int wind_check_hosted_signature(const Stmt *func, WindDiagnostics *diags) {
@@ -303,7 +304,12 @@ int hosted_member_decl(const HostedTypeQuery *q, const HostedNames *names, const
         (s->as.decl.init || strcmp(s->as.decl.name, "len") ||
          !(receiver.ck == CK_LIST || receiver.ck == CK_DICT || (receiver.ck == CK_SCALAR && receiver.elem == WT_STR))))
         return 0;
-    *owner = (Expr){.kind = EX_IDENT, .as.ident = (char *)prefix};
+    hosted_member_stmt(s, owner, member, replacement);
+    return 1;
+}
+
+void hosted_member_stmt(const Stmt *s, Expr *owner, Expr *member, Stmt *replacement) {
+    *owner = (Expr){.kind = EX_IDENT, .as.ident = (char *)wind_token_kind_name(s->as.decl.dtype.base)};
     *member = (Expr){.kind = EX_DOT, .as.dot = {owner, s->as.decl.name}};
     *replacement = (Stmt){.kind = s->as.decl.init ? ST_ASSIGN : ST_EXPR};
     if (s->as.decl.init) {
@@ -311,7 +317,6 @@ int hosted_member_decl(const HostedTypeQuery *q, const HostedNames *names, const
         replacement->as.assign.value = s->as.decl.init;
         replacement->as.assign.op = TK_ASSIGN;
     } else replacement->as.expr.expr = member;
-    return 1;
 }
 
 int hosted_local_decl_type(const HostedTypeQuery *q, const HostedNames *names, const Stmt *s,
@@ -421,6 +426,68 @@ int hosted_check_binary(const HostedTypeQuery *q, const Expr *expr, HostedBinary
            check_error(q, "operator requires numeric operands");
 }
 
+/* Только арифметика литералов; вызовы и переменные проверяются в рантайме. */
+static int constant_number(const Expr *expr, double *value, int *fractional) {
+    if (expr->kind == EX_GROUP) return constant_number(expr->as.group.inner, value, fractional);
+    if (expr->kind == EX_FRAC) {
+        *value = expr->as.fval; *fractional = 1; return 1;
+    }
+    if (expr->kind == EX_INT) {
+        int64_t integer;
+        if (expr->integer.is_bool) integer = expr->as.ival;
+        else if (!wind_integer_value(TK_KW_INT, expr, 0, &integer)) return 0;
+        *value = (double)integer; *fractional = 0; return 1;
+    }
+    if (expr->kind == EX_UNARY && expr->as.unary.op == TK_MINUS) {
+        const Expr *operand = expr->as.unary.e;
+        while (operand->kind == EX_GROUP) operand = operand->as.group.inner;
+        if (operand->kind == EX_INT && !operand->integer.is_bool) {
+            int64_t integer;
+            if (!wind_integer_value(TK_KW_INT, operand, 1, &integer)) return 0;
+            *value = (double)integer; *fractional = 0; return 1;
+        }
+        if (!constant_number(operand, value, fractional)) return 0;
+        *value = -*value;
+        return *fractional || (*value >= INT32_MIN && *value <= INT32_MAX);
+    }
+    if (expr->kind != EX_BINARY) return 0;
+    double left, right;
+    int lf, rf;
+    if (!constant_number(expr->as.binary.l, &left, &lf) ||
+        !constant_number(expr->as.binary.r, &right, &rf)) return 0;
+    *fractional = lf || rf;
+    switch (expr->as.binary.op) {
+        case TK_PLUS: *value = left + right; break;
+        case TK_MINUS: *value = left - right; break;
+        case TK_STAR: *value = left * right; break;
+        case TK_SLASH:
+            if (right == 0.0) return 0;
+            *value = *fractional ? left / right : (double)((int64_t)left / (int64_t)right);
+            break;
+        case TK_MOD:
+            if (*fractional || right == 0.0 || (left == INT32_MIN && right == -1.0)) return 0;
+            *value = (double)((int64_t)left % (int64_t)right);
+            break;
+        default: return 0;
+    }
+    return *fractional || (*value >= INT32_MIN && *value <= INT32_MAX);
+}
+
+static int check_int_conversion(const HostedTypeQuery *q, const Expr *expr, WType have) {
+    int32_t result;
+    if (have == WT_FRAC) {
+        double value;
+        int fractional;
+        if (constant_number(expr, &value, &fractional) && !wind_frac_to_int32(value, &result))
+            return check_error(q, "frac to int conversion out of range");
+    } else if (have == WT_STR) {
+        while (expr->kind == EX_GROUP) expr = expr->as.group.inner;
+        if (expr->kind == EX_STR && !wind_parse_int32(expr->as.sval, &result))
+            return check_error(q, "invalid or out-of-range integer string");
+    }
+    return 1;
+}
+
 int hosted_check_conversion(const HostedTypeQuery *q, const Expr *call, WType target,
                             HostedConversion *plan) {
     const Expr *callee = call->as.call.callee;
@@ -449,12 +516,14 @@ int hosted_check_conversion(const HostedTypeQuery *q, const Expr *call, WType ta
         return check_error(q, "cannot convert `%s` to `%s`",
                            hosted_type_name(q->types, have), hosted_type_name(q->types, target));
     }
-    *plan = (HostedConversion){have, expected};
+    if (target == WT_INT && !check_int_conversion(q, expr, have)) return 0;
+    *plan = (HostedConversion){have, expected, target};
     return 1;
 }
 
 static int check_scalar_store(const HostedTypeQuery *q, const Expr *expr, WType want, WType have) {
     if (!check_scalar(q, expr) || !hosted_check_fixed_match(q, want, have)) return 0;
+    if (want == WT_INT && have == WT_FRAC && !check_int_conversion(q, expr, have)) return 0;
     if (have != WT_VOID && (want == have || have == WT_UNKNOWN ||
                             (numeric(want) && numeric(have)))) return 1;
     return type_mismatch(q, want, have);
