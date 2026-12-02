@@ -3,8 +3,11 @@
 #ifndef WIND_COLLECTIONS_GC_H
 #define WIND_COLLECTIONS_GC_H
 
-#include "gc.h"
+#include <stddef.h>
 #include <stdint.h>
+#ifndef WIND_USE_BOEHM
+#include "gc.h"
+#endif
 
 typedef struct { void *data; int len, cap, esz, strings, iterators; } _wl;
 typedef struct _wde { struct _wde *next; uint64_t key, val; } _wde;
@@ -22,7 +25,6 @@ void _wl_set_frac(_wl *l, int i, double v);
 void _wl_set_str(_wl *l, int i, char *v);
 int _wl_len(const _wl *l);
 void _wl_pop(_wl *l);
-void _wl_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit, void *context);
 
 _wd *_wd_new(int string_keys, int string_values);
 uint64_t _wd_packf(double value);
@@ -31,7 +33,11 @@ void _wd_set(_wd *d, uint64_t key, uint64_t value);
 uint64_t _wd_get(_wd *d, uint64_t key);
 int _wd_has(_wd *d, uint64_t key);
 int _wd_len(const _wd *d);
+_wde *_wd_next(const _wd *d, int *bucket, _wde *prev);
+#ifndef WIND_USE_BOEHM
+void _wl_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit, void *context);
 void _wd_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit, void *context);
+#endif
 char *wstr_dup(const char *s);
 
 #endif
