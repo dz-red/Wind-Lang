@@ -157,6 +157,7 @@ static int build_program(const Program *program, int gc_strings, int nlinks,
 #include "modules/modules.h"
 #include "target/target.h"
 #include "sema/targetcheck.h"
+#include "sema/hostedcheck.h"
 #include "codegen/freestanding.h"
 #include "build/objectbuild.h"
 
@@ -396,13 +397,16 @@ int main(int argc, char *argv[]) {
         goto done;
     }
 
+    if (!wind_check_hosted_unit(&prog, &diags, gc_strings)) goto failed;
+    if (mode_check) goto done;
+
     FILE *o = tmpfile();
     if (!o) {
         wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_IO, .message = "cannot open temporary file for generated code"});
         goto failed;
     }
     ok = wind_codegen(&prog, o, &diags, gc_strings);
-    if (ok && !mode_check) {
+    if (ok) {
         ok = fflush(o) == 0 && fseek(o, 0, SEEK_SET) == 0;
         FILE *generated = ok ? fopen("output_ast.c", "wb") : NULL;
         ok = generated != NULL;
@@ -419,8 +423,6 @@ int main(int argc, char *argv[]) {
     }
     fclose(o);
     if (!ok) goto failed;
-    if (mode_check) goto done;
-
     const char *links[MAX_BUILD_LINKS];
     int nlinks = build_links(&prog, links);
     FILE *gcc_log = prog.nc_imports ? tmpfile() : NULL;

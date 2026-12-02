@@ -237,7 +237,7 @@ static Token lex_string(Lexer *l) {
     return t;
 }
 
-Token *wind_lex(const char *src, int *out_count) {
+static Token *lex(const char *src, int *out_count, const char **closing) {
     Lexer l;
     l.src = src;
     l.pos = 0;
@@ -248,6 +248,8 @@ Token *wind_lex(const char *src, int *out_count) {
     l.out_cap = 0;
 
     int newline_pending = 0;
+    int braces = 0;
+    if (closing) *closing = NULL;
 
     while (peek(&l)) {
 
@@ -272,13 +274,22 @@ Token *wind_lex(const char *src, int *out_count) {
         char c = peek(&l);
         if (c == '\n') {
             advance(&l);
-            newline_pending = 1;
+            newline_pending = !closing;
             continue;
         }
         if (c == '\r') { advance(&l); continue; }
         if (c == ' ' || c == '\t') {
             advance(&l);
             continue;
+        }
+        if (closing && c == '}') {
+            if (!braces) {
+                *closing = l.src + l.pos;
+                break;
+            }
+            braces--;
+        } else if (closing && c == '{') {
+            braces++;
         }
         if (newline_pending) {
             Token nl = simple_tok(&l, TK_NEWLINE, l.line, l.col);
@@ -392,6 +403,14 @@ Token *wind_lex(const char *src, int *out_count) {
 
     if (out_count) *out_count = l.out_count;
     return l.out;
+}
+
+Token *wind_lex(const char *src, int *out_count) {
+    return lex(src, out_count, NULL);
+}
+
+Token *wind_lex_interpolation(const char *src, int *out_count, const char **closing) {
+    return lex(src, out_count, closing);
 }
 
 void wind_tokens_free(Token *tokens, int count) {

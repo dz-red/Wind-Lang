@@ -9,22 +9,92 @@
 #include "parser/astparse.h"
 
 typedef struct {
+    const char *source, *decoded;
+    int line, col;
+} StringPosition;
+
+typedef struct InterpolationOrigin {
+    StringPosition start;
+    const struct InterpolationOrigin *parent;
+} InterpolationOrigin;
+
+typedef struct TokenStream {
+    Token *tokens;
+    int count;
+    struct TokenStream *previous;
+} TokenStream;
+
+typedef struct {
+    jmp_buf failure;
+    void **owned;
+    size_t count, capacity;
+    TokenStream *streams;
+} ParseState;
+
+typedef struct {
     Token  *toks;
     int     count;
     int     pos;
-    jmp_buf jb;
+    ParseState *state;
     WindDiagnostics *diags;
     const WindSource *source;
-    char *nested_error;
+    const InterpolationOrigin *origin;
     WindTargetMode target;
 } P;
 
-static char *dup_s(const char *s) {
-    size_t n = (s ? strlen(s) : 0) + 1;
-    char *r = (char *)malloc(n);
+static void *own(P *p, void *memory) {
+    ParseState *s = p->state;
+    if (s->count == s->capacity) {
+        s->capacity = s->capacity ? s->capacity * 2 : 64;
+        s->owned = realloc(s->owned, s->capacity * sizeof *s->owned);
+        if (!s->owned) { perror("realloc"); exit(1); }
+    }
+    s->owned[s->count++] = memory;
+    return memory;
+}
+
+static size_t owned_index(const ParseState *s, const void *memory) {
+    for (size_t i = s->count; i-- > 0;)
+        if (s->owned[i] == memory) return i;
+    abort();
+}
+
+static void *resize_owned(P *p, void *memory, size_t bytes) {
+    size_t index = memory ? owned_index(p->state, memory) : p->state->count;
+    void *result = realloc(memory, bytes);
+    if (!result) { perror("realloc"); exit(1); }
+    if (index == p->state->count) return own(p, result);
+    p->state->owned[index] = result;
+    return result;
+}
+
+static void discard(P *p, void *memory) {
+    if (!memory) return;
+    ParseState *s = p->state;
+    size_t index = owned_index(s, memory);
+    s->owned[index] = s->owned[--s->count];
+    free(memory);
+}
+
+static void pop_stream(ParseState *s) {
+    TokenStream *stream = s->streams;
+    s->streams = stream->previous;
+    wind_tokens_free(stream->tokens, stream->count);
+    free(stream);
+}
+
+#define node(p, kind, ...) own(p, ast_##kind(__VA_ARGS__))
+
+static char *dup_n(P *p, const char *s, size_t n) {
+    char *r = malloc(n + 1);
     if (!r) { perror("malloc"); exit(1); }
-    if (s) memcpy(r, s, n); else r[0] = '\0';
-    return r;
+    memcpy(r, s, n);
+    r[n] = '\0';
+    return own(p, r);
+}
+
+static char *dup_s(P *p, const char *s) {
+    return dup_n(p, s, strlen(s));
 }
 
 static Token *tok(P *p)            { return &p->toks[p->pos]; }
@@ -48,17 +118,49 @@ static WindRange token_range(const Token *t) {
     return (WindRange){t->line, t->col, t->end_line, t->end_col};
 }
 
+static void advance_string_position(StringPosition *p, const char *to) {
+    while (p->decoded < to) {
+        int bytes = *p->source == '\\' ? 2 : 1;
+        for (int i = 0; i < bytes; i++) {
+            if (*p->source++ == '\n') { p->line++; p->col = 1; }
+            else p->col++;
+        }
+        p->decoded++;
+    }
+}
+
+static void original_position(const InterpolationOrigin *origin, int *line, int *col) {
+    for (; origin; origin = origin->parent) {
+        StringPosition position = origin->start;
+        const char *at = position.decoded;
+        for (int n = 1; n < *line; n++) at = strchr(at, '\n') + 1;
+        advance_string_position(&position, at + (*col - 1));
+        *line = position.line;
+        *col = position.col;
+    }
+}
+
+static WindRange original_range(const P *p, WindRange range) {
+    original_position(p->origin, &range.line, &range.col);
+    original_position(p->origin, &range.end_line, &range.end_col);
+    return range;
+}
+
 static _Noreturn void parse_error_detail(P *p, const Token *t, const char *message,
                                         const char *explanation, const char *suggestions) {
     if (t->problem) message = t->problem;
-    if (p->nested_error) snprintf(p->nested_error, 256, "%s", message);
-    else wind_diag_emit(p->diags, &(WindDiagnostic){
-        .code = t->problem ? WD_LEX : WD_PARSE, .source = p->source,
-        .primary = token_range(t), .message = message,
+    char nested[280];
+    if (p->origin) {
+        snprintf(nested, sizeof nested, "in ${…}: %s", message);
+        message = nested;
+    }
+    wind_diag_emit(p->diags, &(WindDiagnostic){
+        .code = t->problem && !p->origin ? WD_LEX : WD_PARSE, .source = p->source,
+        .primary = original_range(p, token_range(t)), .message = message,
         .explanation = t->problem ? NULL : explanation,
         .suggestions = t->problem ? NULL : suggestions
     });
-    longjmp(p->jb, 1);
+    longjmp(p->state->failure, 1);
 }
 
 static _Noreturn void parse_error(P *p, const Token *t, const char *message) {
@@ -146,6 +248,22 @@ static Expr  *parse_postfix(P *p);
 static Block  parse_block(P *p);
 static Stmt  *parse_stmt(P *p);
 
+static void expr_push(P *p, Expr ***arr, int *n, int *cap, Expr *e) {
+    if (*n >= *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        *arr = resize_owned(p, *arr, (size_t)*cap * sizeof **arr);
+    }
+    (*arr)[(*n)++] = e;
+}
+
+static void stmt_push(P *p, Block *block, int *cap, Stmt *s) {
+    if (block->n >= *cap) {
+        *cap = *cap ? *cap * 2 : 4;
+        block->items = resize_owned(p, block->items, (size_t)*cap * sizeof *block->items);
+    }
+    block->items[block->n++] = s;
+}
+
 static Expr **parse_args(P *p, int *out_n) {
     expect(p, TK_LPAREN, "(");
     Expr **args = NULL; int n = 0, cap = 0;
@@ -153,7 +271,7 @@ static Expr **parse_args(P *p, int *out_n) {
     if (cur(p) != TK_RPAREN) {
         do {
             skipnl(p);
-            exprvec_push(&args, &n, &cap, parse_expr(p));
+            expr_push(p, &args, &n, &cap, parse_expr(p));
             skipnl(p);
         } while (accept(p, TK_COMMA));
     }
@@ -167,7 +285,7 @@ static Expr *parse_bracket(P *p) {
     Token *lb = tok(p);
     expect(p, TK_LBRACKET, "[");
     skipnl(p);
-    if (cur(p) == TK_RBRACKET) { adv(p); return ast_list(NULL, 0, lb->line, lb->col); }
+    if (cur(p) == TK_RBRACKET) { adv(p); return node(p, list, NULL, 0, lb->line, lb->col); }
 
     Expr *first = parse_expr(p);
     skipnl(p);
@@ -176,8 +294,8 @@ static Expr *parse_bracket(P *p) {
         adv(p); skipnl(p);
         Expr **keys = NULL, **vals = NULL;
         int nk = 0, kcap = 0, nv = 0, vcap = 0;
-        exprvec_push(&keys, &nk, &kcap, first);
-        exprvec_push(&vals, &nv, &vcap, parse_expr(p));
+        expr_push(p, &keys, &nk, &kcap, first);
+        expr_push(p, &vals, &nv, &vcap, parse_expr(p));
         skipnl(p);
         while (accept(p, TK_COMMA)) {
             skipnl(p);
@@ -186,27 +304,27 @@ static Expr *parse_bracket(P *p) {
             expect(p, TK_COLON, ":");
             skipnl(p);
             Expr *v = parse_expr(p);
-            exprvec_push(&keys, &nk, &kcap, k);
-            exprvec_push(&vals, &nv, &vcap, v);
+            expr_push(p, &keys, &nk, &kcap, k);
+            expr_push(p, &vals, &nv, &vcap, v);
             skipnl(p);
         }
         expect(p, TK_RBRACKET, "]");
-        return ast_dict(keys, vals, nk, lb->line, lb->col);
+        return node(p, dict, keys, vals, nk, lb->line, lb->col);
     }
 
     if (cur(p) == TK_COMMA) {
         Expr **items = NULL; int n = 0, cap = 0;
-        exprvec_push(&items, &n, &cap, first);
+        expr_push(p, &items, &n, &cap, first);
         while (accept(p, TK_COMMA)) {
             skipnl(p);
-            exprvec_push(&items, &n, &cap, parse_expr(p));
+            expr_push(p, &items, &n, &cap, parse_expr(p));
             skipnl(p);
         }
         expect(p, TK_RBRACKET, "]");
-        return ast_list(items, n, lb->line, lb->col);
+        return node(p, list, items, n, lb->line, lb->col);
     }
     expect(p, TK_RBRACKET, "]");
-    return ast_group(first, lb->line, lb->col);
+    return node(p, group, first, lb->line, lb->col);
 }
 
 static const char *scalar_type_word(TokenKind k) {
@@ -215,133 +333,67 @@ static const char *scalar_type_word(TokenKind k) {
                  default: return "?"; }
 }
 
-static void strvec_push(char ***arr, int *n, int *cap, char *s) {
+static void strvec_push(P *p, char ***arr, int *n, int *cap, char *s) {
     if (*n >= *cap) {
         *cap = *cap ? *cap * 2 : 4;
-        *arr = (char **)realloc(*arr, (size_t)*cap * sizeof(char *));
-        if (!*arr) { perror("realloc"); exit(1); }
+        *arr = resize_owned(p, *arr, (size_t)*cap * sizeof **arr);
     }
     (*arr)[(*n)++] = s;
 }
 
-static Expr *parse_interp_expr(Token *toks, int nt, char *msg) {
-    P sub;
-    memset(&sub, 0, sizeof sub);
-    sub.toks = toks; sub.count = nt; sub.pos = 0;
-    sub.nested_error = msg;
-
-    if (setjmp(sub.jb)) return NULL;
-    Expr *e = parse_expr(&sub);
-    if (cur(&sub) != TK_EOF) {
-        ast_free_expr(e);
+static Expr *parse_interp_placeholder(P *p, StringPosition position, const char **close,
+                                      WindRange *range) {
+    TokenStream *stream = malloc(sizeof *stream);
+    if (!stream) { perror("malloc"); exit(1); }
+    stream->tokens = wind_lex_interpolation(position.decoded, &stream->count, close);
+    stream->previous = p->state->streams;
+    p->state->streams = stream;
+    InterpolationOrigin origin = {position, p->origin};
+    P sub = {.toks = stream->tokens, .count = stream->count, .state = p->state,
+             .diags = p->diags, .source = p->source, .origin = &origin, .target = p->target};
+    if (!*close) {
+        for (int i = 0; i < sub.count; i++)
+            if (sub.toks[i].problem) parse_error(&sub, &sub.toks[i], sub.toks[i].problem);
+        parse_error(&sub, &sub.toks[sub.count - 1], "missing '}'");
+    }
+    if (cur(&sub) == TK_EOF) perr(&sub, "empty expression");
+    Expr *expr = parse_expr(&sub);
+    if (cur(&sub) != TK_EOF)
         perr(&sub, "extra tokens: %s", wind_token_kind_name(cur(&sub)));
-    }
-    return e;
-}
-
-static Expr *parse_interp_placeholder(const char *inner, char *msg) {
-    while (*inner == ' ' || *inner == '\t') inner++;
-    if (!*inner) {
-        snprintf(msg, 256, "empty expression");
-        return NULL;
-    }
-
-    int nt = 0;
-    Token *toks = wind_lex(inner, &nt);
-    Expr *e = parse_interp_expr(toks, nt, msg);
-    wind_tokens_free(toks, nt);
-    return e;
-}
-
-typedef struct {
-    const char *source, *decoded;
-    int line, col;
-} StringPosition;
-
-static void advance_string_position(StringPosition *p, const char *to) {
-    while (p->decoded < to) {
-
-        int bytes = *p->source == '\\' ? 2 : 1;
-        for (int i = 0; i < bytes; i++) {
-            if (*p->source++ == '\n') { p->line++; p->col = 1; }
-            else p->col++;
-        }
-        p->decoded++;
-    }
-}
-
-static WindRange interp_range(StringPosition *p, const char *start, const char *end) {
-    while (start < end && strchr(" \t\r\n", *start)) start++;
-    while (end > start && strchr(" \t\r\n", end[-1])) end--;
-    advance_string_position(p, start);
-    WindRange range = {.line = p->line, .col = p->col};
-    advance_string_position(p, end);
-    range.end_line = p->line;
-    range.end_col = p->col;
-    return range;
+    const Token *last = &sub.toks[sub.pos - 1];
+    *range = original_range(&sub, (WindRange){sub.toks[0].line, sub.toks[0].col,
+                                             last->end_line, last->end_col});
+    pop_stream(p->state);
+    return expr;
 }
 
 static Expr *parse_string_literal(P *p, const Token *literal) {
-    const char *raw = literal->text;
+    const char *raw = literal->text, *opening = strstr(raw, "${");
     int line = literal->line, col = literal->col;
-    if (!raw || !strstr(raw, "${"))
-        return ast_str(dup_s(raw ? raw : ""), line, col);
+    if (!opening) return node(p, str, dup_s(p, raw), line, col);
 
     char **lits = NULL;  int nlit = 0, litcap = 0;
     Expr **exprs = NULL; int nexp = 0, expcap = 0;
     WindRange *ranges = NULL;
     StringPosition position = {literal->string_source, raw, line, col + 1};
 
-    size_t rlen = strlen(raw);
-    char *buf = (char *)malloc(rlen + 1);
-    if (!buf) { perror("malloc"); exit(1); }
-    size_t bi = 0;
-
-    for (const char *s = raw; *s; ) {
-        if (s[0] == '$' && s[1] == '{') {
-            const char *close = strchr(s + 2, '}');
-            char reason[256];
-            Expr *ph = NULL;
-            if (!close) {
-                snprintf(reason, sizeof reason, "missing '}'");
-            } else {
-                size_t inner_len = (size_t)(close - (s + 2));
-                char *inner = (char *)malloc(inner_len + 1);
-                if (!inner) { perror("malloc"); exit(1); }
-                memcpy(inner, s + 2, inner_len); inner[inner_len] = '\0';
-                ph = parse_interp_placeholder(inner, reason);
-                free(inner);
-            }
-            if (!ph) {
-                char message[280];
-                snprintf(message, sizeof message, "in ${…}: %s", reason);
-                free(buf);
-                for (int i = 0; i < nlit; i++) free(lits[i]);
-                for (int i = 0; i < nexp; i++) ast_free_expr(exprs[i]);
-                free(lits); free(exprs); free(ranges);
-                parse_error(p, literal, message);
-            }
-            buf[bi] = '\0';
-            strvec_push(&lits, &nlit, &litcap, dup_s(buf));
-            bi = 0;
-            int oldcap = expcap;
-            exprvec_push(&exprs, &nexp, &expcap, ph);
-            if (expcap != oldcap) {
-                WindRange *grown = realloc(ranges, (size_t)expcap * sizeof *ranges);
-                if (!grown) { perror("realloc"); exit(1); }
-                ranges = grown;
-            }
-            ranges[nexp - 1] = interp_range(&position, s + 2, close);
-            s = close + 1;
-        } else {
-            buf[bi++] = *s++;
-        }
+    const char *part = raw;
+    while (opening) {
+        strvec_push(p, &lits, &nlit, &litcap, dup_n(p, part, (size_t)(opening - part)));
+        advance_string_position(&position, opening + 2);
+        const char *close;
+        WindRange range;
+        Expr *expr = parse_interp_placeholder(p, position, &close, &range);
+        int oldcap = expcap;
+        expr_push(p, &exprs, &nexp, &expcap, expr);
+        if (expcap != oldcap)
+            ranges = resize_owned(p, ranges, (size_t)expcap * sizeof *ranges);
+        ranges[nexp - 1] = range;
+        part = close + 1;
+        opening = strstr(part, "${");
     }
-    buf[bi] = '\0';
-    strvec_push(&lits, &nlit, &litcap, dup_s(buf));
-    free(buf);
-
-    return ast_interp(lits, exprs, ranges, nexp, line, col);
+    strvec_push(p, &lits, &nlit, &litcap, dup_s(p, part));
+    return node(p, interp, lits, exprs, ranges, nexp, line, col);
 }
 
 static Expr *parse_primary(P *p) {
@@ -349,15 +401,15 @@ static Expr *parse_primary(P *p) {
     switch (cur(p)) {
         case TK_INT_LIT: {
             adv(p);
-            Expr *e = ast_int(t->ival, t->line, t->col);
+            Expr *e = node(p, int, t->ival, t->line, t->col);
             e->integer.magnitude = t->magnitude;
             e->integer.overflow = t->magnitude_overflow;
             return e;
         }
-        case TK_FRAC_LIT: adv(p); return ast_frac(t->fval, t->line, t->col);
+        case TK_FRAC_LIT: adv(p); return node(p, frac, t->fval, t->line, t->col);
         case TK_KW_TRUE: case TK_KW_FALSE: {
             adv(p);
-            Expr *e = ast_int(t->kind == TK_KW_TRUE, t->line, t->col);
+            Expr *e = node(p, int, t->kind == TK_KW_TRUE, t->line, t->col);
             e->integer.is_bool = 1;
             return e;
         }
@@ -367,27 +419,35 @@ static Expr *parse_primary(P *p) {
                 TokenKind type = expect_scalar_type(p, "pointer type");
                 adv(p);
                 Token *name = expect(p, TK_IDENT, "name after type.");
-                return ast_typed(type, dup_s(name->text), t->line, t->col);
+                return node(p, typed, type, dup_s(p, name->text), t->line, t->col);
             }
             TokenKind type = type_at(p);
             adv(p);
             if (p->target == WIND_TARGET_FREESTANDING && type != TK_IDENT && accept(p, TK_DOT)) {
                 Token *name = expect(p, TK_IDENT, "name after type.");
-                return ast_typed(type, dup_s(name->text), t->line, t->col);
+                return node(p, typed, type, dup_s(p, name->text), t->line, t->col);
             }
-            return ast_ident(dup_s(t->text), t->line, t->col);
+            return node(p, ident, dup_s(p, t->text), t->line, t->col);
         }
         case TK_LBRACKET: return parse_bracket(p);
+        case TK_LPAREN: {
+            adv(p);
+            skipnl(p);
+            Expr *inner = parse_expr(p);
+            skipnl(p);
+            expect(p, TK_RPAREN, "')'");
+            return node(p, group, inner, t->line, t->col);
+        }
         case TK_KW_INT: case TK_KW_FRAC: case TK_KW_STR: case TK_KW_BOOL: {
             TokenKind ty = cur(p); adv(p);
             if (cur(p) == TK_LPAREN) {
                 int n = 0; Expr **args = parse_args(p, &n);
-                Expr *callee = ast_ident(dup_s(scalar_type_word(ty)), t->line, t->col);
-                return ast_call(callee, args, n, t->line, t->col);
+                Expr *callee = node(p, ident, dup_s(p, scalar_type_word(ty)), t->line, t->col);
+                return node(p, call, callee, args, n, t->line, t->col);
             }
             if (accept(p, TK_DOT)) {
                 Token *nm = expect(p, TK_IDENT, "name after type.");
-                return ast_typed(ty, dup_s(nm->text), t->line, t->col);
+                return node(p, typed, ty, dup_s(p, nm->text), t->line, t->col);
             }
             perr(p, "expected '.' or '(' after type");
         }
@@ -402,12 +462,12 @@ static Expr *parse_postfix(P *p) {
     for (;;) {
         if (cur(p) == TK_LPAREN) {
             int n = 0; Expr **args = parse_args(p, &n);
-            e = ast_call(e, args, n, e->line, e->col);
+            e = node(p, call, e, args, n, e->line, e->col);
         } else if (cur(p) == TK_LBRACKET) {
             Token *lb = tok(p); adv(p);
             Expr *idx = parse_expr(p);
             expect(p, TK_RBRACKET, "]");
-            e = ast_index(e, idx, lb->line, lb->col);
+            e = node(p, index, e, idx, lb->line, lb->col);
         } else if (cur(p) == TK_DOT) {
             adv(p);
             const char *field;
@@ -416,7 +476,7 @@ static Expr *parse_postfix(P *p) {
             else if (cur(p) == TK_KW_FRAC) { field = "frac"; adv(p); }
             else if (cur(p) == TK_KW_BOOL) { field = "bool"; adv(p); }
             else field = expect(p, TK_IDENT, "field name after '.'")->text;
-            e = ast_dot(e, dup_s(field), e->line, e->col);
+            e = node(p, dot, e, dup_s(p, field), e->line, e->col);
         } else break;
     }
     return e;
@@ -426,7 +486,7 @@ static Expr *parse_unary(P *p) {
     if (cur(p) == TK_MINUS) {
         Token *t = adv(p);
         Expr *e = parse_unary(p);
-        return ast_unary(TK_MINUS, e, t->line, t->col);
+        return node(p, unary, TK_MINUS, e, t->line, t->col);
     }
     return parse_postfix(p);
 }
@@ -436,7 +496,7 @@ static Expr *parse_mul(P *p) {
     while (cur(p) == TK_STAR || cur(p) == TK_SLASH || cur(p) == TK_MOD) {
         Token *t = adv(p);
         Expr *r = parse_unary(p);
-        l = ast_binary(t->kind, l, r, t->line, t->col);
+        l = node(p, binary, t->kind, l, r, t->line, t->col);
     }
     return l;
 }
@@ -446,7 +506,7 @@ static Expr *parse_add(P *p) {
     while (cur(p) == TK_PLUS || cur(p) == TK_MINUS) {
         Token *t = adv(p);
         Expr *r = parse_mul(p);
-        l = ast_binary(t->kind, l, r, t->line, t->col);
+        l = node(p, binary, t->kind, l, r, t->line, t->col);
     }
     return l;
 }
@@ -457,7 +517,7 @@ static Expr *parse_cmp(P *p) {
            cur(p) == TK_GT || cur(p) == TK_LE || cur(p) == TK_GE) {
         Token *t = adv(p);
         Expr *r = parse_add(p);
-        l = ast_binary(t->kind, l, r, t->line, t->col);
+        l = node(p, binary, t->kind, l, r, t->line, t->col);
     }
     return l;
 }
@@ -467,7 +527,7 @@ static Expr *parse_and(P *p) {
     while (cur(p) == TK_AND) {
         Token *t = adv(p);
         Expr *r = parse_cmp(p);
-        l = ast_binary(TK_AND, l, r, t->line, t->col);
+        l = node(p, binary, TK_AND, l, r, t->line, t->col);
     }
     return l;
 }
@@ -477,7 +537,7 @@ static Expr *parse_expr(P *p) {
     while (cur(p) == TK_OR) {
         Token *t = adv(p);
         Expr *r = parse_and(p);
-        l = ast_binary(TK_OR, l, r, t->line, t->col);
+        l = node(p, binary, TK_OR, l, r, t->line, t->col);
     }
     return l;
 }
@@ -494,12 +554,6 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
         expect(p, TK_RBRACKET, "]");
         expect(p, TK_DOT, "'.' between dict[..] and name (dict[str,int].cfg)");
         Token *nm = expect(p, TK_IDENT, "dict name");
-        Stmt *s = ast_stmt(ST_VAR_DECL, line, col);
-        s->as.decl.is_global = is_global;
-        s->as.decl.dtype.kind = DT_DICT;
-        s->as.decl.dtype.key = kty;
-        s->as.decl.dtype.val = vty;
-        s->as.decl.name = dup_s(nm->text);
         if (cur(p) == TK_LBRACKET) {
             adv(p);
             Expr *idx = parse_expr(p);
@@ -507,13 +561,19 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
             expect(p, TK_ASSIGN, "=");
             Expr *val = parse_expr(p);
             expect_eol(p);
-            free(s->as.decl.name); free(s);
-            Stmt *a = ast_stmt(ST_ASSIGN, line, col);
-            a->as.assign.target = ast_index(ast_ident(dup_s(nm->text), line, col), idx, line, col);
+            Stmt *a = node(p, stmt, ST_ASSIGN, line, col);
+            Expr *base = node(p, ident, dup_s(p, nm->text), line, col);
+            a->as.assign.target = node(p, index, base, idx, line, col);
             a->as.assign.op = TK_ASSIGN;
             a->as.assign.value = val;
             return a;
         }
+        Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
+        s->as.decl.is_global = is_global;
+        s->as.decl.dtype.kind = DT_DICT;
+        s->as.decl.dtype.key = kty;
+        s->as.decl.dtype.val = vty;
+        s->as.decl.name = dup_s(p, nm->text);
         if (accept(p, TK_ASSIGN)) s->as.decl.init = parse_expr(p);
         expect_eol(p);
         return s;
@@ -526,11 +586,11 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
         expect(p, TK_RBRACKET, "]");
         expect(p, TK_DOT, "'.' between list[..] and name (list[int].nums)");
         Token *nm = expect(p, TK_IDENT, "list name");
-        Stmt *s = ast_stmt(ST_VAR_DECL, line, col);
+        Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
         s->as.decl.is_global = is_global;
         s->as.decl.dtype.kind = DT_LIST;
         s->as.decl.dtype.base = ety;
-        s->as.decl.name = dup_s(nm->text);
+        s->as.decl.name = dup_s(p, nm->text);
         if (accept(p, TK_ASSIGN)) s->as.decl.init = parse_expr(p);
         expect_eol(p);
         return s;
@@ -546,12 +606,12 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
         expect(p, TK_DOT, "'.' between array[..] and name (array[int,5].nums)");
         Token *nm = expect(p, TK_IDENT, "array name");
         expect_eol(p);
-        Stmt *s = ast_stmt(ST_VAR_DECL, line, col);
+        Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
         s->as.decl.is_global = is_global;
         s->as.decl.dtype.kind = DT_ARRAY;
         s->as.decl.dtype.base = ety;
         s->as.decl.dtype.array_size = size;
-        s->as.decl.name = dup_s(nm->text);
+        s->as.decl.name = dup_s(p, nm->text);
         return s;
     }
 
@@ -564,7 +624,7 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
     if (cur(p) == TK_KW_LIST) { adv(p); expect(p, TK_DOT, "'.' after list (int.list.nums)"); is_list = 1; }
 
     Token *nm = expect(p, TK_IDENT, "variable name");
-    char *name = dup_s(nm->text);
+    char *name = dup_s(p, nm->text);
 
     if (cur(p) == TK_LBRACKET) {
         adv(p);
@@ -573,16 +633,16 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
         if (accept(p, TK_ASSIGN)) {
             Expr *val = parse_expr(p);
             expect_eol(p);
-            Stmt *a = ast_stmt(ST_ASSIGN, line, col);
+            Stmt *a = node(p, stmt, ST_ASSIGN, line, col);
             Expr *base = p->target == WIND_TARGET_FREESTANDING ?
-                ast_typed(ty, name, line, col) : ast_ident(name, line, col);
-            a->as.assign.target = ast_index(base, idx, line, col);
+                node(p, typed, ty, name, line, col) : node(p, ident, name, line, col);
+            a->as.assign.target = node(p, index, base, idx, line, col);
             a->as.assign.op = TK_ASSIGN;
             a->as.assign.value = val;
             return a;
         }
         expect_eol(p);
-        Stmt *s = ast_stmt(ST_VAR_DECL, line, col);
+        Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
         s->as.decl.is_global = is_global;
         s->as.decl.dtype.kind = DT_ARRAY;
         s->as.decl.dtype.base = ty;
@@ -591,7 +651,7 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
         return s;
     }
 
-    Stmt *s = ast_stmt(ST_VAR_DECL, line, col);
+    Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
     s->as.decl.is_global = is_global;
     s->as.decl.dtype.kind = is_list ? DT_LIST : DT_SCALAR;
     s->as.decl.dtype.base = ty;
@@ -605,20 +665,19 @@ static Stmt *parse_var(P *p, int is_global, int line, int col) {
     expect(p, TK_KW_VAR, "var");
     Token *nm = expect(p, TK_IDENT, "variable name");
     expect(p, TK_ASSIGN, "=");
-    Stmt *s = ast_stmt(ST_VAR_DECL, line, col);
+    Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
     s->as.decl.is_global = is_global;
     s->as.decl.dtype.kind = DT_INFER;
-    s->as.decl.name = dup_s(nm->text);
+    s->as.decl.name = dup_s(p, nm->text);
     s->as.decl.init = parse_expr(p);
     expect_eol(p);
     return s;
 }
 
-static void ifclause_push(IfClause **arr, int *n, int *cap, Expr *cond, Block body) {
+static void ifclause_push(P *p, IfClause **arr, int *n, int *cap, Expr *cond, Block body) {
     if (*n >= *cap) {
         *cap = *cap ? *cap * 2 : 4;
-        *arr = (IfClause *)realloc(*arr, (size_t)*cap * sizeof(IfClause));
-        if (!*arr) { perror("realloc"); exit(1); }
+        *arr = resize_owned(p, *arr, (size_t)*cap * sizeof **arr);
     }
     (*arr)[*n].cond = cond; (*arr)[*n].body = body; (*n)++;
 }
@@ -630,7 +689,7 @@ static Stmt *parse_if(P *p, int line, int col) {
 
     Expr *cond = parse_expr(p); expect_eol(p);
     Block body = parse_block(p);
-    ifclause_push(&clauses, &n, &cap, cond, body);
+    ifclause_push(p, &clauses, &n, &cap, cond, body);
 
     while (cur(p) == TK_KW_ELSE) {
         adv(p);
@@ -638,7 +697,7 @@ static Stmt *parse_if(P *p, int line, int col) {
             adv(p);
             Expr *c2 = parse_expr(p); expect_eol(p);
             Block b2 = parse_block(p);
-            ifclause_push(&clauses, &n, &cap, c2, b2);
+            ifclause_push(p, &clauses, &n, &cap, c2, b2);
         } else {
             expect_eol(p);
             else_b = parse_block(p);
@@ -647,7 +706,7 @@ static Stmt *parse_if(P *p, int line, int col) {
         }
     }
     consume_end(p, TK_KW_IF, "if");
-    Stmt *s = ast_stmt(ST_IF, line, col);
+    Stmt *s = node(p, stmt, ST_IF, line, col);
     s->as.iff.clauses = clauses; s->as.iff.nclauses = n;
     s->as.iff.else_b = else_b; s->as.iff.has_else = has_else;
     return s;
@@ -658,7 +717,7 @@ static Stmt *parse_while(P *p, int line, int col) {
     Expr *cond = parse_expr(p); expect_eol(p);
     Block body = parse_block(p);
     consume_end(p, TK_KW_WHILE, "while");
-    Stmt *s = ast_stmt(ST_WHILE, line, col);
+    Stmt *s = node(p, stmt, ST_WHILE, line, col);
     s->as.whilel.cond = cond; s->as.whilel.body = body;
     return s;
 }
@@ -668,7 +727,7 @@ static Stmt *parse_repeat(P *p, int line, int col) {
     Expr *count = parse_expr(p); expect_eol(p);
     Block body = parse_block(p);
     consume_end(p, TK_KW_REPEAT, "repeat");
-    Stmt *s = ast_stmt(ST_REPEAT, line, col);
+    Stmt *s = node(p, stmt, ST_REPEAT, line, col);
     s->as.repeatl.count = count; s->as.repeatl.body = body;
     return s;
 }
@@ -680,8 +739,8 @@ static Stmt *parse_loop(P *p, int line, int col) {
     Expr *coll = parse_expr(p); expect_eol(p);
     Block body = parse_block(p);
     consume_end(p, TK_KW_LOOP, "loop");
-    Stmt *s = ast_stmt(ST_LOOP, line, col);
-    s->as.loopl.var = dup_s(v->text); s->as.loopl.coll = coll; s->as.loopl.body = body;
+    Stmt *s = node(p, stmt, ST_LOOP, line, col);
+    s->as.loopl.var = dup_s(p, v->text); s->as.loopl.coll = coll; s->as.loopl.body = body;
     return s;
 }
 
@@ -694,16 +753,16 @@ static Stmt *parse_for(P *p, int line, int col) {
         Expr *to = parse_expr(p); expect_eol(p);
         Block body = parse_block(p);
         consume_end(p, TK_KW_FOR, "for");
-        Stmt *s = ast_stmt(ST_FOR, line, col);
-        s->as.forr.var = dup_s(v->text);
+        Stmt *s = node(p, stmt, ST_FOR, line, col);
+        s->as.forr.var = dup_s(p, v->text);
         s->as.forr.from = first; s->as.forr.to = to; s->as.forr.body = body;
         return s;
     }
     expect_eol(p);
     Block body = parse_block(p);
     consume_end(p, TK_KW_FOR, "for");
-    Stmt *s = ast_stmt(ST_LOOP, line, col);
-    s->as.loopl.var = dup_s(v->text); s->as.loopl.coll = first; s->as.loopl.body = body;
+    Stmt *s = node(p, stmt, ST_LOOP, line, col);
+    s->as.loopl.var = dup_s(p, v->text); s->as.loopl.coll = first; s->as.loopl.body = body;
     return s;
 }
 
@@ -722,11 +781,10 @@ static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
             Token *pn = expect(p, TK_IDENT, "parameter name");
             if (nparams >= cap) {
                 cap = cap ? cap * 2 : 4;
-                params = (Param *)realloc(params, (size_t)cap * sizeof(Param));
-                if (!params) { perror("realloc"); exit(1); }
+                params = resize_owned(p, params, (size_t)cap * sizeof *params);
             }
             params[nparams].type = pty;
-            params[nparams].name = dup_s(pn->text);
+            params[nparams].name = dup_s(p, pn->text);
             params[nparams].range = range;
             nparams++;
             skipnl(p);
@@ -746,8 +804,6 @@ static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
     } else if (is_scalar_type(type_at(p)) || at_pointer_type(p) || cur(p) == TK_KW_VOID) {
         perr(p, "return type requires '->' (e.g. func f() -> str)");
     } else if (linkage == WIND_FUNC_EXTERN) {
-        for (int i = 0; i < nparams; i++) free(params[i].name);
-        free(params);
         perr(p, "expected an explicit result type for `extern func`");
     }
     expect_eol(p);
@@ -756,8 +812,8 @@ static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
         body = parse_block(p);
         consume_end(p, TK_KW_FUNC, "func");
     }
-    Stmt *s = ast_stmt(ST_FUNC, line, col);
-    s->as.func.name = dup_s(nm->text);
+    Stmt *s = node(p, stmt, ST_FUNC, line, col);
+    s->as.func.name = dup_s(p, nm->text);
     s->as.func.params = params; s->as.func.nparams = nparams;
     s->as.func.ret = ret; s->as.func.body = body;
     s->as.func.type_range = type_range;
@@ -768,7 +824,7 @@ static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
 
 static Stmt *parse_return(P *p, int line, int col) {
     Token *keyword = expect(p, TK_KW_RETURN, "return");
-    Stmt *s = ast_stmt(ST_RETURN, line, col);
+    Stmt *s = node(p, stmt, ST_RETURN, line, col);
     s->as.ret.range = token_range(keyword);
     if (cur(p) != TK_NEWLINE && cur(p) != TK_EOF) {
         s->as.ret.range = token_range(tok(p));
@@ -787,11 +843,11 @@ static Stmt *parse_try(P *p, int line, int col) {
     Block body = parse_block(p);
     expect(p, TK_KW_CATCH, "catch");
     char *cv = NULL;
-    if (cur(p) == TK_IDENT) cv = dup_s(adv(p)->text);
+    if (cur(p) == TK_IDENT) cv = dup_s(p, adv(p)->text);
     expect_eol(p);
     Block catch_b = parse_block(p);
     consume_end(p, TK_KW_TRY, "try");
-    Stmt *s = ast_stmt(ST_TRY, line, col);
+    Stmt *s = node(p, stmt, ST_TRY, line, col);
     s->as.tryc.body = body; s->as.tryc.catch_var = cv; s->as.tryc.catch_b = catch_b;
     return s;
 }
@@ -800,7 +856,7 @@ static Stmt *parse_throw(P *p, int line, int col) {
     expect(p, TK_KW_THROW, "throw");
     Expr *v = parse_expr(p);
     expect_eol(p);
-    Stmt *s = ast_stmt(ST_THROW, line, col);
+    Stmt *s = node(p, stmt, ST_THROW, line, col);
     s->as.throwc.value = v;
     return s;
 }
@@ -840,8 +896,9 @@ static Stmt *parse_output(P *p, int line, int col) {
     }
     Expr *val = parse_expr(p);
     expect_eol(p);
-    Stmt *s = ast_stmt(ST_OUTPUT, line, col);
-    s->as.output.target = ast_dot(ast_ident(dup_s(obj->text), line, col), dup_s(field->text), line, col);
+    Stmt *s = node(p, stmt, ST_OUTPUT, line, col);
+    Expr *receiver = node(p, ident, dup_s(p, obj->text), line, col);
+    s->as.output.target = node(p, dot, receiver, dup_s(p, field->text), line, col);
     s->as.output.value = val;
     return s;
 }
@@ -860,14 +917,13 @@ static Stmt *parse_http_serve(P *p, int line, int col) {
         expect_eol(p);
         if (nroutes >= cap) {
             cap = cap ? cap * 2 : 4;
-            routes = (Route *)realloc(routes, (size_t)cap * sizeof(Route));
-            if (!routes) { perror("realloc"); exit(1); }
+            routes = resize_owned(p, routes, (size_t)cap * sizeof *routes);
         }
         routes[nroutes].path = path; routes[nroutes].handler = handler; nroutes++;
         skipnl(p);
     }
     consume_end(p, TK_IDENT, "http.serve");
-    Stmt *s = ast_stmt(ST_HTTP_SERVE, line, col);
+    Stmt *s = node(p, stmt, ST_HTTP_SERVE, line, col);
     s->as.serve.port = port; s->as.serve.routes = routes; s->as.serve.nroutes = nroutes;
     s->as.serve.body.items = NULL; s->as.serve.body.n = 0;
     return s;
@@ -881,12 +937,12 @@ static Stmt *parse_assign_or_expr(P *p, int line, int col) {
         adv(p);
         Expr *val = parse_expr(p);
         expect_eol(p);
-        Stmt *s = ast_stmt(ST_ASSIGN, line, col);
+        Stmt *s = node(p, stmt, ST_ASSIGN, line, col);
         s->as.assign.target = lhs; s->as.assign.op = k; s->as.assign.value = val;
         return s;
     }
     expect_eol(p);
-    Stmt *s = ast_stmt(ST_EXPR, line, col);
+    Stmt *s = node(p, stmt, ST_EXPR, line, col);
     s->as.expr.expr = lhs;
     return s;
 }
@@ -898,10 +954,11 @@ static int at_block_end(P *p) {
 
 static Block parse_block(P *p) {
     Block b; b.items = NULL; b.n = 0;
+    int cap = 0;
     skipnl(p);
     while (!at_block_end(p)) {
         Stmt *s = parse_stmt(p);
-        if (s) block_push(&b, s);
+        if (s) stmt_push(p, &b, &cap, s);
         skipnl(p);
     }
     return b;
@@ -919,7 +976,7 @@ static _Noreturn void target_error(P *p, const Token *token, const char *message
         .primary = token_range(token), .secondary = previous, .message = message,
         .secondary_label = "first target directive"
     });
-    longjmp(p->jb, 1);
+    longjmp(p->state->failure, 1);
 }
 
 static void parse_target_directive(P *p, Program *out) {
@@ -956,8 +1013,10 @@ static void parse_c_import(P *p, Program *out) {
     expect(p, TK_GT, "'>' after C binding name");
     expect_eol(p);
 
+    int before = out->nc_imports;
     if (!ast_add_c_import(out, name->text, p->source, token_range(name)))
         parse_error(p, name, "too many C imports");
+    if (out->nc_imports != before) own(p, out->c_imports[before].name);
 }
 
 static Stmt *parse_stmt(P *p) {
@@ -981,8 +1040,8 @@ static Stmt *parse_stmt(P *p) {
         case TK_KW_RETURN:   return parse_return(p, line, col);
         case TK_KW_TRY:      return parse_try(p, line, col);
         case TK_KW_THROW:    return parse_throw(p, line, col);
-        case TK_KW_BREAK:    adv(p); expect_eol(p); return ast_stmt(ST_BREAK, line, col);
-        case TK_KW_CONTINUE: adv(p); expect_eol(p); return ast_stmt(ST_CONTINUE, line, col);
+        case TK_KW_BREAK:    adv(p); expect_eol(p); return node(p, stmt, ST_BREAK, line, col);
+        case TK_KW_CONTINUE: adv(p); expect_eol(p); return node(p, stmt, ST_CONTINUE, line, col);
         case TK_IDENT: {
             const char *tx = t->text;
             if (p->target == WIND_TARGET_FREESTANDING && peekk(p, 1) == TK_KW_FUNC) {
@@ -1018,96 +1077,104 @@ static Stmt *parse_stmt(P *p) {
     return NULL;
 }
 
-int wind_parse(Token *toks, int count, Program *out,
-               WindDiagnostics *diags, const WindSource *source, WindTargetMode target) {
-    P p;
-    p.toks = toks; p.count = count; p.pos = 0;
-    p.diags = diags; p.source = source; p.nested_error = NULL;
-    p.target = target;
-    unsigned previous = diags->count;
-    *out = (Program){0};
+static int parse_program(P *p, Program *out) {
+    int body_cap = 0;
+    unsigned previous = p->diags->count;
+    if (setjmp(p->state->failure)) return 0;
 
-    if (setjmp(p.jb)) return 0;
-
-    skipnl(&p);
-    if (at_target_directive(&p)) {
-        parse_target_directive(&p, out);
-        p.target = out->target.mode;
-        skipnl(&p);
+    skipnl(p);
+    if (at_target_directive(p)) {
+        parse_target_directive(p, out);
+        p->target = out->target.mode;
+        skipnl(p);
     }
-    while (cur(&p) != TK_EOF) {
-        if (at_target_directive(&p) && out->target.mode != WIND_TARGET_UNSPECIFIED)
-            target_error(&p, tok(&p), "duplicate target directive", out->target.range);
-        if (at_c_import(&p)) {
-            parse_c_import(&p, out);
-            skipnl(&p);
+    while (cur(p) != TK_EOF) {
+        if (at_target_directive(p) && out->target.mode != WIND_TARGET_UNSPECIFIED)
+            target_error(p, tok(p), "duplicate target directive", out->target.range);
+        if (at_c_import(p)) {
+            parse_c_import(p, out);
+            skipnl(p);
             continue;
         }
-        if (cur(&p) == TK_KW_LINK) {
-            Token *keyword = adv(&p);
-            if (cur(&p) != TK_STR_LIT) {
-                perr(&p, "expected library name string after 'link', got %s",
-                     wind_token_kind_name(cur(&p)));
+        if (cur(p) == TK_KW_LINK) {
+            Token *keyword = adv(p);
+            if (cur(p) != TK_STR_LIT) {
+                perr(p, "expected library name string after 'link', got %s",
+                     wind_token_kind_name(cur(p)));
             }
-            Token *t_str = tok(&p);
+            Token *t_str = tok(p);
             if (!out->nlinks) out->first_link_range = token_range(keyword);
             if (out->nlinks < WIND_MAX_LINKS) {
-                out->links[out->nlinks++] = dup_s(t_str->text);
+                out->links[out->nlinks++] = dup_s(p, t_str->text);
             }
-            adv(&p);
-            expect_eol(&p);
-            skipnl(&p);
+            adv(p);
+            expect_eol(p);
+            skipnl(p);
             continue;
         }
-        if (cur(&p) == TK_KW_USE) {
-            adv(&p);
-            Token *m = expect(&p, TK_IDENT, "module name after 'use'");
+        if (cur(p) == TK_KW_USE) {
+            adv(p);
+            Token *m = expect(p, TK_IDENT, "module name after 'use'");
             if (out->nimports < 32) {
-                out->imports[out->nimports++] = (Import){dup_s(m->text), NULL, 0, token_range(m)};
+                out->imports[out->nimports++] = (Import){dup_s(p, m->text), NULL, 0, token_range(m)};
             }
-            expect_eol(&p);
-            skipnl(&p);
+            expect_eol(p);
+            skipnl(p);
             continue;
         }
 
-        if (cur(&p) == TK_KW_TAKE) {
-            adv(&p);
+        if (cur(p) == TK_KW_TAKE) {
+            adv(p);
 
             char **names = NULL;
             int n = 0, cap = 0;
 
             do {
-                Token *nm = expect(&p, TK_IDENT, "name after 'take'");
+                Token *nm = expect(p, TK_IDENT, "name after 'take'");
                 if (n == cap) {
                     cap = cap ? cap * 2 : 4;
-                    char **grown = (char **)realloc(names, (size_t)cap * sizeof *names);
-                    if (!grown) perr(&p, "out of memory in take-list");
-                    names = grown;
+                    names = resize_owned(p, names, (size_t)cap * sizeof *names);
                 }
-                names[n++] = dup_s(nm->text);
-            } while (accept(&p, TK_COMMA));
+                names[n++] = dup_s(p, nm->text);
+            } while (accept(p, TK_COMMA));
 
-            expect(&p, TK_KW_FROM, "'from' after the list of names");
-            Token *m = expect(&p, TK_IDENT, "module name after 'from'");
+            expect(p, TK_KW_FROM, "'from' after the list of names");
+            Token *m = expect(p, TK_IDENT, "module name after 'from'");
 
             if (out->nimports < 32) {
-                out->imports[out->nimports++] = (Import){dup_s(m->text), names, n, token_range(m)};
+                out->imports[out->nimports++] = (Import){dup_s(p, m->text), names, n, token_range(m)};
             } else {
-                for (int i = 0; i < n; i++) free(names[i]);
-                free(names);
+                for (int i = 0; i < n; i++) discard(p, names[i]);
+                discard(p, names);
             }
-            expect_eol(&p);
-            skipnl(&p);
+            expect_eol(p);
+            skipnl(p);
             continue;
         }
 
-        Stmt *s = parse_stmt(&p);
+        Stmt *s = parse_stmt(p);
         if (s) {
-            s->source = source;
-            block_push(&out->body, s);
+            s->source = p->source;
+            stmt_push(p, &out->body, &body_cap, s);
         }
-        skipnl(&p);
+        skipnl(p);
     }
 
-    return diags->count == previous;
+    return p->diags->count == previous;
+}
+
+int wind_parse(Token *toks, int count, Program *out,
+               WindDiagnostics *diags, const WindSource *source, WindTargetMode target) {
+    ParseState state = {0};
+    P p = {.toks = toks, .count = count, .state = &state,
+           .diags = diags, .source = source, .target = target};
+    *out = (Program){0};
+    int ok = parse_program(&p, out);
+    while (state.streams) pop_stream(&state);
+    if (!ok) {
+        for (size_t i = 0; i < state.count; i++) free(state.owned[i]);
+        *out = (Program){0};
+    }
+    free(state.owned);
+    return ok;
 }
