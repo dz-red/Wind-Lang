@@ -123,6 +123,8 @@ struct Stmt {
             Block body;
             WindRange type_range, name_range;
             WindFuncLinkage linkage;
+            unsigned hosted_module;
+            uint64_t hosted_visible;
         } func;
         struct { Expr *value; WindRange range; } ret;
         struct { Block body; char *catch_var; Block catch_b; } tryc;
@@ -147,6 +149,7 @@ typedef struct {
     const WindSource *source;
     WindRange range;
     const WindCModule *binding;
+    uint64_t hosted_visible;
 } CImport;
 
 typedef enum {

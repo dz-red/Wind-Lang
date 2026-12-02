@@ -312,19 +312,16 @@ static Expr *parse_bracket(P *p) {
         return node(p, dict, keys, vals, nk, lb->line, lb->col);
     }
 
-    if (cur(p) == TK_COMMA) {
-        Expr **items = NULL; int n = 0, cap = 0;
-        expr_push(p, &items, &n, &cap, first);
-        while (accept(p, TK_COMMA)) {
-            skipnl(p);
-            expr_push(p, &items, &n, &cap, parse_expr(p));
-            skipnl(p);
-        }
-        expect(p, TK_RBRACKET, "]");
-        return node(p, list, items, n, lb->line, lb->col);
+    Expr **items = NULL; int n = 0, cap = 0;
+    expr_push(p, &items, &n, &cap, first);
+    while (accept(p, TK_COMMA)) {
+        skipnl(p);
+        if (cur(p) == TK_RBRACKET) break;
+        expr_push(p, &items, &n, &cap, parse_expr(p));
+        skipnl(p);
     }
     expect(p, TK_RBRACKET, "]");
-    return node(p, group, first, lb->line, lb->col);
+    return node(p, list, items, n, lb->line, lb->col);
 }
 
 static const char *scalar_type_word(TokenKind k) {

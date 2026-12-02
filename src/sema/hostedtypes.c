@@ -106,7 +106,8 @@ int hosted_binding_function(const HostedTypeQuery *q, const Expr *callee, const 
     const Program *program = q->types->program;
     const WindCModule *module = NULL;
     for (int i = 0; i < program->nc_imports; i++)
-        if (!strcmp(program->c_imports[i].name, receiver->as.ident)) {
+        if ((program->c_imports[i].hosted_visible & hosted_names_module_bit(q->types->names)) &&
+            !strcmp(program->c_imports[i].name, receiver->as.ident)) {
             module = program->c_imports[i].binding;
             break;
         }
@@ -143,6 +144,7 @@ VType hosted_typed_ref(const HostedTypeQuery *q, const char *name, WType prefix)
 }
 
 VType hosted_collection_type(const HostedTypeQuery *q, const Expr *expr) {
+    while (expr->kind == EX_GROUP) expr = expr->as.group.inner;
     if (expr->kind == EX_IDENT) return hosted_names_value(q->types->names, expr->as.ident);
     if (expr->kind == EX_TYPED) return hosted_typed_ref(q, expr->as.typed.name,
                                                         hosted_base_type(expr->as.typed.type));
@@ -263,7 +265,8 @@ WType hosted_scalar_conversion(const char *name) {
     return WT_UNKNOWN;
 }
 
-static WType identifier_call_type(const HostedTypes *types, const char *name) {
+static WType identifier_call_type(const HostedTypeQuery *q, const char *name) {
+    const HostedTypes *types = q->types;
     WType conversion = hosted_scalar_conversion(name);
     if (conversion != WT_UNKNOWN) return conversion;
     if (!strcmp(name, "len")) return WT_INT;
@@ -275,7 +278,8 @@ static WType identifier_call_type(const HostedTypes *types, const char *name) {
         WType cast = hosted_base_type(wind_fixed_integer_type(name));
         if (hosted_is_fixed(cast)) return cast;
     }
-    return hosted_native_return_type(name);
+    WType native = hosted_native_return_type(name);
+    return native != WT_UNKNOWN ? native : type_error(q, "unknown function '%s'", name);
 }
 
 static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
@@ -336,6 +340,7 @@ WType hosted_expr_type(const HostedTypeQuery *q, const Expr *expr, WType expecte
         case EX_IDENT: case EX_TYPED:
             return scalar_part(hosted_collection_type(q, expr));
         case EX_GROUP: return hosted_expr_type(q, expr->as.group.inner, expected);
+        case EX_LIST: return type_error(q, "expected a scalar value, found a list literal");
         case EX_UNARY: {
             WType type = hosted_expr_type(q, expr->as.unary.e, expected);
             return type == WT_BOOL ? WT_INT : type;
@@ -346,7 +351,7 @@ WType hosted_expr_type(const HostedTypeQuery *q, const Expr *expr, WType expecte
         case EX_CALL: {
             const Expr *callee = expr->as.call.callee;
             if (callee->kind == EX_DOT) return method_type(q, callee);
-            if (callee->kind == EX_IDENT) return identifier_call_type(q->types, callee->as.ident);
+            if (callee->kind == EX_IDENT) return identifier_call_type(q, callee->as.ident);
             return WT_UNKNOWN;
         }
         default: return WT_UNKNOWN;

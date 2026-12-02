@@ -11,7 +11,7 @@ typedef struct {
     HostedTypes *types;
     WindDiagnostics *diags;
     const Stmt *function;
-    int wgc, has_try;
+    int wgc, has_try, loop_depth;
 } HostedUnit;
 
 static int expr(HostedUnit *u, const HostedTypeQuery *q, const Expr *e, WType expected);
@@ -22,6 +22,13 @@ static int plain(const HostedTypeQuery *q, const Expr *e, const char *context, c
     if (type == WT_ERROR || !hosted_check_plain_value(q, type, context)) return 0;
     return !fixed_context || !hosted_is_fixed(type) ||
            hosted_check_error(q, "fixed-width integers require an explicit conversion %s", fixed_context);
+}
+
+static int range_bound(HostedUnit *u, const HostedTypeQuery *q, const Expr *e) {
+    if (!plain(q, e, "as loop bounds", "as a range bound")) return 0;
+    WType type = hosted_expr_type(q, e, WT_UNKNOWN);
+    return (hosted_is_legacy_int(type) || type == WT_FRAC ||
+            hosted_check_error(q, "range bound must be numeric")) && expr(u, q, e, WT_UNKNOWN);
 }
 
 static int argc_is(const HostedTypeQuery *q, const Expr *call, int argc, const char *message) {
@@ -51,7 +58,7 @@ static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
         /* Разрешение вложенного вызова может расширить таблицу привязки. */
         WindCFunction signature = *binding;
         HostedBindingPlan plan;
-        if (!hosted_check_binding_call(q, u->program, u->names, call, &signature, u->has_try, &plan)) return 0;
+        if (!hosted_check_binding_call(q, u->names, call, &signature, u->has_try, &plan)) return 0;
         for (int i = 0; i < signature.nargs; i++)
             if (plan.arg_index[i] >= 0 && plan.callback[i] < 0 &&
                 !expr(u, q, call->as.call.args[plan.arg_index[i]], WT_UNKNOWN)) return 0;
@@ -131,6 +138,8 @@ static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
         if (!strcmp(name, "len")) return argc_is(q, call, 0, ".len expects no arguments") && expr(u, q, obj, WT_UNKNOWN);
         return hosted_check_error(q, "unknown dict method .%s", name);
     }
+    if (v.elem == WT_UNKNOWN && obj->kind == EX_IDENT)
+        return hosted_check_error(q, "unknown receiver '%s' for method .%s", obj->as.ident, name);
     return hosted_check_error(q, "method .%s is only supported on lists/dicts", name);
 }
 
@@ -143,13 +152,10 @@ static int check_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *call)
     if (!strcmp(name, "len") && n == 1) {
         const Expr *arg = call->as.call.args[0];
         if (!plain(q, arg, "as arguments to non-binding functions", "as a length argument")) return 0;
-        WType type = hosted_expr_type(q, arg, WT_UNKNOWN);
-        if (u->wgc && type != WT_STR) {
-            VType v = hosted_collection_type(q, arg);
-            if (v.elem == WT_ERROR) return 0;
-            if (v.ck != CK_LIST && v.ck != CK_DICT)
-                return hosted_check_error(q, "--gc-strings: len() expects a string, list or dictionary");
-        }
+        VType v = hosted_collection_type(q, arg);
+        if (v.elem == WT_ERROR) return 0;
+        if (v.ck != CK_LIST && v.ck != CK_DICT && hosted_expr_type(q, arg, WT_UNKNOWN) != WT_STR)
+            return hosted_check_error(q, "len() expects a string, list or dictionary");
         return args(u, q, call);
     }
     WType cast = hosted_scalar_conversion(name);
@@ -162,8 +168,8 @@ static int check_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *call)
         cast = hosted_base_type(wind_fixed_integer_type(name));
         if (hosted_is_fixed(cast) && hosted_names_value(u->names, name).elem == WT_UNKNOWN)
             return conversion(u, q, call, cast);
-        if (u->wgc && hosted_native_return_type(name) == WT_UNKNOWN)
-            return hosted_check_error(q, "--gc-strings: unknown function '%s'", name);
+        if (hosted_native_return_type(name) == WT_UNKNOWN)
+            return hosted_check_error(q, "unknown function '%s'", name);
     }
     for (int i = 0; i < n; i++) {
         const Expr *arg = call->as.call.args[i];
@@ -192,6 +198,7 @@ static int expr(HostedUnit *u, const HostedTypeQuery *q, const Expr *e, WType ex
                 hosted_check_error(q, "variable '%s' is not declared", name));
         }
         case EX_GROUP: return expr(u, q, e->as.group.inner, expected);
+        case EX_LIST: return hosted_check_error(q, "list literal is only supported as a list initializer");
         case EX_UNARY: {
             const Expr *arg = e->as.unary.e;
             WType type = hosted_expr_type(q, arg, expected);
@@ -262,6 +269,7 @@ static int initializer(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s, V
         case CK_LIST:
             if (hosted_is_fixed(type.elem)) return hosted_check_error(q, "fixed-width list elements are not supported");
             if (!init) return 1;
+            while (init->kind == EX_GROUP) init = init->as.group.inner;
             if (init->kind != EX_LIST)
                 return hosted_check_error(q, "list '%s' initializer expects a [..] literal", s->as.decl.name);
             for (int i = 0; i < init->as.list.n; i++) {
@@ -296,7 +304,7 @@ static int local_decl(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
     Expr owner, member;
     Stmt replacement;
     int member_decl = hosted_member_decl(q, u->names, s, &owner, &member, &replacement);
-    if (member_decl) return member_decl < 0 || stmt(u, q, &replacement);
+    if (member_decl) return stmt(u, q, &replacement);
     VType type;
     int redeclared;
     return hosted_local_decl_type(q, u->names, s, u->program->nc_imports != 0, &type, &redeclared) &&
@@ -323,6 +331,13 @@ static int block(HostedUnit *u, const HostedTypeQuery *q, const Block *b, const 
     return ok;
 }
 
+static int loop_body(HostedUnit *u, const HostedTypeQuery *q, const Block *b, const char *name, WType type) {
+    u->loop_depth++;
+    int ok = block(u, q, b, name, type);
+    u->loop_depth--;
+    return ok;
+}
+
 static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
     switch (s->kind) {
         case ST_VAR_DECL: return local_decl(u, q, s);
@@ -342,19 +357,13 @@ static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
             return !s->as.iff.has_else || block(u, q, &s->as.iff.else_b, NULL, WT_UNKNOWN);
         case ST_WHILE:
             return plain(q, s->as.whilel.cond, "as conditions", NULL) && expr(u, q, s->as.whilel.cond, WT_UNKNOWN) &&
-                   block(u, q, &s->as.whilel.body, NULL, WT_UNKNOWN);
+                   loop_body(u, q, &s->as.whilel.body, NULL, WT_UNKNOWN);
         case ST_REPEAT:
             return plain(q, s->as.repeatl.count, "as loop bounds", "as a repeat count") &&
-                   expr(u, q, s->as.repeatl.count, WT_UNKNOWN) && block(u, q, &s->as.repeatl.body, NULL, WT_UNKNOWN);
+                   expr(u, q, s->as.repeatl.count, WT_UNKNOWN) && loop_body(u, q, &s->as.repeatl.body, NULL, WT_UNKNOWN);
         case ST_FOR: {
-            if (!plain(q, s->as.forr.from, "as loop bounds", "as a range bound") ||
-                !expr(u, q, s->as.forr.from, WT_UNKNOWN)) return 0;
-            HostedScope scope = hosted_names_enter(u->names);
-            int ok = add_local(u, q, s->as.forr.var, vt_scalar(WT_INT)) &&
-                     plain(q, s->as.forr.to, "as loop bounds", "as a range bound") &&
-                     expr(u, q, s->as.forr.to, WT_UNKNOWN) && body(u, &s->as.forr.body, q->source);
-            hosted_names_leave(u->names, scope);
-            return ok;
+            return range_bound(u, q, s->as.forr.from) && range_bound(u, q, s->as.forr.to) &&
+                   loop_body(u, q, &s->as.forr.body, s->as.forr.var, WT_INT);
         }
         case ST_LOOP: {
             VType v = hosted_collection_type(q, s->as.loopl.coll);
@@ -362,7 +371,7 @@ static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
             if (v.ck != CK_LIST && v.ck != CK_DICT)
                 return hosted_check_error(q, "loop..in is supported over lists and dicts");
             return expr(u, q, s->as.loopl.coll, WT_UNKNOWN) &&
-                   block(u, q, &s->as.loopl.body, s->as.loopl.var, v.ck == CK_LIST ? v.elem : v.key);
+                   loop_body(u, q, &s->as.loopl.body, s->as.loopl.var, v.ck == CK_LIST ? v.elem : v.key);
         }
         case ST_RETURN: {
             HostedValuePlan plan = {WT_UNKNOWN, 0};
@@ -377,15 +386,18 @@ static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
         case ST_THROW:
             return plain(q, s->as.throwc.value, "as exceptions", "as an exception") &&
                    expr(u, q, s->as.throwc.value, WT_UNKNOWN);
-        case ST_BREAK: case ST_CONTINUE: return 1;
+        case ST_BREAK: case ST_CONTINUE:
+            return u->loop_depth || hosted_check_error(q, "%s is only allowed inside a loop",
+                                                        s->kind == ST_BREAK ? "break" : "continue");
         case ST_OUTPUT: {
             const Expr *t = s->as.output.target, *value = s->as.output.value;
             if (t->kind != EX_DOT || t->as.dot.obj->kind != EX_IDENT ||
                 strcmp(t->as.dot.obj->as.ident, "terminal") || strcmp(t->as.dot.field, "paste"))
                 return hosted_check_error(q, "only terminal.paste is supported for output");
+            if (!expr(u, q, value, WT_UNKNOWN)) return 0;
             WType type = hosted_expr_type(q, value, WT_UNKNOWN);
             return type != WT_ERROR && (hosted_printable(type) ||
-                hosted_check_error(q, "terminal.paste: cannot determine value type")) && expr(u, q, value, WT_UNKNOWN);
+                hosted_check_error(q, "terminal.paste: cannot determine value type"));
         }
         case ST_EXPR: return expr(u, q, s->as.expr.expr, WT_UNKNOWN);
         case ST_HTTP_SERVE:
@@ -413,6 +425,7 @@ static int unit(HostedUnit *u) {
     for (int i = 0; i < b->n; i++) {
         const Stmt *f = b->items[i];
         if (f->kind != ST_FUNC) continue;
+        hosted_names_set_module(u->names, f->as.func.hosted_module);
         u->function = f;
         u->has_try = hosted_block_has_try(&f->as.func.body);
         HostedTypeQuery q = stmt_query(u, f);
@@ -425,6 +438,7 @@ static int unit(HostedUnit *u) {
         hosted_names_leave(u->names, scope);
     }
     u->function = NULL;
+    hosted_names_set_module(u->names, 0);
     u->has_try = hosted_block_has_try(b);
     for (int i = 0; i < b->n; i++) {
         const Stmt *s = b->items[i];
@@ -437,6 +451,19 @@ static int unit(HostedUnit *u) {
         if (s->kind == ST_FUNC || (s->kind == ST_VAR_DECL && s->as.decl.is_global)) continue;
         HostedTypeQuery q = stmt_query(u, s);
         if (!stmt(u, &q, s)) return 0;
+    }
+    return 1;
+}
+
+int wind_check_hosted_imported_unit(const Program *program, WindDiagnostics *diags) {
+    for (int i = 0; i < program->body.n; i++) {
+        const Stmt *s = program->body.items[i];
+        if (s->kind == ST_FUNC || (s->kind == ST_VAR_DECL && s->as.decl.is_global)) continue;
+        wind_diag_emit(diags, &(WindDiagnostic){
+            .code = WD_MODULE, .source = s->source, .primary = {.line = s->line, .col = s->col},
+            .message = "executable top-level statement in an imported Hosted module"
+        });
+        return 0;
     }
     return 1;
 }

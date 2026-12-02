@@ -7,6 +7,7 @@
 #include "modules/modules.h"
 #include "lexer/lexer.h"
 #include "parser/astparse.h"
+#include "sema/hostedcheck.h"
 #include "sema/targetcheck.h"
 
 #define MAX_LOADED 64
@@ -166,10 +167,163 @@ report:
     return 0;
 }
 
+typedef struct {
+    const char *name;
+    const WindSource *source;
+    Program *program;
+    unsigned imports[32];
+} HostedModule;
+
+typedef struct {
+    HostedModule modules[MAX_LOADED];
+    unsigned count;
+    unsigned order[MAX_LOADED], norder;
+    WindDiagnostics *diags;
+    const char *dir;
+} HostedModules;
+
+static int hosted_import_error(HostedModules *m, const HostedModule *owner, const Import *im,
+                               const char *message) {
+    wind_diag_emit(m->diags, &(WindDiagnostic){
+        .code = WD_MODULE, .source = owner->source, .primary = im->range, .message = message
+    });
+    return 0;
+}
+
+static int hosted_discover(HostedModules *m, unsigned id) {
+    HostedModule *owner = &m->modules[id];
+    for (int i = 0; i < owner->program->nimports; i++) {
+        const Import *im = &owner->program->imports[i];
+        char path[PATH_MAX_W], error[PATH_MAX_W + 128];
+        int written = snprintf(path, sizeof path, "%s%s.wnd", m->dir, im->module);
+        if (written < 0 || written >= (int)sizeof path)
+            return hosted_import_error(m, owner, im, "module path is too long");
+        unsigned next = 0;
+        if (strcmp(path, m->modules[0].source->path)) {
+            for (next = 1; next < m->count; next++)
+                if (!strcmp(im->module, m->modules[next].name)) break;
+        }
+        owner->imports[i] = next;
+        if (next < m->count) continue;
+        if (m->count == MAX_LOADED)
+            return hosted_import_error(m, owner, im, "too many Hosted modules");
+        WindSource *src = wind_source_open(m->diags, path);
+        if (!src) {
+            snprintf(error, sizeof error, "cannot read module '%.64s' (looked for %s)", im->module, path);
+            return hosted_import_error(m, owner, im, error);
+        }
+        Program *sub = calloc(1, sizeof *sub);
+        if (!sub) { perror("calloc"); exit(1); }
+        m->modules[m->count++] = (HostedModule){.name = im->module, .source = src, .program = sub};
+        int ntok;
+        Token *tokens = wind_lex(src->text, &ntok);
+        int ok = wind_parse(tokens, ntok, sub, m->diags, src, WIND_TARGET_HOSTED);
+        wind_tokens_free(tokens, ntok);
+        if (!ok) return 0;
+        if (sub->target.mode != WIND_TARGET_UNSPECIFIED) {
+            wind_diag_emit(m->diags, &(WindDiagnostic){
+                .code = WD_TARGET_MODE, .source = src, .primary = sub->target.range,
+                .message = "imported modules cannot declare a target"
+            });
+            return 0;
+        }
+        if (!wind_check_hosted_imported_unit(sub, m->diags)) return 0;
+        if (!hosted_discover(m, next)) return 0;
+        m->order[m->norder++] = next;
+    }
+    return 1;
+}
+
+static int hosted_bind_imports(HostedModules *m) {
+    for (unsigned id = 0; id < m->count; id++) {
+        HostedModule *owner = &m->modules[id];
+        for (int i = 0; i < owner->program->body.n; i++) {
+            Stmt *s = owner->program->body.items[i];
+            if (s->kind != ST_FUNC) continue;
+            s->as.func.hosted_module = id;
+            s->as.func.hosted_visible = UINT64_C(1) << id;
+        }
+        for (int i = 0; i < owner->program->nc_imports; i++)
+            owner->program->c_imports[i].hosted_visible = UINT64_C(1) << id;
+    }
+    for (unsigned id = 0; id < m->count; id++) {
+        HostedModule *owner = &m->modules[id];
+        uint64_t caller = UINT64_C(1) << id;
+        for (int i = 0; i < owner->program->nimports; i++) {
+            const Import *im = &owner->program->imports[i];
+            Program *dep = m->modules[owner->imports[i]].program;
+            for (int j = 0; j < im->nnames; j++) {
+                if (find_func(dep, im->names[j])) continue;
+                char error[256];
+                snprintf(error, sizeof error, "module '%.80s' has no function '%.120s'", im->module, im->names[j]);
+                return hosted_import_error(m, owner, im, error);
+            }
+            for (int j = 0; j < dep->body.n; j++) {
+                Stmt *s = dep->body.items[j];
+                if (s->kind == ST_FUNC && (!im->names || name_listed(im->names, im->nnames, s->as.func.name)))
+                    s->as.func.hosted_visible |= caller;
+            }
+            if (!im->names)
+                for (int j = 0; j < dep->nc_imports; j++) dep->c_imports[j].hosted_visible |= caller;
+        }
+    }
+    return 1;
+}
+
+static int hosted_merge(HostedModules *m) {
+    Program *prog = m->modules[0].program;
+    for (unsigned k = 0; k < m->norder; k++) {
+        unsigned id = m->order[k];
+        Program *sub = m->modules[id].program;
+        for (int i = 0; i < sub->nc_imports; i++) {
+            const CImport *im = &sub->c_imports[i];
+            if (!ast_add_c_import(prog, im->name, im->source, im->range)) {
+                wind_diag_emit(m->diags, &(WindDiagnostic){
+                    .code = WD_MODULE, .source = im->source, .primary = im->range,
+                    .message = "too many C imports across Hosted modules"
+                });
+                return 0;
+            }
+            for (int j = 0; j < prog->nc_imports; j++)
+                if (!strcmp(prog->c_imports[j].name, im->name))
+                    prog->c_imports[j].hosted_visible |= im->hosted_visible;
+        }
+        for (int i = 0; i < sub->nlinks; i++) {
+            if (prog->nlinks == WIND_MAX_LINKS) {
+                wind_diag_emit(m->diags, &(WindDiagnostic){
+                    .code = WD_MODULE, .source = m->modules[id].source, .primary = sub->first_link_range,
+                    .message = "too many links across Hosted modules"
+                });
+                return 0;
+            }
+            prog->links[prog->nlinks++] = sub->links[i];
+            sub->links[i] = NULL;
+        }
+        for (int i = 0; i < sub->body.n; i++) {
+            Stmt *s = sub->body.items[i];
+            if (s->kind != ST_FUNC) continue;
+            block_push(&prog->body, s);
+            sub->body.items[i] = NULL;
+        }
+    }
+    return 1;
+}
+
 int wind_load_modules(Program *prog, const WindSource *source, WindDiagnostics *diags,
                       WindTargetMode target) {
     char dir[PATH_MAX_W];
     dir_of(source->path, dir, sizeof dir);
+
+    if (target != WIND_TARGET_FREESTANDING) {
+        HostedModules modules = {.modules = {{.source = source, .program = prog}},
+                                 .count = 1, .diags = diags, .dir = dir};
+        int ok = hosted_discover(&modules, 0) && hosted_bind_imports(&modules) && hosted_merge(&modules);
+        for (unsigned i = 1; i < modules.count; i++) {
+            ast_free_program(modules.modules[i].program);
+            free(modules.modules[i].program);
+        }
+        return ok;
+    }
 
     forget_all();
 
