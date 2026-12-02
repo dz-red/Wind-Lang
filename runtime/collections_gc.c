@@ -8,6 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void check_structure(int iterators) {
+    if (!iterators) return;
+    fputs("Wind: cannot structurally modify a collection during iteration\n", stderr);
+    exit(EXIT_FAILURE);
+}
+
 static void trace_list(const void *data, WindGcVisit visit, void *context) {
     const _wl *l = data;
     visit(context, l->data);
@@ -46,6 +52,7 @@ static void check_index(const _wl *l, int i) {
 
 #define LIST_ACCESSORS(suffix, type) \
     void _wl_push_##suffix(_wl *l, type v) { \
+        check_structure(l->iterators); \
         grow_list(l); \
         ((type *)l->data)[l->len++] = v; \
     } \
@@ -63,7 +70,12 @@ LIST_ACCESSORS(frac, double)
 LIST_ACCESSORS(str, char *)
 
 int _wl_len(const _wl *l) { return l->len; }
-void _wl_pop(_wl *l) { if (l->len) l->len--; }
+void _wl_pop(_wl *l) {
+    if (l->len) {
+        check_structure(l->iterators);
+        l->len--;
+    }
+}
 
 static void trace_dict(const void *data, WindGcVisit visit, void *context) {
     const _wd *d = data;
@@ -126,6 +138,7 @@ void _wd_set(_wd *d, uint64_t key, uint64_t value) {
         (*entry)->val = value;
         return;
     }
+    check_structure(d->iterators);
     _wde *item = wind_str_alloc(sizeof *item);
     size_t bucket = dict_hash(d, key) % (uint64_t)d->nb;
     *item = (_wde){.next = d->b[bucket], .key = key, .val = value};

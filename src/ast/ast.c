@@ -227,7 +227,7 @@ int ast_add_c_import(Program *p, const char *name, const WindSource *source, Win
     char *copy = malloc(strlen(name) + 1);
     if (!copy) { perror("malloc"); exit(1); }
     strcpy(copy, name);
-    p->c_imports[p->nc_imports++] = (CImport){copy, source, range, NULL};
+    p->c_imports[p->nc_imports++] = (CImport){.name = copy, .source = source, .range = range};
     return 1;
 }
 

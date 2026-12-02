@@ -31,6 +31,7 @@ typedef struct {
     int has_callback, has_resources;
 } HostedBindingPlan;
 
+int wind_check_hosted_imported_unit(const Program *program, WindDiagnostics *diags);
 int wind_check_hosted_unit(const Program *program, WindDiagnostics *diags, int wgc);
 int hosted_check_error(const HostedTypeQuery *q, const char *format, ...)
 #if defined(__GNUC__)
@@ -38,7 +39,7 @@ int hosted_check_error(const HostedTypeQuery *q, const char *format, ...)
 #endif
     ;
 int hosted_check_plain_value(const HostedTypeQuery *q, WType type, const char *context);
-int hosted_check_binding_call(const HostedTypeQuery *q, const Program *program, const HostedNames *names,
+int hosted_check_binding_call(const HostedTypeQuery *q, const HostedNames *names,
                               const Expr *call, const WindCFunction *binding, int in_try, HostedBindingPlan *plan);
 int hosted_check_interpolation(const HostedTypeQuery *q, const HostedNames *names, const Expr *expr, WType type);
 int hosted_printable(WType type);

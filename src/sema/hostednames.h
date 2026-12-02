@@ -44,6 +44,9 @@ void hosted_names_destroy(HostedNames *names);
 int hosted_names_register_functions(HostedNames *names, const Program *program, WindDiagnostics *diags,
                                     int (*check_signature)(const Stmt *, WindDiagnostics *));
 const Stmt *hosted_names_function(const HostedNames *names, const char *name);
+int hosted_names_function_index(const HostedNames *names, const Stmt *function);
+void hosted_names_set_module(HostedNames *names, unsigned module);
+uint64_t hosted_names_module_bit(const HostedNames *names);
 
 HostedScope hosted_names_enter(HostedNames *names);
 void hosted_names_leave(HostedNames *names, HostedScope scope);

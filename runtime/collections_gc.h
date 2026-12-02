@@ -6,9 +6,9 @@
 #include "gc.h"
 #include <stdint.h>
 
-typedef struct { void *data; int len, cap, esz, strings; } _wl;
+typedef struct { void *data; int len, cap, esz, strings, iterators; } _wl;
 typedef struct _wde { struct _wde *next; uint64_t key, val; } _wde;
-typedef struct { _wde **b; int nb, count, ks, vs; } _wd;
+typedef struct { _wde **b; int nb, count, ks, vs, iterators; } _wd;
 
 _wl *_wl_new(int esz, int strings);
 void _wl_push_int(_wl *l, int v);

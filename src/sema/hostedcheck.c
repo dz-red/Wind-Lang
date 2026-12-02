@@ -75,24 +75,17 @@ static int binding_error(const HostedTypeQuery *q, const Expr *expr, const char 
     return 0;
 }
 
-static int callback_index(const Program *program, const HostedNames *names, const Expr *arg,
+static int callback_index(const HostedNames *names, const Expr *arg,
                           const WindCCallback *signature) {
     if (arg->kind != EX_IDENT || hosted_names_value(names, arg->as.ident).elem != WT_UNKNOWN) return -1;
-    int index = 0;
-    for (int i = 0; i < program->body.n; i++) {
-        const Stmt *s = program->body.items[i];
-        if (s->kind != ST_FUNC) continue;
-        int id = index++;
-        if (strcmp(s->as.func.name, arg->as.ident)) continue;
-        if (s->as.func.ret != signature->result || s->as.func.nparams != signature->nargs) return -1;
-        for (int j = 0; j < signature->nargs; j++)
-            if (s->as.func.params[j].type != signature->args[j]) return -1;
-        return id;
-    }
-    return -1;
+    const Stmt *s = hosted_names_function(names, arg->as.ident);
+    if (!s || s->as.func.ret != signature->result || s->as.func.nparams != signature->nargs) return -1;
+    for (int j = 0; j < signature->nargs; j++)
+        if (s->as.func.params[j].type != signature->args[j]) return -1;
+    return hosted_names_function_index(names, s);
 }
 
-int hosted_check_binding_call(const HostedTypeQuery *q, const Program *program, const HostedNames *names,
+int hosted_check_binding_call(const HostedTypeQuery *q, const HostedNames *names,
                               const Expr *call, const WindCFunction *binding, int in_try, HostedBindingPlan *plan) {
     const Expr *callee = call->as.call.callee;
     char name[160], message[256];
@@ -115,7 +108,7 @@ int hosted_check_binding_call(const HostedTypeQuery *q, const Program *program, 
         if (n < 0) continue;
         const Expr *arg = call->as.call.args[n];
         if (binding->args[i] == TK_C_CALLBACK) {
-            plan->callback[i] = callback_index(program, names, arg, &binding->callbacks[i]);
+            plan->callback[i] = callback_index(names, arg, &binding->callbacks[i]);
             if (plan->callback[i] < 0)
                 return binding_error(q, arg, "C callback requires a named Wind function with the exact signature");
             plan->has_callback = 1;
@@ -257,6 +250,20 @@ int hosted_block_has_try(const Block *block) {
     return 0;
 }
 
+static VType declared_type(const DeclType *d) {
+    switch (d->kind) {
+        case DT_ARRAY: return (VType){CK_ARRAY, hosted_base_type(d->base), WT_UNKNOWN};
+        case DT_LIST: return (VType){CK_LIST, hosted_base_type(d->base), WT_UNKNOWN};
+        case DT_DICT: return (VType){CK_DICT, hosted_base_type(d->val), hosted_base_type(d->key)};
+        default: return vt_scalar(hosted_base_type(d->base));
+    }
+}
+
+static int valid_declared_type(VType v) {
+    return v.elem != WT_UNKNOWN && v.elem != WT_VOID &&
+           (v.ck != CK_DICT || (v.key != WT_UNKNOWN && v.key != WT_VOID));
+}
+
 int hosted_register_globals(HostedTypes *types, HostedNames *names, const Program *program, WindDiagnostics *diags) {
     for (int i = 0; i < program->body.n; i++) {
         const Stmt *s = program->body.items[i];
@@ -266,25 +273,21 @@ int hosted_register_globals(HostedTypes *types, HostedNames *names, const Progra
         const DeclType *d = &s->as.decl.dtype;
         if (hosted_names_value(names, name).elem != WT_UNKNOWN)
             return check_error(&q, "global variable '%s' is already declared", name);
-        WType elem = hosted_base_type(d->kind == DT_DICT ? d->val : d->base);
-        WType key = d->kind == DT_DICT ? hosted_base_type(d->key) : WT_UNKNOWN;
-        CKind kind = d->kind == DT_ARRAY ? CK_ARRAY : d->kind == DT_LIST ? CK_LIST :
-                     d->kind == DT_DICT ? CK_DICT : CK_SCALAR;
-        if (kind == CK_SCALAR) {
-            if (d->kind == DT_INFER) elem = hosted_expr_type(&q, s->as.decl.init, WT_UNKNOWN);
+        VType type = declared_type(d);
+        if (type.ck == CK_SCALAR) {
+            if (d->kind == DT_INFER) type.elem = hosted_expr_type(&q, s->as.decl.init, WT_UNKNOWN);
             else if (program->nc_imports) {
-                WType actual = hosted_expr_type(&q, s->as.decl.init, elem);
+                WType actual = hosted_expr_type(&q, s->as.decl.init, type.elem);
                 if (actual == WT_ERROR || !check_non_binding_value(&q, actual, "in a scalar declaration; use var"))
                     return 0;
             }
-            if (elem == WT_ERROR) return 0;
-            if (elem == WT_VOID || elem == WT_UNKNOWN) return check_error(&q, "cannot infer type of global '%s'", name);
-        } else if (elem == WT_VOID || elem == WT_UNKNOWN ||
-                   (kind == CK_DICT && (key == WT_VOID || key == WT_UNKNOWN))) {
+            if (type.elem == WT_ERROR) return 0;
+            if (!valid_declared_type(type)) return check_error(&q, "cannot infer type of global '%s'", name);
+        } else if (!valid_declared_type(type)) {
             return check_error(&q, "unknown global %s type '%s'",
-                               kind == CK_ARRAY ? "array" : kind == CK_LIST ? "list" : "dict", name);
+                               type.ck == CK_ARRAY ? "array" : type.ck == CK_LIST ? "list" : "dict", name);
         }
-        if (!hosted_names_add_global(names, name, (VType){kind, elem, key}))
+        if (!hosted_names_add_global(names, name, type))
             return check_error(&q, "too many variables");
     }
     return 1;
@@ -296,10 +299,10 @@ int hosted_member_decl(const HostedTypeQuery *q, const HostedNames *names, const
     if (s->as.decl.is_global || dt->kind != DT_SCALAR || !wind_fixed_type(dt->base)) return 0;
     const char *prefix = wind_token_kind_name(dt->base);
     VType receiver = hosted_names_value(names, prefix);
-    if (!hosted_record_type(q->types, receiver.elem)) {
-        return !s->as.decl.init && !strcmp(s->as.decl.name, "len") &&
-               (receiver.ck == CK_LIST || receiver.ck == CK_DICT || receiver.elem == WT_STR) ? -1 : 0;
-    }
+    if (!(receiver.ck == CK_SCALAR && hosted_record_type(q->types, receiver.elem)) &&
+        (s->as.decl.init || strcmp(s->as.decl.name, "len") ||
+         !(receiver.ck == CK_LIST || receiver.ck == CK_DICT || (receiver.ck == CK_SCALAR && receiver.elem == WT_STR))))
+        return 0;
     *owner = (Expr){.kind = EX_IDENT, .as.ident = (char *)prefix};
     *member = (Expr){.kind = EX_DOT, .as.dot = {owner, s->as.decl.name}};
     *replacement = (Stmt){.kind = s->as.decl.init ? ST_ASSIGN : ST_EXPR};
@@ -317,19 +320,14 @@ int hosted_local_decl_type(const HostedTypeQuery *q, const HostedNames *names, c
     const DeclType *d = &s->as.decl.dtype;
     const char *name = s->as.decl.name;
     const HostedSymbol *previous = hosted_names_current(names, name);
-    WType base = hosted_base_type(d->base);
-    *type = vt_scalar(base);
+    *type = declared_type(d);
     *redeclared = previous != NULL;
     if (d->kind == DT_ARRAY) {
         if (previous) return check_error(q, "array '%s' is already declared", name);
-        if (base == WT_VOID || base == WT_UNKNOWN) return check_error(q, "unknown array type '%s'", name);
-        type->ck = CK_ARRAY;
+        if (!valid_declared_type(*type)) return check_error(q, "unknown array type '%s'", name);
     } else if (d->kind == DT_LIST || d->kind == DT_DICT) {
         if (previous) return check_error(q, "collection '%s' is already declared", name);
-        if (d->kind == DT_LIST) type->ck = CK_LIST;
-        else *type = (VType){CK_DICT, hosted_base_type(d->val), hosted_base_type(d->key)};
-        if (type->elem == WT_VOID || type->elem == WT_UNKNOWN ||
-            (type->ck == CK_DICT && (type->key == WT_VOID || type->key == WT_UNKNOWN)))
+        if (!valid_declared_type(*type))
             return check_error(q, "unknown collection type '%s'", name);
     } else {
         if (d->kind == DT_INFER) type->elem = hosted_expr_type(q, s->as.decl.init, WT_UNKNOWN);
