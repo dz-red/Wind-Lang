@@ -2,6 +2,8 @@ English | [Русский](README.ru.md)
 
 # Wind
 
+<img width="1743" height="1024" alt="wind_logo_update2" src="https://github.com/user-attachments/assets/08ac8bbd-d419-445b-be71-c2ee5b2b4262" />
+
 Wind is a statically typed language with type inference for `var`. Its compiler translates `.wnd` files to C and invokes GCC. Hosted is the default target; on Linux it uses Wind’s garbage collector (WGC) by default.
 
 [Language reference (Russian)](LANGUAGE.md) · [Examples](examples/) · [VS Code extension](wind-vscode/)

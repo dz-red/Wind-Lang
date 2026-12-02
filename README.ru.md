@@ -2,6 +2,9 @@
 
 # Wind
 
+<img width="1743" height="1024" alt="wind_logo_update2" src="https://github.com/user-attachments/assets/8e408f12-4124-475e-9ac8-8ded9572617c" />
+
+
 Wind — статически типизированный язык с выводом типов для `var`. Компилятор переводит `.wnd` в C и вызывает GCC. По умолчанию выбран режим Hosted; на Linux он использует сборщик мусора Wind (WGC).
 
 [Справочник языка](LANGUAGE.md) · [Примеры](examples/) · [Расширение VS Code](wind-vscode/)
