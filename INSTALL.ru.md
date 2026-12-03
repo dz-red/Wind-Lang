@@ -44,7 +44,18 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 на glibc Ubuntu 24.04; на старой glibc или musl собирайте из исходников.
 Для компиляции программ из архива по-прежнему нужен системный стек C.
 
-**Arch/CachyOS.** Проверьте сумму `wind-2.0.0-source.tar.gz` и скопируйте
+### Пакетные менеджеры Linux
+
+См. [статус пакетов и инструкции для сопровождения](packaging/README.md):
+рецепты `wind-lang`, результаты CI и отдельные файлы пакетов. Внешний
+репозиторий указывается в инструкции только после публикации и проверки.
+Nix может установить Wind напрямую из стабильного тега:
+
+```sh
+nix profile install 'github:dz-red/Wind-Lang/v2.0.0#wind'
+```
+
+**Arch/CachyOS, локальная сборка.** Проверьте сумму `wind-2.0.0-source.tar.gz` и скопируйте
 его под именем `wind-source.tar.gz` рядом с `packaging/arch/PKGBUILD`. Запустите
 `makepkg -si` от обычного пользователя. Удаление: `sudo pacman -R wind`.
 

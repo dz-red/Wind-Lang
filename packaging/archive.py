@@ -31,6 +31,9 @@ def source_file(name):
     if name in {*DOCS, "LICENSE", *(f"LICENSES/{file}" for file in LICENSE_FILES),
                 "Makefile", "VERSION", "flake.nix", "flake.lock", ".github/workflows/distribution.yml",
                 "packaging/archive.py", "packaging/smoke.py", "packaging/arch/PKGBUILD",
+                ".github/workflows/linux-packaging.yml", "packaging/README.md",
+                "packaging/alpine/APKBUILD", "packaging/rpm/wind-lang.spec",
+                "packaging/void/wind-lang/template", "packaging/deb/debian/source/format",
                 "packaging/windows/Wind.iss", "packaging/windows/smoke-installer.ps1",
                 "wnd files/windfetch.wnd", "wnd files/bindings/fetchcmd.windbind",
                 "wnd files/bindings/fetchio.windbind", "wnd files/bindings/fetchsys.windbind"}:
@@ -40,6 +43,9 @@ def source_file(name):
         r"runtime/[A-Za-z0-9_-]+\.[ch]", r"runtime/README\.md",
         r"examples/(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+\.(?:wnd|windbind|md|ld|S)",
         r"logos/wind_[0-9]+x[0-9]+\.png",
+        r"packaging/arch/wind-lang(?:-bin)?/(?:PKGBUILD|\.SRCINFO)",
+        r"packaging/ci/(?:fetch-release|native|smoke-linux)\.sh",
+        r"packaging/deb/debian/(?:changelog|control|copyright|rules)",
     ))
 
 

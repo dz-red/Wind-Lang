@@ -1,0 +1,5 @@
+wind-lang (2.0.0-1) unstable; urgency=medium
+
+  * Package the stable upstream 2.0.0 release.
+
+ -- Wind project <dz-red@users.noreply.github.com>  Thu, 03 Dec 2026 20:14:42 +0000
