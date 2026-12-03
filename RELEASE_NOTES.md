@@ -1,6 +1,6 @@
-# Wind V2 — release notes draft
+# Wind 2.0.0
 
-Version: `dev`. Platform status below describes this candidate, not an announced release.
+[Русский](RELEASE_NOTES.ru.md)
 
 ## Changes since the previous generation
 
@@ -12,14 +12,32 @@ Version: `dev`. Platform status below describes this candidate, not an announced
 - New `build`, `run`, `check`, `ast` and `test` commands complement legacy forms. `run` passes arguments after `--` and returns the program status; `test` reads `Windtests`. See [INSTALL.md](INSTALL.md) and [LANGUAGE.md](LANGUAGE.md).
 - The compiler can be installed outside the source tree. Release bundles include the installed runtime sources, licenses, matching source archive and SHA‑256 sums.
 
-## Candidate status
+## Platforms
 
-**Verified locally:** Linux x86‑64 (GCC/Clang, WGC/Boehm), explicit and automatic WindBind, WindFetch, Freestanding MVP `x86_64-elf` with system GCC, installation outside the source tree, the local Arch/CachyOS package recipe and the locked Nix package on Linux x86‑64 (Hosted/WGC).
+| Target | Hosted configuration | Limits |
+| --- | --- | --- |
+| Linux x86‑64 (glibc) | GCC or Clang; WGC or Boehm | Automatic WindBind requires libclang. WindFetch is Linux-only. Freestanding MVP targets `x86_64-elf` with system GCC. |
+| Windows x86‑64 | MSYS2 UCRT64 GCC or GNU-style Clang; Boehm | Explicit WindBind. The per-user installer and ZIP do not bundle MSYS2 or Boehm. |
+| macOS 15 Intel and Apple Silicon | Apple Clang; WGC or Boehm | Explicit WindBind. Hosted only; no ARM64 Freestanding support. |
+| Nix on Linux x86‑64 and AArch64 | Wrapped GCC; Hosted/WGC | Boehm and automatic WindBind are not configured in the flake. |
 
-**Pending hosted CI acceptance:** Windows x86‑64 (UCRT64 GCC/Clang, Boehm, explicit WindBind, ZIP and Inno Setup); macOS Intel and Apple Silicon (Apple Clang, WGC/Boehm, explicit WindBind); Nix CI on Linux x86‑64 and AArch64 (Hosted/WGC). Include binary assets only for configurations that passed on the release revision.
+The Freestanding MVP emits an audited object file. Bring your own startup
+code and linker configuration; it does not supply an OS, libc or a GC. Hosted
+HTTP is plain HTTP and does not provide TLS. See [the language reference](LANGUAGE.md)
+for the syntax and the exact supported C ABI.
 
-**Scope limits:** Freestanding remains the Linux MVP profile; Apple Silicon Hosted does not add ARM64 Freestanding. Automatic WindBind is not configured on Windows, macOS or in the Nix flake. Local experimental bindings are excluded. Terms for emitted support code and binaries are in [LICENSE](LICENSE).
+The compiler remains GPL-3.0-only. The [Wind Output and Runtime Exception](LICENSES/Wind-Output-and-Runtime-Exception.txt)
+allows independent applications that include covered Wind support code to
+be distributed under terms of the author's choice, including proprietary
+terms. Include the Wind copyright and exception notices. The MIT terms of
+Wind examples and the terms of third-party code do not change.
 
 ## Distribution notes
 
-Keep the matching `wind-source.tar.gz` available alongside the published binaries. It contains the compiler, templates, runtime, and build and packaging scripts. The Windows ZIP includes MinGW-w64 runtime and GCC runtime notices; the installer also installs the notice of the Inno Setup version used. Toolchains, Boehm, libclang, and external WindBind libraries are installed separately. Before publishing, confirm the shipped notices against the exact toolchain artifacts and decide whether to sign the Windows installer and sign/notarize the macOS packages.
+Use the official release and verify the assets against `SHA256SUMS`; see
+[installation and verification](INSTALL.md). The matching `wind-2.0.0-source.tar.gz`
+contains the compiler, templates, runtime and build scripts. The Windows ZIP
+includes MinGW-w64 and GCC runtime notices; the installer also includes the
+Inno Setup notice. Toolchains, Boehm, libclang and optional WindBind libraries
+are separate dependencies. The Windows installer has no publisher signature;
+macOS archives are not signed with Developer ID or notarized.

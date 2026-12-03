@@ -1102,7 +1102,7 @@ static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int
 
     if (setjmp(cg_jb)) return 0;
 
-    fputs("/* Includes Wind support code licensed GPL-3.0-only, without an output exception. */\n", out);
+    wind_emit_output_notice(out);
     fputs("#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <stdarg.h>\n#include <stdint.h>\n#include <time.h>\n#include <math.h>\n\n", out);
     wind_emit_signed32(out, "int32_t", "uint32_t");
     fputs("#include <limits.h>\n"

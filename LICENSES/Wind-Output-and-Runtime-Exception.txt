@@ -1,0 +1,32 @@
+Wind Output and Runtime Exception (GPL version 3, section 7)
+
+Wind Support Code means (1) the Wind project's own runtime, including
+WGC, in the runtime/ directory, where a notice refers to this exception,
+and (2) the Wind project's own support code emitted by Wind into generated
+C, including arithmetic helpers, initialization and foreign-function
+wrappers. It does not include third-party material, user input, or the
+implementation of the compiler that is not copied into generated output.
+
+An Independent Program is a program that is not otherwise based on Wind
+Support Code or the Wind compiler, apart from using the compiler and using
+or incorporating Wind Support Code to build or run that program.
+
+As an additional permission under section 7 of the GNU General Public
+License, version 3, the copyright holders of Wind Support Code permit you
+to copy, modify, compile and link the Wind Support Code for an Independent
+Program, and to convey the resulting combination, in source or object
+form, under terms of your choice, including proprietary terms. This
+permission also applies to the Wind Support Code as incorporated into
+that combination. The presence of that Wind Support Code alone does not
+require you to license the combination under the GPL or provide its
+Corresponding Source. If you convey such a combination, include the Wind
+copyright notice and a copy of this exception with it, for example in an
+accompanying notices file.
+
+This permission does not change the license on Wind itself, on Wind
+Support Code distributed separately from such a combination, or on any
+third-party or input material. It grants no permissions from third-party
+copyright holders. A distributor of modified Wind Support Code may remove
+this additional permission as provided in section 7 of the GPL. Do not
+assume that this permission applies to modifications for which their
+copyright holders have not granted it.

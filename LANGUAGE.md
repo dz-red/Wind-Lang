@@ -941,4 +941,6 @@ C-компилятор собирает сгенерированный C с ис
 ## Лицензирование
 
 Исходники компилятора и рантайма — GPL-3.0-only, собственные `.wnd` — MIT.
+Для отмеченного рантайма и собственного кода Wind, включаемого в вывод
+Hosted и Freestanding, действует [Wind Output and Runtime Exception](LICENSES/Wind-Output-and-Runtime-Exception.txt).
 См. [область действия лицензий и условия для сгенерированного C](LICENSE).

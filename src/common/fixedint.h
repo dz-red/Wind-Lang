@@ -5,6 +5,13 @@
 
 #include "ast/ast.h"
 
+static inline void wind_emit_output_notice(FILE *out) {
+    fputs("/* Includes Wind support code: Copyright (c) 2026 dz-red.\n"
+          " * GPL-3.0-only with the Wind Output and Runtime Exception (GPLv3 section 7).\n"
+          " * See Wind-Output-and-Runtime-Exception.txt in the Wind distribution.\n"
+          " * This notice applies to Wind support code, not to the user's program. */\n", out);
+}
+
 static inline int wind_fixed_type(TokenKind type) {
     return type == TK_TYPE_I32 || type == TK_TYPE_U32 || type == TK_TYPE_U8;
 }

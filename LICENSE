@@ -14,12 +14,16 @@ Copyright (c) 2026 dz-red
 Compiler output
 
 Using Wind to compile an input file does not change the license on that
-file. Wind emits portions of its GPL-licensed support code into generated
-C, including helpers in Freestanding output. Hosted output also includes
-runtime code emitted inline or obtained from runtime/ when building the
-program. There is no special exception for compiler output or for
-linking with the Wind runtime. Distribution of generated C or compiled
-binaries that incorporate or form a combined work with GPL-covered code
-must comply with the GPL as applicable, including its corresponding
-source requirements. The MIT license on a .wnd input does not relicense
-the Wind support code.
+file. The Wind Output and Runtime Exception in
+LICENSES/Wind-Output-and-Runtime-Exception.txt is an additional permission
+under section 7 of GPLv3. It applies to Wind's marked runtime (including
+WGC) and Wind's own support code copied into generated C in both Hosted
+and Freestanding builds. It permits distributing independent applications
+that include this code under terms of your choice, including proprietary
+terms. Include the Wind copyright notice above and a copy of the exception
+when distributing such a combination.
+
+The exception does not change the GPL-3.0-only terms of the compiler or
+the separately distributed runtime, and does not apply to third-party
+material such as Boehm GC or libraries selected through WindBind. The MIT
+license on a project-owned .wnd file does not relicense other components.

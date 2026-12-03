@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Дополнительное разрешение: LICENSES/Wind-Output-and-Runtime-Exception.txt.
 
 #if defined(WIND_GC_PROFILE) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
