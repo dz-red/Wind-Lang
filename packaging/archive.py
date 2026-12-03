@@ -32,7 +32,7 @@ def source_file(name):
                 "Makefile", "VERSION", "flake.nix", "flake.lock", ".github/workflows/distribution.yml",
                 "packaging/archive.py", "packaging/smoke.py", "packaging/arch/PKGBUILD",
                 ".github/workflows/linux-packaging.yml", "packaging/README.md",
-                "packaging/alpine/APKBUILD", "packaging/rpm/wind-lang.spec",
+                "packaging/alpine/APKBUILD", "packaging/rpm/wind-lang.spec", "packaging/rpm/wind-lang.rpmlintrc",
                 "packaging/void/wind-lang/template", "packaging/deb/debian/source/format",
                 "packaging/windows/Wind.iss", "packaging/windows/smoke-installer.ps1",
                 "wnd files/windfetch.wnd", "wnd files/bindings/fetchcmd.windbind",

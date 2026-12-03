@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 set -eux
 
-test "$(command -v wind)" = /usr/bin/wind
+test /usr/bin/wind -ef "$(command -v wind)"
 test "$(wind --version)" = 'Wind 2.0.0'
 test -r /usr/share/wind/runtime/gc.c
 test -r /usr/share/wind/runtime/hosted.c

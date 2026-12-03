@@ -36,8 +36,8 @@ jobs:
           - {target: opensuse-leap-16.0, family: suse, image: 'registry.opensuse.org/opensuse/leap:16.0'}
           - {target: opensuse-tumbleweed, family: suse, image: 'registry.opensuse.org/opensuse/tumbleweed:latest'}
           - {target: alpine-3.24, family: alpine, image: 'alpine:3.24'}
-          - {target: void-glibc, family: void, image: 'ghcr.io/void-linux/void-linux:latest-thin-x86_64'}
-          - {target: void-musl, family: void, image: 'ghcr.io/void-linux/void-linux:latest-thin-x86_64-musl'}
+          - {target: void-glibc, family: void, image: 'ghcr.io/void-linux/void-glibc-full'}
+          - {target: void-musl, family: void, image: 'ghcr.io/void-linux/void-musl-full'}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,7 +53,9 @@ jobs:
         run: |
           docker pull "$IMAGE"
           docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}' > "$RUNNER_TEMP/image"
-          docker run --rm -v "$PWD/packaging:/recipes:ro" \
+          args=(--rm)
+          if [[ "$FAMILY" == void ]]; then args+=(--privileged); fi
+          docker run "${args[@]}" -v "$PWD/packaging:/recipes:ro" \
             -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out" \
             "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" build
       - name: Install, exercise runtime and WindBind, reinstall and remove
