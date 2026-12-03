@@ -11,7 +11,8 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 PLATFORMS = {"linux-x86_64", "windows-x86_64", "macos-x86_64", "macos-arm64"}
-DOCS = ("README.md", "README.ru.md", "LANGUAGE.md", "INSTALL.md", "INSTALL.ru.md")
+DOCS = ("README.md", "README.ru.md", "LANGUAGE.md", "INSTALL.md", "INSTALL.ru.md",
+        "RELEASE_NOTES.md", "RELEASE_NOTES.ru.md")
 RUNTIME = (
     "README.md", "collections_gc.c", "collections_gc.h", "ffi_runtime.c", "ffi_runtime.h",
     "gc.c", "gc.h", "hosted.c", "hosted.h", "hosted_alloc.h", "hosted_control.c",
@@ -19,6 +20,7 @@ RUNTIME = (
     "hosted_numeric.h", "strings_gc.c", "strings_gc.h", "wind_path.h",
 )
 WINDOWS_NOTICES = ("COPYING.MinGW-w64-runtime.txt", "GCC-COPYING.RUNTIME.txt", "GCC-COPYING3.txt")
+LICENSE_FILES = ("GPL-3.0-only.txt", "MIT.txt", "Wind-Output-and-Runtime-Exception.txt")
 
 
 def fail(message):
@@ -26,7 +28,7 @@ def fail(message):
 
 
 def source_file(name):
-    if name in {*DOCS, "RELEASE_NOTES.md", "LICENSE", "LICENSES/GPL-3.0-only.txt", "LICENSES/MIT.txt",
+    if name in {*DOCS, "LICENSE", *(f"LICENSES/{file}" for file in LICENSE_FILES),
                 "Makefile", "VERSION", "flake.nix", "flake.lock", ".github/workflows/distribution.yml",
                 "packaging/archive.py", "packaging/smoke.py", "packaging/arch/PKGBUILD",
                 "packaging/windows/Wind.iss", "packaging/windows/smoke-installer.ps1",
@@ -108,7 +110,7 @@ def main(args):
     installed.update({f"share/wind/runtime/{file}": f"runtime/{file}" for file in RUNTIME})
     for file in ("main.wnd", "bindings/math.windbind", "bindings/zlib.windbind"):
         installed[f"share/wind/examples/ffi/{file}"] = f"examples/ffi/{file}"
-    installed.update({f"{license_dir}/{file}": f"LICENSES/{file}" for file in ("GPL-3.0-only.txt", "MIT.txt")})
+    installed.update({f"{license_dir}/{file}": f"LICENSES/{file}" for file in LICENSE_FILES})
     installed[f"{license_dir}/LICENSE"] = "LICENSE"
     expected = set(installed) | {binary_name}
     if windows:
@@ -132,7 +134,9 @@ def main(args):
         inputs.add(f"{name}-setup.exe")
     if {p.name for p in out.iterdir()} != inputs or any((out / f).is_symlink() for f in inputs):
         fail("output directory must contain only the matching wind-source.tar.gz and, on Windows, the installer")
-    verify_source(out / "wind-source.tar.gz", {source: prefix / path for path, source in installed.items()})
+    corresponding = {source: prefix / path for path, source in installed.items()}
+    corresponding["VERSION"] = ROOT / "VERSION"
+    verify_source(out / "wind-source.tar.gz", corresponding)
     verify_executable(prefix / binary_name, platform, prefix)
     if windows:
         verify_executable(out / f"{name}-setup.exe", platform, prefix, installer=True)

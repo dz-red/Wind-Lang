@@ -253,7 +253,7 @@ static void emit_source_line(FILE *out, const Stmt *stmt) {
 
 int wind_emit_freestanding_c(FILE *out, const Program *program, const WindTargetSpec *profile) {
     fprintf(out, "/* Wind Freestanding: %s */\n", profile->name);
-    fputs("/* Includes Wind support code licensed GPL-3.0-only, without an output exception. */\n", out);
+    wind_emit_output_notice(out);
     fputs("#if !defined(__x86_64__) || !defined(__ELF__)\n"
           "#error This Wind source requires the x86_64 ELF target\n"
           "#endif\n"

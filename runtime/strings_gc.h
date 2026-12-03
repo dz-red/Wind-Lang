@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Дополнительное разрешение: LICENSES/Wind-Output-and-Runtime-Exception.txt.
 
 #ifndef WIND_STRINGS_GC_H
 #define WIND_STRINGS_GC_H

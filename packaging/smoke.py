@@ -59,6 +59,7 @@ terminal.paste -> file.read("данные file.txt")
     run(f"--cc={cc}", source)
     run("build", f"--cc={cc}", source)
     assert Path(app).is_file() and Path("output_ast.c").is_file()
+    assert "Wind-Output-and-Runtime-Exception.txt" in Path("output_ast.c").read_text(encoding="utf-8")
     assert run("-s", f"--cc={cc}", source).stdout.strip() == "Wind!"
 
     Path("bindings").mkdir()

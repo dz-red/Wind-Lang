@@ -42,6 +42,8 @@ jobs:
           done
           demo="$root/examples/freestanding"
           "$wind" check "$demo/demo.wnd"
+          "$wind" --freestanding --emit-c "$demo/demo.wnd" > demo.c
+          grep -Fq 'Wind-Output-and-Runtime-Exception.txt' demo.c
           "$wind" build -o demo.o "$demo/demo.wnd"
           test "$(nm -u demo.o | awk '{print $NF}')" = platform_store
           gcc -c "$demo/start.S" -o start.o

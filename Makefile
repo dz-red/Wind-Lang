@@ -13,7 +13,7 @@ WIND_CLANG_INCLUDE ?= $(patsubst %/clang-c/Index.h,%,$(lastword $(wildcard /usr/
 WIND_VERSION := $(strip $(shell cat VERSION))
 RUNTIME_FILES := $(wildcard runtime/*.c runtime/*.h) runtime/README.md
 LICENSE_FILES := LICENSE $(wildcard LICENSES/*.txt)
-DOC_FILES := README.md README.ru.md LANGUAGE.md INSTALL.md INSTALL.ru.md
+DOC_FILES := README.md README.ru.md LANGUAGE.md INSTALL.md INSTALL.ru.md RELEASE_NOTES.md RELEASE_NOTES.ru.md
 
 SRCS = $(wildcard src/*.c src/*/*.c)
 OBJS = $(SRCS:.c=.o)

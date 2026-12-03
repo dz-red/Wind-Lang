@@ -6,7 +6,7 @@ English | [Русский](README.ru.md)
 
 Wind is a statically typed language with type inference for `var`. Its compiler translates `.wnd` files to C and invokes GCC. Hosted is the default target; on Linux it uses Wind’s garbage collector (WGC) by default.
 
-[Language reference (Russian)](LANGUAGE.md) · [Examples](examples/) · [VS Code extension](wind-vscode/)
+[Installation](INSTALL.md) · [2.0.0 release notes](RELEASE_NOTES.md) · [Language reference (Russian)](LANGUAGE.md) · [Examples](examples/)
 
 ## Build and run
 
@@ -34,16 +34,19 @@ terminal.paste -> "Wind: ${n} squared is ${square(n)}"
 ```
 
 ```console
-$ ./wind -s hello.wnd
+$ ./wind run hello.wnd
 Wind: 7 squared is 49
 ```
 
 | Command | Behavior |
 | --- | --- |
-| `./wind hello.wnd` | Generates `output_ast.c` and builds `app`. |
-| `./wind -s hello.wnd` | Builds and runs the program. |
-| `./wind --check hello.wnd` | Checks Wind code without invoking GCC. |
-| `./wind --check --diag=learn hello.wnd` | Shows diagnostics with explanations. |
+| `wind build hello.wnd` | Generates `output_ast.c` and builds a native executable. |
+| `wind run hello.wnd -- arg` | Runs a temporary build, passes arguments and returns the program's exit status. |
+| `wind check --diag=learn hello.wnd` | Checks Wind code without generating C or invoking a C compiler, with explanations. |
+| `wind ast hello.wnd` / `wind test` | Prints the AST / runs the programs listed in `Windtests`. |
+
+Use `./wind` before installation. Legacy flags such as `-s` and `--check`
+and the editor's `--check --stdin --diag-json` protocol still work.
 
 Blocks end with `end`. Fractional literals use a decimal point or exponent (`3.14`, `1.25e-2`); commas are separators. The remainder operator is `%`. Hosted prints `bool` values as `true` and `false`.
 
@@ -77,7 +80,10 @@ Optional system utilities provide GPU, display, disk, and package information wh
 
 ## Runtime and targets
 
-On Linux, `--boehm` selects Boehm GC instead of WGC and requires its development headers and library. The Windows Hosted recipe uses Boehm GC. Compiler and runtime sources are in [`src/`](src/) and [`runtime/`](runtime/). The distribution smoke test is [`packaging/smoke.py`](packaging/smoke.py).
+Linux x86‑64 and macOS Intel/Apple Silicon default to WGC; `--boehm` requires
+the Boehm headers and library. Windows x86‑64 uses Boehm with MSYS2 UCRT64.
+See [installation and verification](INSTALL.md) for toolchains and SHA-256
+instructions. Compiler and runtime sources are in [`src/`](src/) and [`runtime/`](runtime/).
 
 On Linux, the Freestanding target can build an audited `x86_64-elf` object with no implicit system runtime dependency:
 
@@ -89,6 +95,9 @@ The example declares `target freestanding`. It uses `extern func` and `export fu
 
 ## Licensing
 
-Project-owned compiler and runtime sources are [GPL-3.0-only](LICENSES/GPL-3.0-only.txt). Project-owned `.wnd` files are [MIT](LICENSES/MIT.txt). Separately licensed components keep their licenses; see [license scope and compiler output](LICENSE).
-
-Compiling with Wind does not itself change the license on the input. Generated C includes Wind support code, and Hosted builds also use Wind runtime code. There is no output or linking exception; do not assume generated C or binaries are exempt from GPL obligations.
+The compiler is [GPL-3.0-only](LICENSES/GPL-3.0-only.txt); project-owned `.wnd`
+examples are [MIT](LICENSES/MIT.txt). The [Wind Output and Runtime Exception](LICENSES/Wind-Output-and-Runtime-Exception.txt)
+lets you distribute independent applications that include covered Wind
+support code under terms of your choice, including proprietary terms. Include
+the Wind copyright notice and a copy of the exception when you distribute such
+a combination. Third-party components keep their own terms. See [LICENSE](LICENSE).
