@@ -3,6 +3,7 @@
 #include "hosted.h"
 #include "hosted_numeric.h"
 #include "wind_path.h"
+#include <math.h>
 #ifdef WIND_USE_BOEHM
 #include <gc.h>
 #define wind_str_alloc GC_MALLOC

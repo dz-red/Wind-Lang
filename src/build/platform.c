@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#else
 #define _XOPEN_SOURCE 700
+#endif
 #include "build/platform.h"
 #include "wind_path.h"
 
