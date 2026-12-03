@@ -1,0 +1,22 @@
+pkgbase = wind-lang-bin
+	pkgdesc = Wind programming language compiler, official release binaries
+	pkgver = 2.0.0
+	pkgrel = 1
+	url = https://github.com/dz-red/Wind-Lang
+	arch = x86_64
+	license = GPL-3.0-only AND MIT
+	license = LicenseRef-Wind-Output-and-Runtime-Exception
+	depends = glibc>=2.34
+	depends = gcc
+	optdepends = gc: Boehm collector for --boehm
+	optdepends = clang: automatic WindBind and alternative Hosted C backend
+	optdepends = zlib: FFI example
+	provides = wind-lang=2.0.0
+	conflicts = wind-lang
+	conflicts = wind
+	options = !strip
+	options = !debug
+	source = https://github.com/dz-red/Wind-Lang/releases/download/v2.0.0/wind-2.0.0-linux-x86_64.tar.gz
+	sha256sums = 65f65942028fd80553e0b4aacf0ae674bef6aaa56a4d8670a9267ee99cc333db
+
+pkgname = wind-lang-bin

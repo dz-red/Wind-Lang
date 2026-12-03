@@ -55,7 +55,18 @@ binaries use glibc and require a compatible version (CI uses Ubuntu 24.04);
 on older or musl distributions, build from source. Binary distributions
 include license notices and a separate corresponding-source archive in CI.
 
-### Arch Linux / CachyOS
+### Linux package managers
+
+See [Linux package status and maintainer instructions](packaging/README.md)
+for `wind-lang` recipes, native CI results and standalone packages. No
+external distribution repository is advertised here until it is published
+and verified. Nix can install directly from the stable GitHub tag:
+
+```sh
+nix profile install 'github:dz-red/Wind-Lang/v2.0.0#wind'
+```
+
+### Arch Linux / CachyOS (local build)
 
 Use the local recipe in `packaging/arch/PKGBUILD`. Verify the released
 `wind-2.0.0-source.tar.gz`, then copy it as `wind-source.tar.gz` next to

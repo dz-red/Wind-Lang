@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: MIT
+pkgname=wind-lang
+version=2.0.0
+revision=1
+archs="x86_64 x86_64-musl"
+wrksrc=wind-source
+depends="gcc ${XBPS_TARGET_LIBC}-devel"
+makedepends="libclang-devel"
+short_desc="Compiler for the Wind programming language"
+maintainer="Wind project <dz-red@users.noreply.github.com>"
+license="GPL-3.0-only AND MIT"
+homepage="https://github.com/dz-red/Wind-Lang"
+distfiles="${homepage}/releases/download/v${version}/wind-${version}-source.tar.gz"
+checksum=f48291ada6169bbac5e27b901e79da1c6a00c9649edb20d29cd68b0555bb109f
+
+do_build() {
+	make ${makejobs} CC="$CC" CFLAGS="$CFLAGS -Isrc -MMD -MP" LDFLAGS="$LDFLAGS"
+}
+
+do_check() {
+	test "$(./wind --version)" = "Wind $version"
+}
+
+do_install() {
+	make install PREFIX=/usr DESTDIR="$DESTDIR"
+	vlicense LICENSE
+	vlicense LICENSES/MIT.txt
+	vlicense LICENSES/Wind-Output-and-Runtime-Exception.txt
+}

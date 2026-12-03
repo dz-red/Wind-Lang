@@ -1,0 +1,19 @@
+Source: wind-lang
+Section: devel
+Priority: optional
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), libclang-dev
+Standards-Version: 4.7.2
+Rules-Requires-Root: no
+Homepage: https://github.com/dz-red/Wind-Lang
+Vcs-Git: https://github.com/dz-red/Wind-Lang.git
+Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
+
+Package: wind-lang
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}, gcc, libc6-dev
+Suggests: clang, libclang-dev, libgc-dev, zlib1g-dev
+Description: compiler for the Wind programming language
+ Wind is a statically typed language. The compiler checks Wind sources,
+ translates them to C and uses a system C compiler to build native programs.
+ The package includes the Hosted runtime, WGC and example C bindings.

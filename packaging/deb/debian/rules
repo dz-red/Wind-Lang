@@ -1,0 +1,15 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	dh_auto_build -- CFLAGS="$(CFLAGS) -Isrc -MMD -MP" LDFLAGS="$(LDFLAGS)"
+
+override_dh_auto_test:
+	test "$$(./wind --version)" = 'Wind 2.0.0'
+
+override_dh_auto_install:
+	dh_auto_install -- PREFIX=/usr
+	mv debian/wind-lang/usr/share/doc/wind debian/wind-lang/usr/share/doc/wind-lang
