@@ -1,0 +1,205 @@
+name: Wind distribution candidates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev
+      - run: |
+          test "$(uname -m)" = x86_64
+          make -j2
+      - run: make install PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
+      - name: Check release binary dependencies
+        run: |
+          deps=$(LC_ALL=C readelf -d "$RUNNER_TEMP/Wind stage/bin/wind" | awk '/NEEDED/ {print $NF}')
+          test "$deps" = '[libc.so.6]'
+      - name: Test installed CLI, runtime and bindings
+        run: |
+          python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" gcc --wgc --boehm
+          python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" clang --wgc --boehm
+      - name: WindFetch and Freestanding MVP
+        run: |
+          root="$PWD"
+          wind="$RUNNER_TEMP/Wind stage/bin/wind"
+          work=$(mktemp -d)
+          cd "$work"
+          for gc in --wgc --boehm; do
+            timeout 60 "$wind" run "$gc" "$root/wnd files/windfetch.wnd" > fetch.out
+            test -s fetch.out
+          done
+          demo="$root/examples/freestanding"
+          "$wind" check "$demo/demo.wnd"
+          "$wind" build -o demo.o "$demo/demo.wnd"
+          test "$(nm -u demo.o | awk '{print $NF}')" = platform_store
+          gcc -c "$demo/start.S" -o start.o
+          ld -T "$demo/layout.ld" --orphan-handling=error -o demo.elf start.o demo.o
+          test "$(./demo.elf)" = 'Wind Freestanding: 42'
+          if readelf -ld demo.elf | grep -Eq 'INTERP|NEEDED'; then exit 1; fi
+      - name: Package verified prefix
+        run: |
+          mkdir artifacts
+          git archive --format=tar.gz --prefix=wind-source/ -o artifacts/wind-source.tar.gz HEAD
+          python3 packaging/archive.py "$RUNNER_TEMP/Wind stage" artifacts linux-x86_64
+          (cd artifacts && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wind-linux-x86_64
+          path: artifacts/
+          if-no-files-found: error
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install bdw-gc
+      - run: |
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          make -j2 CC=clang
+          make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
+          lipo -verify_arch '${{ matrix.arch }}' "$RUNNER_TEMP/Wind stage/bin/wind"
+          deps=$(otool -L "$RUNNER_TEMP/Wind stage/bin/wind" | awk 'NR > 1 {print $1}')
+          test "$deps" = /usr/lib/libSystem.B.dylib
+      - name: Test installed Apple Clang Hosted builds
+        run: |
+          gc=$(brew --prefix bdw-gc)
+          export CPATH="$gc/include${CPATH:+:$CPATH}"
+          export LIBRARY_PATH="$gc/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" clang --wgc --boehm
+      - name: Package verified prefix
+        run: |
+          mkdir artifacts
+          git archive --format=tar.gz --prefix=wind-source/ -o artifacts/wind-source.tar.gz HEAD
+          python3 packaging/archive.py "$RUNNER_TEMP/Wind stage" artifacts 'macos-${{ matrix.arch }}'
+          (cd artifacts && shasum -a 256 -c SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wind-macos-${{ matrix.arch }}
+          path: artifacts/
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-gc
+      - name: Build and stage Wind
+        shell: msys2 {0}
+        run: |
+          set -eu
+          test "$(uname -m)" = x86_64
+          make -j2
+          make install PREFIX='/Wind stage' DESTDIR="$PWD/stage"
+          strip --strip-debug 'stage/Wind stage/bin/wind.exe'
+          objdump -f 'stage/Wind stage/bin/wind.exe' | grep -F 'file format pei-x86-64'
+          deps=$(objdump -p 'stage/Wind stage/bin/wind.exe' | awk '/DLL Name:/ {print tolower($3)}')
+          test -n "$deps"
+          printf '%s\n' "$deps"
+          if printf '%s\n' "$deps" | grep -Ev '^(kernel32|ucrtbase|msvcrt|api-ms-win-crt-[a-z0-9-]+)\.dll$'; then exit 1; fi
+          dest='stage/Wind stage/share/licenses/wind'
+          cp "$MINGW_PREFIX/share/licenses/crt/COPYING.MinGW-w64-runtime.txt" "$dest/"
+          cp "$MINGW_PREFIX/share/licenses/gcc/COPYING.RUNTIME" "$dest/GCC-COPYING.RUNTIME.txt"
+          cp "$MINGW_PREFIX/share/licenses/gcc/COPYING3" "$dest/GCC-COPYING3.txt"
+      - name: Test installed Windows CLI and runtime
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
+          foreach ($cc in @('gcc', 'clang')) {
+            if ((Get-Command "$cc.exe").Source -ne "$env:MSYS2_ROOT\ucrt64\bin\$cc.exe") {
+              throw "Expected UCRT64 $cc on PATH"
+            }
+            python packaging/smoke.py 'stage/Wind stage/bin/wind.exe' $cc --boehm
+          }
+          $unicode = Join-Path $env:RUNNER_TEMP 'Wind Юникод'
+          Copy-Item 'stage/Wind stage' $unicode -Recurse
+          foreach ($cc in @('gcc', 'clang')) {
+            python packaging/smoke.py (Join-Path $unicode 'bin/wind.exe') $cc --boehm
+          }
+      - name: Build and test the installer and user PATH
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          $innoLicense = Join-Path (Split-Path $compiler) 'license.txt'
+          if (!(Test-Path $compiler) -or !(Test-Path $innoLicense)) { throw 'Inno Setup 6 or its license is missing' }
+          $version = (Get-Content VERSION -Raw).Trim()
+          $stage = (Resolve-Path 'stage/Wind stage').Path
+          $artifacts = Join-Path $PWD 'artifacts'
+          New-Item -ItemType Directory $artifacts | Out-Null
+          & $compiler "/DWindVersion=$version" "/DStageDir=$stage" "/DArtifactDir=$artifacts" "/DInnoLicense=$innoLicense" packaging/windows/Wind.iss
+          $setup = Join-Path $artifacts "wind-$version-windows-x86_64-setup.exe"
+          packaging/windows/smoke-installer.ps1 -Setup $setup -Version $version
+          git archive --format=tar.gz --prefix=wind-source/ -o artifacts/wind-source.tar.gz HEAD
+          python packaging/archive.py 'stage/Wind stage' artifacts windows-x86_64
+          Push-Location artifacts
+          foreach ($line in Get-Content SHA256SUMS) {
+            $hash, $file = $line -split '  ', 2
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hash) { throw "Checksum mismatch: $file" }
+          }
+          Pop-Location
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wind-windows-x86_64
+          path: artifacts/
+          if-no-files-found: error
+
+  nix:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - run: |
+          nix flake check --no-update-lock-file
+          nix build --no-update-lock-file .#wind
+          test "$(nix run --no-update-lock-file .#wind -- --version)" = "Wind $(cat VERSION)"
+          wind=$(realpath result/bin/wind)
+          work=$(mktemp -d)
+          cd "$work"
+          printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
+          test "$(env PATH=/nonexistent "$wind" run --wgc smoke.wnd)" = 'Wind from Nix'

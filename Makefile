@@ -2,26 +2,35 @@
 CC = gcc
 CFLAGS = -O2 -Wall -Isrc -MMD -MP
 LDFLAGS =
-TARGET = wind
+PREFIX ?= /usr/local
+DESTDIR ?=
 
-WIND_DLOPEN_LIB := $(if $(findstring linux,$(shell $(CC) -dumpmachine)),-ldl)
+WIND_MACHINE := $(shell $(CC) -dumpmachine)
+WIND_WINDOWS := $(findstring mingw,$(WIND_MACHINE))
+TARGET = wind$(if $(WIND_WINDOWS),.exe)
+WIND_PLATFORM_LIBS := $(if $(findstring linux,$(WIND_MACHINE)),-ldl) $(if $(WIND_WINDOWS),-municode)
 WIND_CLANG_INCLUDE ?= $(patsubst %/clang-c/Index.h,%,$(lastword $(wildcard /usr/lib/llvm-*/include/clang-c/Index.h)))
+WIND_VERSION := $(strip $(shell cat VERSION))
+RUNTIME_FILES := $(wildcard runtime/*.c runtime/*.h) runtime/README.md
+LICENSE_FILES := LICENSE $(wildcard LICENSES/*.txt)
+DOC_FILES := README.md README.ru.md LANGUAGE.md INSTALL.md INSTALL.ru.md
 
 SRCS = $(wildcard src/*.c src/*/*.c)
 OBJS = $(SRCS:.c=.o)
 DEPS = $(OBJS:.o=.d)
 
-.PHONY: all clean debug
+.PHONY: all clean debug install uninstall
 
 all: $(TARGET)
 
 $(TARGET): $(OBJS)
-	$(CC) $(OBJS) -o $(TARGET) $(LDFLAGS) $(WIND_DLOPEN_LIB)
+	$(CC) $(OBJS) -o $(TARGET) $(LDFLAGS) $(WIND_PLATFORM_LIBS)
 
 %.o: %.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) -iquote runtime -c $< -o $@
 
-src/main.o: CPPFLAGS += -DWIND_RUNTIME_DIR='"$(abspath runtime)"'
+src/build/cli.o: VERSION
+src/build/cli.o: CPPFLAGS += -DWIND_VERSION='"$(WIND_VERSION)"'
 
 ifneq ($(strip $(WIND_CLANG_INCLUDE)),)
 src/ffi/cheader.o: CPPFLAGS += -I"$(WIND_CLANG_INCLUDE)"
@@ -30,9 +39,34 @@ endif
 debug: CFLAGS = -g -O0 -Wall -Isrc -MMD -MP
 debug: $(TARGET)
 
+install: $(TARGET)
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/share/wind/runtime" \
+		"$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/bindings" \
+		"$(DESTDIR)$(PREFIX)/share/doc/wind" "$(DESTDIR)$(PREFIX)/share/licenses/wind"
+	install -m 755 $(TARGET) "$(DESTDIR)$(PREFIX)/bin/$(TARGET)"
+	install -m 644 $(RUNTIME_FILES) "$(DESTDIR)$(PREFIX)/share/wind/runtime/"
+	install -m 644 examples/ffi/main.wnd "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/"
+	install -m 644 examples/ffi/bindings/math.windbind examples/ffi/bindings/zlib.windbind \
+		"$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/bindings/"
+	install -m 644 $(DOC_FILES) "$(DESTDIR)$(PREFIX)/share/doc/wind/"
+	install -m 644 $(LICENSE_FILES) "$(DESTDIR)$(PREFIX)/share/licenses/wind/"
+
+uninstall:
+	rm -f "$(DESTDIR)$(PREFIX)/bin/$(TARGET)"
+	$(foreach f,$(notdir $(RUNTIME_FILES)),rm -f "$(DESTDIR)$(PREFIX)/share/wind/runtime/$(f)";)
+	rm -f "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/main.wnd" \
+		"$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/bindings/math.windbind" \
+		"$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/bindings/zlib.windbind"
+	$(foreach f,$(DOC_FILES),rm -f "$(DESTDIR)$(PREFIX)/share/doc/wind/$(f)";)
+	$(foreach f,$(notdir $(LICENSE_FILES)),rm -f "$(DESTDIR)$(PREFIX)/share/licenses/wind/$(f)";)
+	-rmdir "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/bindings" \
+		"$(DESTDIR)$(PREFIX)/share/wind/examples/ffi" "$(DESTDIR)$(PREFIX)/share/wind/examples" \
+		"$(DESTDIR)$(PREFIX)/share/wind/runtime" "$(DESTDIR)$(PREFIX)/share/wind" \
+		"$(DESTDIR)$(PREFIX)/share/doc/wind" "$(DESTDIR)$(PREFIX)/share/licenses/wind" 2>/dev/null
+
 -include $(DEPS)
 
 clean:
-	rm -f $(TARGET) $(TARGET).exe
+	rm -f wind wind.exe
 	rm -f src/*.o src/*.d src/*/*.o src/*/*.d
 	rm -f output_ast.c app app.exe

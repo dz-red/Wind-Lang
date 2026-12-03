@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+#include "wind_path.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -712,7 +714,7 @@ const WindCModule *wind_c_load(const char *name, const WindSource *entry,
     paths[n++] = binding_path("", 0, "/usr/share/wind/bindings/", name);
     int found = 0;
     for (size_t i = 0; i < n; i++) {
-        FILE *f = fopen(paths[i], "rb");
+        FILE *f = wind_fopen(paths[i], "rb");
         if (!f && errno == ENOENT) continue;
         found = 1;
         WindSource *binding = f ? wind_source_read(diags, paths[i], f) : NULL;
