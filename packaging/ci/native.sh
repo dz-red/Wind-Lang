@@ -98,7 +98,7 @@ fedora:build|suse:build)
     rpmbuild -ba --define "_topdir $top" "$recipes/rpm/wind-lang.spec"
     cp "$top"/RPMS/x86_64/*.rpm "$top"/SRPMS/*.rpm "$output/"
     test -f "$output"/wind-lang-"$version"-*.x86_64.rpm
-    if ! rpmlint "$recipes/rpm/wind-lang.spec" "$output"/*.rpm > "$output/rpmlint.txt" 2>&1; then
+    if ! rpmlint -r "$recipes/rpm/wind-lang.rpmlintrc" "$recipes/rpm/wind-lang.spec" "$output"/*.rpm > "$output/rpmlint.txt" 2>&1; then
         cat "$output/rpmlint.txt"; exit 1
     fi
     ;;
@@ -138,17 +138,17 @@ alpine:test)
 void:build)
     xbps-install -Suy xbps
     xbps-install -Sy git bash xtools base-devel shadow util-linux
-    useradd -m builder
-    cd /home/builder
-    runuser -u builder -- git clone --depth 1 https://github.com/void-linux/void-packages.git
-    cd void-packages
+    id builder >/dev/null 2>&1 || useradd -m builder
+    runuser -u builder -- git clone --depth 1 https://github.com/void-linux/void-packages.git /home/builder/wind-void-packages
+    cd /home/builder/wind-void-packages
     test ! -e srcpkgs/wind-lang
     cp -R "$recipes/void/wind-lang" srcpkgs/
     mkdir -p "hostdir/sources/wind-lang-$version"
     cp "$input/$source" "hostdir/sources/wind-lang-$version/"
     chown -R builder:builder srcpkgs/wind-lang hostdir
-    runuser -u builder -- env XBPS_CHROOT_CMD=ethereal ./xbps-src binary-bootstrap
-    runuser -u builder -- env XBPS_CHROOT_CMD=ethereal XBPS_CHECK_PKGS=yes ./xbps-src pkg wind-lang
+    printf '%s\n' 'XBPS_CHROOT_CMD=uchroot' > etc/conf
+    runuser -u builder -- ./xbps-src binary-bootstrap
+    runuser -u builder -- ./xbps-src -Q pkg wind-lang
     cp hostdir/binpkgs/wind-lang-"$version"*.xbps "$output/"
     ;;
 void:test)

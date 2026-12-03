@@ -20,7 +20,7 @@ Suggests:       clang-devel
 Suggests:       gc-devel
 %endif
 Requires:       gcc
-Requires:       /usr/include/stdlib.h
+Requires:       glibc-devel
 
 %description
 Wind checks Wind source code and translates it to C. A system C compiler

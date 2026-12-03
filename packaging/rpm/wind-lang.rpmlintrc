@@ -1,0 +1,2 @@
+# GCC нужен вместе с заголовками C: Wind компилирует программы после установки.
+addFilter(r'^wind-lang\.x86_64: E: devel-dependency glibc-devel$')
