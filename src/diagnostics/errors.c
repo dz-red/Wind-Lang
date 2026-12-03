@@ -10,11 +10,13 @@
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
 #endif
+
 #else
 #include <unistd.h>
 #endif
 
 #include "diagnostics/errors.h"
+#include "wind_path.h"
 
 const char *current_file = "<stdin>";
 
@@ -142,7 +144,7 @@ int wind_diag_mode(const char *value, WindDiagMode *mode) {
 }
 
 WindSource *wind_source_open(WindDiagnostics *diags, const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = wind_fopen(path, "rb");
     if (!f) return NULL;
     WindSource *src = wind_source_read(diags, path, f);
     fclose(f);

@@ -2,6 +2,7 @@
 
 #include "hosted.h"
 #include "hosted_numeric.h"
+#include "wind_path.h"
 #ifdef WIND_USE_BOEHM
 #include <gc.h>
 #define wind_str_alloc GC_MALLOC
@@ -71,20 +72,35 @@ char *wstr_at(const char *text, int index) {
 long _wtime_now(void) { return (long)time(NULL); }
 
 double _wtime_clock(void) {
+#ifdef _WIN32
+    LARGE_INTEGER ticks, rate;
+    if (!QueryPerformanceFrequency(&rate) || !QueryPerformanceCounter(&ticks)) return 0;
+    return (double)ticks.QuadPart / (double)rate.QuadPart;
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#endif
 }
 
 void _wtime_sleep(double seconds) {
+#ifdef _WIN32
+    if (!isfinite(seconds) || seconds < 0 || seconds > 2147483647.0) return;
+    while (seconds >= 86400.0) {
+        Sleep(86400000);
+        seconds -= 86400.0;
+    }
+    Sleep((DWORD)ceil(seconds * 1000.0));
+#else
     struct timespec ts;
     ts.tv_sec = (time_t)seconds;
     ts.tv_nsec = (long)((seconds - (double)ts.tv_sec) * 1e9);
     nanosleep(&ts, NULL);
+#endif
 }
 
 char *_wf_read(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = wind_fopen(path, "rb");
     if (!f) { fprintf(stderr, "file.read: cannot open %s\n", path); exit(1); }
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
@@ -97,7 +113,7 @@ char *_wf_read(const char *path) {
 }
 
 static void write_file(const char *path, const char *text, const char *mode, const char *operation) {
-    FILE *f = fopen(path, mode);
+    FILE *f = wind_fopen(path, mode);
     if (!f) { fprintf(stderr, "file.%s: cannot open %s\n", operation, path); exit(1); }
     if (text) fputs(text, f);
     fclose(f);
@@ -107,7 +123,7 @@ void _wf_write(const char *path, const char *text) { write_file(path, text, "w",
 void _wf_append(const char *path, const char *text) { write_file(path, text, "a", "append"); }
 
 int _wf_exists(const char *path) {
-    FILE *f = fopen(path, "r");
+    FILE *f = wind_fopen(path, "r");
     if (!f) return 0;
     fclose(f);
     return 1;

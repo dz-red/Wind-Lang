@@ -10,6 +10,10 @@ Wind is a statically typed language with type inference for `var`. Its compiler 
 
 ## Build and run
 
+See [INSTALL.md](INSTALL.md) for installing outside the source tree, required
+and optional dependencies, archives, and platform status. The CLI provides
+`wind build`, `wind run`, `wind check`, `wind ast`, and `wind test`.
+
 On Linux, build the compiler with GCC and `make`. No binding files, third-party library headers, or Boehm GC are required for a basic build.
 
 ```sh
@@ -73,7 +77,7 @@ Optional system utilities provide GPU, display, disk, and package information wh
 
 ## Runtime and targets
 
-On Linux, `--boehm` selects Boehm GC instead of WGC and requires its development headers and library. The Windows Hosted target uses Boehm GC. The compiler and runtime sources are in [`src/`](src/) and [`runtime/`](runtime/); regression tests are in [`tests/`](tests/).
+On Linux, `--boehm` selects Boehm GC instead of WGC and requires its development headers and library. The Windows Hosted recipe uses Boehm GC. Compiler and runtime sources are in [`src/`](src/) and [`runtime/`](runtime/). The distribution smoke test is [`packaging/smoke.py`](packaging/smoke.py).
 
 On Linux, the Freestanding target can build an audited `x86_64-elf` object with no implicit system runtime dependency:
 
