@@ -60,6 +60,12 @@ deb:build)
     tar -xf "wind-lang_$version.orig.tar.gz"
     cp -a "$recipes/deb/debian" wind-source/
     chmod 755 wind-source/debian/rules
+    case "$(. /etc/os-release; printf '%s' "$ID")" in
+        ubuntu)
+            series=$(. /etc/os-release; printf '%s' "$VERSION_CODENAME")
+            sed -i "1s/) unstable;/) $series;/" wind-source/debian/changelog
+            ;;
+    esac
     chown -R builder:builder /home/builder
     cd wind-source
     runuser -u builder -- dpkg-buildpackage -us -uc
@@ -117,7 +123,7 @@ alpine:build)
     abuild-keygen -an
     cp /root/.abuild/*.rsa.pub /etc/apk/keys/
     abuild -F -r
-    cp /root/packages/*/x86_64/wind-lang-"$version"-r0.apk "$output/"
+    cp /root/packages/x86_64/wind-lang-"$version"-r0.apk "$output/"
     cp /root/.abuild/*.rsa.pub "$output/"
     ;;
 alpine:test)
@@ -131,7 +137,7 @@ alpine:test)
     ;;
 void:build)
     xbps-install -Suy xbps
-    xbps-install -Sy git bash xtools base-devel
+    xbps-install -Sy git bash xtools base-devel shadow util-linux
     useradd -m builder
     cd /home/builder
     runuser -u builder -- git clone --depth 1 https://github.com/void-linux/void-packages.git

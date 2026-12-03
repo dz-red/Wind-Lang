@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-set -eu
+set -eux
 
 test "$(command -v wind)" = /usr/bin/wind
 test "$(wind --version)" = 'Wind 2.0.0'

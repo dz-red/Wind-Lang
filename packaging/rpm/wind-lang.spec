@@ -20,7 +20,7 @@ Suggests:       clang-devel
 Suggests:       gc-devel
 %endif
 Requires:       gcc
-Requires:       glibc-devel
+Requires:       /usr/include/stdlib.h
 
 %description
 Wind checks Wind source code and translates it to C. A system C compiler
@@ -36,6 +36,10 @@ printf '%%s  %%s\n' f48291ada6169bbac5e27b901e79da1c6a00c9649edb20d29cd68b0555bb
 
 %install
 %make_install PREFIX=%{_prefix}
+%if 0%{?suse_version}
+install -d '%{buildroot}%{_docdir}'
+mv '%{buildroot}%{_datadir}/doc/wind' '%{buildroot}%{_docdir}/wind'
+%endif
 
 %check
 test "$(./wind --version)" = 'Wind %{version}'

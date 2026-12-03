@@ -97,5 +97,5 @@ jobs:
           test "$("$work/profile/bin/wind" --version)" = 'Wind 2.0.0'
           printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
           test "$(env PATH=/nonexistent "$work/profile/bin/wind" run --wgc smoke.wnd)" = 'Wind from Nix'
-          nix profile remove --profile "$work/profile" '.*'
+          nix profile remove --profile "$work/profile" wind
           test ! -x "$work/profile/bin/wind"
