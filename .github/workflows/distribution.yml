@@ -80,7 +80,7 @@ jobs:
           test "$(uname -m)" = '${{ matrix.arch }}'
           make -j2 CC=clang
           make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
-          lipo -verify_arch '${{ matrix.arch }}' "$RUNNER_TEMP/Wind stage/bin/wind"
+          lipo "$RUNNER_TEMP/Wind stage/bin/wind" -verify_arch '${{ matrix.arch }}'
           deps=$(otool -L "$RUNNER_TEMP/Wind stage/bin/wind" | awk 'NR > 1 {print $1}')
           test "$deps" = /usr/lib/libSystem.B.dylib
       - name: Test installed Apple Clang Hosted builds
