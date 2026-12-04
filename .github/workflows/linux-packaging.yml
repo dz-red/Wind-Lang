@@ -67,6 +67,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/packages"
           cp "$RUNNER_TEMP/image" BUILD-IMAGE.txt
+          printf '%s\n' "$SOURCE_TAG" > RELEASE-TAG.txt
           sha256sum -- * > SHA256SUMS
       - name: Install, exercise runtime and WindBind, reinstall and remove
         env:

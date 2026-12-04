@@ -3,7 +3,7 @@
 set -eux
 
 test /usr/bin/wind -ef "$(command -v wind)"
-test "$(wind --version)" = 'Wind 2.0.0'
+test "$(wind --version)" = "Wind ${WIND_VERSION:-2.0.0}"
 test -r /usr/share/wind/runtime/gc.c
 test -r /usr/share/wind/runtime/hosted.c
 test -r /usr/share/wind/examples/ffi/bindings/zlib.windbind

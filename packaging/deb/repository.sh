@@ -18,15 +18,17 @@ esac
 case "$signer" in ''|*[!0-9A-Fa-f]*) exit 2 ;; esac
 test "${#signer}" -eq 40
 
-version=2.0.0-1
+upstream=${WIND_VERSION:-2.0.0}
+version=${WIND_DEB_VERSION:-$upstream-1}
+source_sha=${WIND_SOURCE_SHA256:-f48291ada6169bbac5e27b901e79da1c6a00c9649edb20d29cd68b0555bb109f}
 binary=wind-lang_${version}_amd64.deb
 changes=wind-lang_${version}_amd64.changes
-orig=wind-lang_2.0.0.orig.tar.gz
+orig=wind-lang_$upstream.orig.tar.gz
 source_files="wind-lang_${version}.dsc wind-lang_${version}.debian.tar.xz $orig"
 (
     cd "$artifacts"
     sha256sum --strict -c SHA256SUMS
-    printf '%s  %s\n' f48291ada6169bbac5e27b901e79da1c6a00c9649edb20d29cd68b0555bb109f "$orig" | sha256sum -c -
+    printf '%s  %s\n' "$source_sha" "$orig" | sha256sum -c -
     grep -Fx "Distribution: $suite" "$changes"
     test "$(dpkg-deb -f "$binary" Package)" = wind-lang
     test "$(dpkg-deb -f "$binary" Version)" = "$version"
@@ -38,8 +40,12 @@ cd "$repo"
 pool=pool/main/w/wind-lang
 dist=dists/$suite
 mkdir -p "$pool" "$dist/main/binary-amd64" "$dist/main/source"
+if test -n "${WIND_PREVIOUS_APT:-}" && test -d "$WIND_PREVIOUS_APT/pool"; then
+    cp -a "$WIND_PREVIOUS_APT/pool/." pool/
+fi
 for file in "$binary" $source_files; do
-    cp -- "$artifacts/$file" "$pool/"
+    if test -e "$pool/$file"; then cmp -- "$artifacts/$file" "$pool/$file"
+    else cp -- "$artifacts/$file" "$pool/"; fi
 done
 apt-ftparchive packages "$pool" > "$dist/main/binary-amd64/Packages"
 apt-ftparchive sources "$pool" > "$dist/main/source/Sources"

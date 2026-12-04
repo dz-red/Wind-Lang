@@ -1,0 +1,14 @@
+[
+  {"target":"debian-12","family":"apt","suite":"bookworm","image":"debian:12"},
+  {"target":"debian-13","family":"apt","suite":"trixie","image":"debian:13"},
+  {"target":"ubuntu-22.04","family":"apt","suite":"jammy","image":"ubuntu:22.04"},
+  {"target":"ubuntu-24.04","family":"apt","suite":"noble","image":"ubuntu:24.04"},
+  {"target":"ubuntu-26.04","family":"apt","suite":"resolute","image":"ubuntu:26.04"},
+  {"target":"fedora-44","family":"rpm","suite":"fedora-44","image":"fedora:44"},
+  {"target":"fedora-45","family":"rpm","suite":"fedora-45","image":"fedora:45"},
+  {"target":"opensuse-leap-16.0","family":"rpm","suite":"opensuse-leap-16.0","image":"registry.opensuse.org/opensuse/leap:16.0"},
+  {"target":"opensuse-tumbleweed","family":"rpm","suite":"opensuse-tumbleweed","image":"registry.opensuse.org/opensuse/tumbleweed:latest"},
+  {"target":"alpine-3.24","family":"apk","suite":"v3.24","image":"alpine:3.24"},
+  {"target":"void-glibc","family":"xbps","suite":"glibc","image":"ghcr.io/void-linux/void-glibc-full"},
+  {"target":"void-musl","family":"xbps","suite":"musl","image":"ghcr.io/void-linux/void-musl-full"}
+]
