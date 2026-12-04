@@ -88,7 +88,8 @@ cat > site/index.html <<EOF
 <title>Wind Linux packages</title>
 <h1>Wind ${TAG#v} Linux repositories</h1>
 <p>See <a href="https://github.com/dz-red/Wind-Lang/blob/main/INSTALL.md">installation instructions</a>
-and the <a href="https://github.com/dz-red/Wind-Lang/actions/runs/$RUN_ID">native build and test run</a>.</p>
+and the <a href="https://github.com/dz-red/Wind-Lang/actions/runs/$RUN_ID">native build and test run</a>.
+<a href="https://github.com/dz-red/Wind-Lang/releases/download/$TAG/wind-${TAG#v}-source.tar.gz">Corresponding source</a>.</p>
 <ul>
 EOF
 while read -r target family suite; do

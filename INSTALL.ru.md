@@ -46,17 +46,20 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 
 ### Пакетные менеджеры Linux
 
-**Debian 12/13 и Ubuntu 22.04/24.04/26.04 (amd64).** Скачайте подходящий
-`.deb` и `SHA256SUMS` со [страницы релиза DEB](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
-Например, для Debian 13 выполните в каталоге загрузки:
+На [GitHub Pages](https://dz-red.github.io/Wind-Lang/) доступны подписанные
+репозитории для x86‑64. Подключайте только репозиторий своей версии
+дистрибутива и libc. Команды подключения проверяют ключ перед импортом:
 
-```sh
-sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./wind-lang_2.0.0-1_debian-13_amd64.deb
-```
+| Система | Подключение | Установка | Обновление | Удаление |
+| --- | --- | --- | --- | --- |
+| Debian 12/13, Ubuntu 22.04/24.04/26.04 | [Ключ APT и `Signed-By`](INSTALL.md#debian-and-ubuntu-apt). Выберите `bookworm`, `trixie`, `jammy`, `noble` или `resolute`. | `sudo apt install wind-lang` | `sudo apt update && sudo apt install --only-upgrade wind-lang` | `sudo apt remove wind-lang` |
+| Fedora 44/45 | [Ключ RPM и файл `wind.repo`](INSTALL.md#fedora-and-opensuse-rpm). Выберите `fedora-44` или `fedora-45`. | `sudo dnf install wind-lang` | `sudo dnf upgrade --refresh wind-lang` | `sudo dnf remove wind-lang` |
+| openSUSE Leap 16.0 / Tumbleweed | [Ключ RPM и файл `wind.repo`](INSTALL.md#fedora-and-opensuse-rpm). Выберите `opensuse-leap-16.0` или `opensuse-tumbleweed`. | `sudo zypper refresh wind && sudo zypper install --from wind wind-lang` | `sudo zypper refresh wind && sudo zypper update wind-lang` | `sudo zypper remove wind-lang` |
+| Alpine 3.24, musl | [Ключ APK и настройка репозитория](INSTALL.md#alpine-324-apk-musl). Команды выполняются от root. | `apk add wind-lang` | `apk update && apk upgrade wind-lang` | `apk del wind-lang` |
+| Void Linux, glibc/musl | [Файл `20-wind.conf` и проверка отпечатка](INSTALL.md#void-linux-xbps). Выберите `glibc` или `musl`. | `sudo xbps-install -S wind-lang` | `sudo xbps-install -Su wind-lang` | `sudo xbps-remove wind-lang` |
 
-Выбирайте файл для своей версии дистрибутива. Удаление: `sudo apt remove wind-lang`.
-Публичный APT-репозиторий и PPA ещё не опубликованы.
+После установки выполните `wind --version`. Для Debian и Ubuntu можно также
+скачать [отдельный `.deb` и его контрольную сумму](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
 
 **Arch Linux, локальная сборка.** Установите `base-devel` и запустите
 `makepkg -si` от обычного пользователя в `packaging/arch/wind-lang`.
