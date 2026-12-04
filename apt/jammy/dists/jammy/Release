@@ -1,0 +1,27 @@
+Architectures: amd64
+Codename: jammy
+Components: main
+Date: Fri, 04 Dec 2026 19:40:03 +0000
+Label: Wind
+Origin: Wind
+Suite: jammy
+MD5Sum:
+ 5d9f6bda8fb8fef6cb86bc77e00d759b              956 main/binary-amd64/Packages
+ 537381f10a71e4a775ece53c1390a547              635 main/binary-amd64/Packages.gz
+ 286eaf96e2601c520dffa9c5776763db             1755 main/source/Sources
+ 17c4d1a981e8d7d66464138f2dc7f78c              893 main/source/Sources.gz
+SHA1:
+ 41ee29b1e88dfdf8d2e86ce90d55571bb21633ea              956 main/binary-amd64/Packages
+ 3a829dd505057b7cb09b8ff59a76fa9fc3e05965              635 main/binary-amd64/Packages.gz
+ 212c09a85ecc90a9aadc493a79f3fc18ba35fb00             1755 main/source/Sources
+ 20c2270561bc4ae4d2f7995959f92fa72ed33865              893 main/source/Sources.gz
+SHA256:
+ da9231c0a9a47bbfc6e6312fc82ce2d71eac62106799e8b4e5f795bd271ddfd6              956 main/binary-amd64/Packages
+ 67c217bfd8459d27ab7f876e074a1efe351c47d7a1c39dd96c428c004bfd2cd7              635 main/binary-amd64/Packages.gz
+ d024958fecac17ffa11dd97749330b79a72c8c9353d54a73aa57fd9386338bfe             1755 main/source/Sources
+ d5171aaf1008f2a261e778633d6020428cb47c6e7633ed507427f9de0cb5e5f9              893 main/source/Sources.gz
+SHA512:
+ 334b23ba6aab4fd240e9eaa2de6ec6d64441186b86c1bacefdb9266a4448ddd7595f0598c54b297ad9a82e8c93cf60c5364cb173335dbea6c31dc988a7072b68              956 main/binary-amd64/Packages
+ 6b328c9393960f37322884747e5792b04103655f3f3d35fba6d4a7d6f33200bc4a03703dba9d25fa2e38fc6b9ff8433a495b3ce1af032a9171a66413de9806d0              635 main/binary-amd64/Packages.gz
+ 3ada3e0ee7b591c992ee441f82e057c1c5895d13be6176dcfb148e249ba244462053e2d4664cc7d24778ef95779b89b740ae2b9c7d3edd78f40962cf3fdd819c             1755 main/source/Sources
+ 5ed9ea61c544f20cc4541c96c21e8ff025b60427c682f44e2b87a8e82a8417b33a541947595e69a4cf5a7c09b3773c40e7c4e33e193adc00f1d8fb3b2d4b26a1              893 main/source/Sources.gz
