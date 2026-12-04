@@ -1,3 +1,4 @@
+# Template file for 'wind-lang'
 # SPDX-License-Identifier: MIT
 pkgname=wind-lang
 version=2.0.0
@@ -5,7 +6,7 @@ revision=1
 archs="x86_64 x86_64-musl"
 wrksrc=wind-source
 depends="gcc ${XBPS_TARGET_LIBC}-devel"
-makedepends="libclang-devel"
+makedepends="clang21-devel"
 short_desc="Compiler for the Wind programming language"
 maintainer="Wind project <dz-red@users.noreply.github.com>"
 license="GPL-3.0-only AND MIT"
@@ -14,7 +15,8 @@ distfiles="${homepage}/releases/download/v${version}/wind-${version}-source.tar.
 checksum=f48291ada6169bbac5e27b901e79da1c6a00c9649edb20d29cd68b0555bb109f
 
 do_build() {
-	make ${makejobs} CC="$CC" CFLAGS="$CFLAGS -Isrc -MMD -MP" LDFLAGS="$LDFLAGS"
+	make ${makejobs} CC="$CC" CFLAGS="$CFLAGS -Isrc -MMD -MP" \
+		LDFLAGS="$LDFLAGS" WIND_CLANG_INCLUDE=/usr/lib/llvm/21/include
 }
 
 do_check() {
