@@ -1,0 +1,224 @@
+name: Linux repositories
+
+on:
+  workflow_dispatch:
+    inputs:
+      build-run:
+        description: Successful Linux packaging run ID
+        default: '47404811056'
+        required: true
+        type: string
+      source-tag:
+        description: Stable Wind release tag built by that run
+        default: v2.0.0
+        required: true
+        type: string
+      publish:
+        description: Use permanent keys and publish to GitHub Pages
+        default: false
+        type: boolean
+  workflow_run:
+    workflows: [Linux packaging]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: wind-linux-pages
+  cancel-in-progress: false
+
+env:
+  PAGES_URL: https://dz-red.github.io/Wind-Lang
+
+jobs:
+  gate:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release'))
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.verify.outputs.run }}
+      tag: ${{ steps.verify.outputs.tag }}
+      source_sha: ${{ steps.verify.outputs.source_sha }}
+      matrix: ${{ steps.verify.outputs.matrix }}
+      publish: ${{ steps.verify.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.build-run || github.event.workflow_run.id }}
+          TAG: ${{ inputs.source-tag || github.event.workflow_run.head_branch }}
+          PUBLISH: ${{ github.event_name == 'workflow_run' || inputs.publish }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft or .prerelease | not)'
+          refs=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          commit=$(awk 'END {print $1}' <<< "$refs")
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e \
+            --arg repo "$GITHUB_REPOSITORY" --arg commit "$commit" --arg tag "$TAG" '
+              .conclusion == "success" and .path == ".github/workflows/linux-packaging.yml" and
+              .head_repository.full_name == $repo and
+              (if .event == "release" then .head_sha == $commit and .head_branch == $tag
+               else (.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" end)'
+          mkdir "$RUNNER_TEMP/upstream"
+          sh packaging/ci/fetch-release.sh "$TAG" "$RUNNER_TEMP/upstream"
+          printf 'run=%s\ntag=%s\nsource_sha=%s\nmatrix=%s\npublish=%s\n' \
+            "$RUN_ID" "$TAG" "$(sha256sum "$RUNNER_TEMP/upstream/wind-${TAG#v}-source.tar.gz" | cut -d ' ' -f1)" \
+            "$(jq -c . packaging/pages/targets.json)" "$PUBLISH" >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ needs.gate.outputs.publish == 'true' && 'linux-signing' || 'linux-preview' }}
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      previous: ${{ steps.site.outputs.previous }}
+      parent: ${{ steps.site.outputs.parent }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: gh-pages
+          path: previous
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: wind-*
+          path: packages
+          run-id: ${{ needs.gate.outputs.run }}
+          github-token: ${{ github.token }}
+      - id: site
+        env:
+          TAG: ${{ needs.gate.outputs.tag }}
+          RUN_ID: ${{ needs.gate.outputs.run }}
+          PUBLISH: ${{ needs.gate.outputs.publish }}
+          WIND_SOURCE_SHA256: ${{ needs.gate.outputs.source_sha }}
+          APT_KEY: ${{ secrets.WIND_APT_GPG }}
+          RPM_KEY: ${{ secrets.WIND_RPM_GPG }}
+          APK_KEY: ${{ secrets.WIND_APK_RSA }}
+          XBPS_KEY: ${{ secrets.WIND_XBPS_RSA }}
+        run: bash packaging/pages/stage.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wind-repository-site
+          path: site/
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    needs: [gate, sign]
+    name: Signed candidate (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.gate.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-repository-site
+          path: site
+      - env:
+          TARGET: ${{ matrix.target }}
+          FAMILY: ${{ matrix.family }}
+          SUITE: ${{ matrix.suite }}
+          IMAGE: ${{ matrix.image }}
+          TAG: ${{ needs.gate.outputs.tag }}
+          PREVIOUS: ${{ needs.sign.outputs.previous }}
+        run: bash packaging/pages/test-site.sh candidate
+
+  publish:
+    needs: [gate, sign, test]
+    if: needs.gate.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: gh-pages
+          path: pages
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-repository-site
+          path: site
+      - env:
+          TAG: ${{ needs.gate.outputs.tag }}
+          PARENT: ${{ needs.sign.outputs.parent }}
+        run: |
+          (cd site && sha256sum --strict -c SHA256SUMS)
+          test "$(git -C pages rev-parse HEAD)" = "$PARENT"
+          for name in apt rpm apk xbps; do
+            rm -rf "pages/$name"
+            cp -a "site/$name" "pages/$name"
+            git -C pages add -- "$name"
+          done
+          cp site/index.html site/RELEASE.txt site/BUILD-RUN.txt site/SHA256SUMS pages/
+          git -C pages add -- index.html RELEASE.txt BUILD-RUN.txt SHA256SUMS
+          git -C pages diff --cached --check -- index.html RELEASE.txt BUILD-RUN.txt SHA256SUMS
+          if ! git -C pages diff --cached --quiet; then
+            git -C pages -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Publish Linux repositories for $TAG"
+            git -C pages push origin HEAD:refs/heads/gh-pages
+          fi
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9
+        with:
+          path: site
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+
+  public-test:
+    needs: [gate, deploy]
+    name: Public HTTPS (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.gate.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-repository-site
+          path: site
+      - env:
+          TARGET: ${{ matrix.target }}
+          FAMILY: ${{ matrix.family }}
+          SUITE: ${{ matrix.suite }}
+          IMAGE: ${{ matrix.image }}
+          TAG: ${{ needs.gate.outputs.tag }}
+        run: bash packaging/pages/test-site.sh public
