@@ -72,12 +72,13 @@ apk)
     test ! -e "$dest"
     install -m 600 /key/key "$work/wind-apk.rsa"
     openssl pkey -in "$work/wind-apk.rsa" -pubout -out "$repo/wind-apk.rsa.pub"
+    install -m 644 "$repo/wind-apk.rsa.pub" /etc/apk/keys/wind-apk.rsa.pub
     python3 /recipes/pages/apk-parts.py "$1" "$work/control.gz" "$work/data.gz"
-    abuild-sign -t RSA256 -k "$work/wind-apk.rsa" "$work/control.gz"
+    abuild-sign -t RSA256 -k "$work/wind-apk.rsa" -p "$repo/wind-apk.rsa.pub" "$work/control.gz"
     cat "$work/control.gz" "$work/data.gz" > "$dest"
     cd "$repo/x86_64"
     apk index -o APKINDEX.tar.gz ./*.apk
-    abuild-sign -t RSA256 -k "$work/wind-apk.rsa" "$repo/x86_64/APKINDEX.tar.gz"
+    abuild-sign -t RSA256 -k "$work/wind-apk.rsa" -p "$repo/wind-apk.rsa.pub" "$repo/x86_64/APKINDEX.tar.gz"
     key=wind-apk.rsa.pub
     ;;
 xbps)
