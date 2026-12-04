@@ -10,16 +10,19 @@ on:
         type: string
   push:
     branches: [main]
-    paths: ['packaging/arch/**', 'packaging/deb/**', 'packaging/rpm/**', 'packaging/alpine/**', 'packaging/void/**', 'packaging/ci/**', '.github/workflows/linux-packaging.yml']
+    paths: ['packaging/arch/**', 'packaging/deb/**', 'packaging/rpm/**', 'packaging/alpine/**', 'packaging/void/**', 'packaging/nix/**', 'packaging/ci/**', '.github/workflows/linux-packaging.yml']
+  release:
+    types: [published]
 
 permissions:
   contents: read
 
 env:
-  SOURCE_TAG: ${{ inputs.source-tag || 'v2.0.0' }}
+  SOURCE_TAG: ${{ github.event.release.tag_name || inputs.source-tag || 'v2.0.0' }}
 
 jobs:
   native:
+    if: github.event_name != 'release' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))
     name: ${{ matrix.target }} (x86_64)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -79,6 +82,7 @@ jobs:
           if-no-files-found: error
 
   nix:
+    if: github.event_name != 'release' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))
     name: Nix stable tag (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -87,6 +91,9 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - run: |
           test "$SOURCE_TAG" = v2.0.0
@@ -103,3 +110,10 @@ jobs:
           test "$(env PATH=/nonexistent "$work/profile/bin/wind" run --wgc smoke.wnd)" = 'Wind from Nix'
           nix profile remove --profile "$work/profile" wind
           test ! -x "$work/profile/bin/wind"
+      - name: Test nixpkgs candidate against the pinned toolchain
+        run: |
+          nix build --impure --no-link --expr "
+            let
+              upstream = builtins.getFlake \"github:dz-red/Wind-Lang/deb4d7d9569b53cd454fe06e466d7e26c99c2029\";
+              pkgs = import upstream.inputs.nixpkgs { system = builtins.currentSystem; };
+            in pkgs.callPackage $PWD/packaging/nix/package.nix {}"

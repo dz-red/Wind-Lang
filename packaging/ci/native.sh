@@ -56,7 +56,7 @@ arch:test)
     pacman -R --noconfirm wind-lang
     removed
     pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst
-    if pacman -Q wind-lang; then exit 1; fi
+    if pacman -Qq | grep -Fx wind-lang; then exit 1; fi
     test "$(sha256sum /usr/bin/wind | cut -d ' ' -f1)" = "$(bsdtar -xOf "$input/$binary" ./bin/wind | sha256sum | cut -d ' ' -f1)"
     sh "$recipes/ci/smoke-linux.sh" auto
     pacman -R --noconfirm wind-lang-bin
@@ -103,6 +103,12 @@ deb:test)
     apt-get install -y --no-install-recommends clang libclang-dev libgc-dev wind-lang
     sh "$recipes/ci/smoke-linux.sh" auto
     apt-get install -y --reinstall wind-lang
+    test "$(wind --version)" = "Wind $version"
+    apt-get purge -y wind-lang
+    removed
+    rm /etc/apt/sources.list.d/wind.sources
+    apt-get update
+    apt-get install -y --no-install-recommends "$output/wind-lang_${version}-1_amd64.deb"
     test "$(wind --version)" = "Wind $version"
     apt-get purge -y wind-lang
     removed
