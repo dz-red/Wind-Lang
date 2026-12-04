@@ -35,14 +35,26 @@ arch:build)
             case "$pkg" in *.sig) continue ;; esac
             cp "$pkg" "$output/"
         done
-        namcap PKGBUILD "$name-$version-"*.pkg.tar.* | tee "$output/$name-namcap.txt"
-        if grep -Eq '(^| )E:' "$output/$name-namcap.txt"; then exit 1; fi
+        if ! namcap PKGBUILD "$name-$version-"*.pkg.tar.* > "$output/$name-namcap.txt" 2>&1 ||
+            grep -Eq '(^| )E:' "$output/$name-namcap.txt"; then
+            cat "$output/$name-namcap.txt"; exit 1
+        fi
     done
     ;;
 arch:test)
     pacman -Syu --noconfirm --needed clang gc
     pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
     sh "$recipes/ci/smoke-linux.sh" auto
+    if pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst > /tmp/arch-conflict 2>&1; then
+        printf '%s\n' 'Both Wind variants were accepted' >&2
+        exit 1
+    fi
+    cat /tmp/arch-conflict
+    grep -F 'are in conflict' /tmp/arch-conflict
+    pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
+    test "$(wind --version)" = "Wind $version"
+    pacman -R --noconfirm wind-lang
+    removed
     pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst
     if pacman -Q wind-lang; then exit 1; fi
     test "$(sha256sum /usr/bin/wind | cut -d ' ' -f1)" = "$(bsdtar -xOf "$input/$binary" ./bin/wind | sha256sum | cut -d ' ' -f1)"
@@ -70,7 +82,7 @@ deb:build)
     cd wind-source
     runuser -u builder -- dpkg-buildpackage -us -uc
     cd ..
-    if ! lintian --fail-on error "wind-lang_${version}-1_amd64.changes" > "$output/lintian.txt" 2>&1; then
+    if ! runuser -u builder -- lintian --fail-on error "wind-lang_${version}-1_amd64.changes" > "$output/lintian.txt" 2>&1; then
         cat "$output/lintian.txt"; exit 1
     fi
     cp ./*.deb ./*.dsc ./*.debian.tar.* ./*.orig.tar.gz ./*.buildinfo ./*.changes "$output/"
@@ -87,10 +99,10 @@ deb:test)
     ;;
 fedora:build|suse:build)
     if test "$family" = fedora; then
-        dnf install -y gcc make clang-devel rpm-build rpmlint
+        dnf install -y gcc make clang-devel rpm-build rpmlint rpm-sign gnupg2
     else
         zypper -n refresh
-        zypper -n install -y gcc make clang clang-devel rpm-build rpmlint
+        zypper -n install -y gcc make clang clang-devel rpm-build rpmlint gpg2
     fi
     top=$(mktemp -d)
     mkdir "$top/SOURCES"
@@ -101,10 +113,21 @@ fedora:build|suse:build)
     if ! rpmlint -r "$recipes/rpm/wind-lang.rpmlintrc" "$recipes/rpm/wind-lang.spec" "$output"/*.rpm > "$output/rpmlint.txt" 2>&1; then
         cat "$output/rpmlint.txt"; exit 1
     fi
+    GNUPGHOME=$(mktemp -d)
+    export GNUPGHOME
+    trap 'rm -rf "$GNUPGHOME"' EXIT
+    gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Wind Packaging CI' rsa2048 sign 1d
+    signer=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+    test -n "$signer"
+    gpg --batch --armor --export "$signer" > "$output/ci-rpm-key.asc"
+    rpmsign --define '_openpgp_sign gpg' --define "_openpgp_sign_id $signer" \
+        --define "_gpg_name $signer" --addsign "$output"/wind-lang-"$version"-*.x86_64.rpm
     ;;
 fedora:test|suse:test)
+    rpm --import "$output/ci-rpm-key.asc"
+    rpm --checksig "$output"/wind-lang-"$version"-*.x86_64.rpm
     if test "$family" = fedora; then
-        dnf install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
+        dnf --setopt=localpkg_gpgcheck=1 install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
     else
         zypper -n refresh
         zypper -n install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
@@ -137,10 +160,14 @@ alpine:test)
     ;;
 void:build)
     xbps-install -Suy xbps
-    xbps-install -Sy git bash xtools base-devel shadow util-linux
+    xbps-install -Sy git bash xtools base-devel
     id builder >/dev/null 2>&1 || useradd -m builder
-    runuser -u builder -- git clone --depth 1 https://github.com/void-linux/void-packages.git /home/builder/wind-void-packages
+    usermod -aG xbuilder builder
+    void_tree=66e124d9f2f731ecd80e41fdc160685b77c252bf
+    runuser -u builder -- git init /home/builder/wind-void-packages
     cd /home/builder/wind-void-packages
+    runuser -u builder -- git fetch --depth 1 https://github.com/void-linux/void-packages.git "$void_tree"
+    runuser -u builder -- git checkout --detach FETCH_HEAD
     test ! -e srcpkgs/wind-lang
     cp -R "$recipes/void/wind-lang" srcpkgs/
     mkdir -p "hostdir/sources/wind-lang-$version"
