@@ -28,7 +28,9 @@ jobs:
       matrix:
         include:
           - {target: arch, family: arch, image: 'archlinux:base-devel'}
+          - {target: debian-12, family: deb, image: 'debian:12'}
           - {target: debian-13, family: deb, image: 'debian:13'}
+          - {target: ubuntu-22.04, family: deb, image: 'ubuntu:22.04'}
           - {target: ubuntu-24.04, family: deb, image: 'ubuntu:24.04'}
           - {target: ubuntu-26.04, family: deb, image: 'ubuntu:26.04'}
           - {target: fedora-44, family: fedora, image: 'fedora:44'}
