@@ -9,6 +9,9 @@ Wind — статически типизированный язык с выво�
 
 [Установка](INSTALL.ru.md) · [Статус пакетов Linux](packaging/README.md) · [Изменения в 2.0.0](RELEASE_NOTES.ru.md) · [Справочник языка](LANGUAGE.md) · [Примеры](examples/)
 
+Для Linux доступны [файлы `.deb`](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0)
+для Debian и Ubuntu и [стабильный Nix Flake](INSTALL.ru.md#пакетные-менеджеры-linux).
+
 ## Сборка и запуск
 
 [Установка и распространение](INSTALL.ru.md): установка вне исходного дерева,

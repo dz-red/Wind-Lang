@@ -57,31 +57,32 @@ include license notices and a separate corresponding-source archive in CI.
 
 ### Linux package managers
 
-See [Linux package status and maintainer instructions](packaging/README.md)
-for `wind-lang` recipes, native CI results and standalone packages. No
-external distribution repository is advertised here until it is published
-and verified. Nix can install directly from the stable GitHub tag:
+**Debian 12/13 and Ubuntu 22.04/24.04/26.04 (amd64).** Download the matching
+`.deb` and `SHA256SUMS` from the [Linux DEB release](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
+For example, on Debian 13, run the following in the download directory:
 
 ```sh
-nix profile install 'github:dz-red/Wind-Lang/v2.0.0#wind'
+sha256sum --check --ignore-missing SHA256SUMS
+sudo apt install ./wind-lang_2.0.0-1_debian-13_amd64.deb
 ```
 
-### Arch Linux / CachyOS (local build)
+Use only the file for your distribution and version. Remove it with
+`sudo apt remove wind-lang`. The public APT repository and PPA are pending.
 
-Use the local recipe in `packaging/arch/PKGBUILD`. Verify the released
-`wind-2.0.0-source.tar.gz`, then copy it as `wind-source.tar.gz` next to
-the `PKGBUILD`. Alternatively create that archive directly from the reviewed
-release revision with `git archive --format=tar.gz --prefix=wind-source/ -o /tmp/wind-source.tar.gz HEAD`.
-Run `makepkg -si`
-as a regular user. The recipe assumes a locally supplied archive; when using
-a downloaded source archive verify its checksum first. Remove with
-`sudo pacman -R wind`. Do not use the recipe to publish a package as-is.
+**Arch Linux (local build).** In a project checkout, go to
+`packaging/arch/wind-lang` and run `makepkg -si` as a regular user with
+`base-devel` installed. This recipe verifies the stable source archive.
+For the official prebuilt executable use `packaging/arch/wind-lang-bin`
+instead. Install only one variant. Neither recipe is published on the AUR.
+
+**Other distributions.** See the [package status and maintainer guide](packaging/README.md)
+for tested builds and publication status.
 
 ### Nix
 
-With flakes enabled, `nix build .#wind` produces a prefix at `result`;
-`nix run .#wind -- --version` runs the compiler. To install or remove it from
-your profile, use `nix profile install .#wind` or `nix profile remove wind`.
+With flakes enabled, use `nix profile install 'github:dz-red/Wind-Lang/v2.0.0#wind'`
+to install from the stable tag and `nix profile remove wind` to uninstall.
+Use `nix run 'github:dz-red/Wind-Lang/v2.0.0#wind' -- --version` to try it without installing.
 The package provides a GCC wrapper for default Hosted/WGC builds. Automatic
 WindBind and Boehm are not configured by this flake. `flake.lock` pins `nixpkgs`;
 CI checks the installed Hosted/WGC compiler on Linux x86-64 and AArch64.
