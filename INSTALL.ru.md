@@ -46,24 +46,31 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 
 ### Пакетные менеджеры Linux
 
-См. [статус пакетов и инструкции для сопровождения](packaging/README.md):
-рецепты `wind-lang`, результаты CI и отдельные файлы пакетов. Внешний
-репозиторий указывается в инструкции только после публикации и проверки.
-Nix может установить Wind напрямую из стабильного тега:
+**Debian 12/13 и Ubuntu 22.04/24.04/26.04 (amd64).** Скачайте подходящий
+`.deb` и `SHA256SUMS` со [страницы релиза DEB](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
+Например, для Debian 13 выполните в каталоге загрузки:
 
 ```sh
-nix profile install 'github:dz-red/Wind-Lang/v2.0.0#wind'
+sha256sum --check --ignore-missing SHA256SUMS
+sudo apt install ./wind-lang_2.0.0-1_debian-13_amd64.deb
 ```
 
-**Arch/CachyOS, локальная сборка.** Проверьте сумму `wind-2.0.0-source.tar.gz` и скопируйте
-его под именем `wind-source.tar.gz` рядом с `packaging/arch/PKGBUILD`. Запустите
-`makepkg -si` от обычного пользователя. Удаление: `sudo pacman -R wind`.
+Выбирайте файл для своей версии дистрибутива. Удаление: `sudo apt remove wind-lang`.
+Публичный APT-репозиторий и PPA ещё не опубликованы.
 
-**Nix.** С включёнными flakes выполните `nix build .#wind` и
-`nix run .#wind -- --version`. Установка в профиль: `nix profile install
-.#wind`, удаление: `nix profile remove wind`. `flake.lock` фиксирует nixpkgs.
+**Arch Linux, локальная сборка.** Установите `base-devel` и запустите
+`makepkg -si` от обычного пользователя в `packaging/arch/wind-lang`.
+Рецепт проверяет контрольную сумму стабильного архива исходников.
+Для официального готового бинарника вместо этого используйте
+`packaging/arch/wind-lang-bin`. В AUR рецепты пока не опубликованы.
+
+**Nix.** С включёнными flakes установите из стабильного тега командой
+`nix profile install 'github:dz-red/Wind-Lang/v2.0.0#wind'`, удалите командой
+`nix profile remove wind`. `flake.lock` фиксирует nixpkgs.
 Рецепт нацелен на Linux x86‑64 и AArch64, Hosted/WGC и GCC; Boehm и
 автоматический WindBind в нём не настроены.
+
+Для других дистрибутивов см. [состояние пакетов и инструкции для сопровождающих](packaging/README.md).
 
 ## Windows x86‑64
 
