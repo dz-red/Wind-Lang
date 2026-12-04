@@ -86,7 +86,7 @@ deb:build)
 deb:test)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends apt-utils gnupg
+    apt-get install -y --no-install-recommends apt-utils gnupg gpgv
     series=$(. /etc/os-release; printf '%s' "$VERSION_CODENAME")
     GNUPGHOME=$(mktemp -d)
     export GNUPGHOME
