@@ -57,17 +57,113 @@ include license notices and a separate corresponding-source archive in CI.
 
 ### Linux package managers
 
-**Debian 12/13 and Ubuntu 22.04/24.04/26.04 (amd64).** Download the matching
-`.deb` and `SHA256SUMS` from the [Linux DEB release](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
-For example, on Debian 13, run the following in the download directory:
+The [Wind package site](https://dz-red.github.io/Wind-Lang/) hosts signed
+repositories for x86-64 Linux. Choose the exact distribution and release;
+the commands below verify the downloaded public key against a pinned hash.
+
+#### Debian and Ubuntu (APT)
+
+Use `bookworm` for Debian 12, `trixie` for Debian 13, `jammy` for Ubuntu 22.04,
+`noble` for Ubuntu 24.04 or `resolute` for Ubuntu 26.04. For example:
 
 ```sh
-sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./wind-lang_2.0.0-1_debian-13_amd64.deb
+(
+  set -eu
+  suite=trixie
+  repo="https://dz-red.github.io/Wind-Lang/apt/$suite"
+  key=$(mktemp)
+  trap 'rm -f "$key"' EXIT
+  curl -fsS "$repo/wind-archive-keyring.gpg" -o "$key"
+  printf '%s  %s\n' d3544d1c158c23c3fc3a2287f8593b3a058af126b2c0e2619262ea1f05f84d4f "$key" | sha256sum -c -
+  sudo install -Dm644 "$key" /etc/apt/keyrings/wind-archive-keyring.gpg
+  printf '%s\n' 'Types: deb' "URIs: $repo" "Suites: $suite" 'Components: main' \
+    'Architectures: amd64' 'Signed-By: /etc/apt/keyrings/wind-archive-keyring.gpg' |
+    sudo tee /etc/apt/sources.list.d/wind.sources >/dev/null
+  sudo apt update
+  sudo apt install wind-lang
+)
 ```
 
-Use only the file for your distribution and version. Remove it with
-`sudo apt remove wind-lang`. The public APT repository and PPA are pending.
+Update: `sudo apt update && sudo apt install --only-upgrade wind-lang`.
+Remove: `sudo apt remove wind-lang`. Standalone `.deb` files are also available
+in the [Linux DEB release](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
+
+#### Fedora and openSUSE (RPM)
+
+Set `target` to `fedora-44`, `fedora-45`, `opensuse-leap-16.0` or
+`opensuse-tumbleweed`. The setup imports the verified key and requires
+signatures on both repository metadata and packages:
+
+```sh
+(
+  set -eu
+  target=fedora-44
+  repo="https://dz-red.github.io/Wind-Lang/rpm/$target"
+  key=$(mktemp)
+  trap 'rm -f "$key"' EXIT
+  curl -fsS "$repo/wind-rpm.asc" -o "$key"
+  printf '%s  %s\n' 28698f968f04180a6d47451599ed49233ee5fd500ed0a48fae7379e7544f97f4 "$key" | sha256sum -c -
+  sudo install -Dm644 "$key" /etc/pki/wind-rpm.asc
+  sudo rpm --import /etc/pki/wind-rpm.asc
+  case "$target" in
+    fedora-*) dir=/etc/yum.repos.d ;;
+    opensuse-*) dir=/etc/zypp/repos.d ;;
+  esac
+  printf '%s\n' '[wind]' 'name=Wind' "baseurl=$repo" 'enabled=1' 'gpgcheck=1' \
+    'repo_gpgcheck=1' 'pkg_gpgcheck=1' 'gpgkey=file:///etc/pki/wind-rpm.asc' |
+    sudo tee "$dir/wind.repo" >/dev/null
+)
+```
+
+| System | Install | Update | Remove |
+| --- | --- | --- | --- |
+| Fedora | `sudo dnf install wind-lang` | `sudo dnf upgrade --refresh wind-lang` | `sudo dnf remove wind-lang` |
+| openSUSE | `sudo zypper refresh wind && sudo zypper install --from wind wind-lang` | `sudo zypper refresh wind && sudo zypper update wind-lang` | `sudo zypper remove wind-lang` |
+
+If the package manager asks to trust the Wind key for repository metadata,
+compare its fingerprint with `4F4432D8B74A32D94E37AF6F18A5B7FBE5CBF994`.
+
+#### Alpine 3.24 (APK, musl)
+
+Run as root, or prefix the privileged commands with `doas`:
+
+```sh
+(
+  set -eu
+  repo=https://dz-red.github.io/Wind-Lang/apk/v3.24
+  key=$(mktemp)
+  trap 'rm -f "$key"' EXIT
+  curl -fsS "$repo/wind-apk.rsa.pub" -o "$key"
+  printf '%s  %s\n' a5a7218ad06f2d0a652d5c41bc2f50322ad0faa08b2a1b1eeba852fb61b8c63d "$key" | sha256sum -c -
+  install -m644 "$key" /etc/apk/keys/wind-apk.rsa.pub
+  if ! grep -Fxq "$repo" /etc/apk/repositories; then
+    printf '%s\n' "$repo" >> /etc/apk/repositories
+  fi
+  apk update
+  apk add wind-lang
+)
+```
+
+Update: `apk update && apk upgrade wind-lang`. Remove: `apk del wind-lang`.
+
+#### Void Linux (XBPS)
+
+Use `libc=glibc` when `xbps-uhelper arch` reports `x86_64`, and `libc=musl`
+when it reports `x86_64-musl`. Accept the repository key during sync **only**
+if XBPS shows `08:c1:e5:e8:1d:2b:69:a8:6b:9c:a8:85:99:b9:90:cc`.
+
+```sh
+libc=glibc
+printf 'repository=https://dz-red.github.io/Wind-Lang/xbps/%s\n' "$libc" |
+  sudo tee /etc/xbps.d/20-wind.conf >/dev/null
+sudo xbps-install -S
+sudo xbps-install wind-lang
+```
+
+Update: `sudo xbps-install -Su wind-lang`. Remove: `sudo xbps-remove wind-lang`.
+The SHA-256 of the public PEM is `229e401726574a8d6ddedd06eac5c18a1be359521b15e8d008b06176f067cb30`.
+
+After installing, run `wind --version`.
 
 **Arch Linux (local build).** In a project checkout, go to
 `packaging/arch/wind-lang` and run `makepkg -si` as a regular user with

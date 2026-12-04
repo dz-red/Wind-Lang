@@ -8,8 +8,9 @@ Wind is a statically typed language with type inference for `var`. Its compiler 
 
 [Installation](INSTALL.md) · [Linux package status](packaging/README.md) · [2.0.0 release notes](RELEASE_NOTES.md) · [Language reference (Russian)](LANGUAGE.md) · [Examples](examples/)
 
-Linux: [standalone `.deb` files](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0)
-for Debian and Ubuntu, and a [stable Nix flake](INSTALL.md#nix).
+Linux: [signed APT, RPM, APK and XBPS repositories](INSTALL.md#linux-package-managers),
+[standalone `.deb` files](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0)
+and a [stable Nix flake](INSTALL.md#nix).
 
 ## Build and run
 

@@ -47,6 +47,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
       - name: Fetch and verify upstream release
         run: |
           mkdir "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/packages"
@@ -60,7 +61,7 @@ jobs:
           docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}' > "$RUNNER_TEMP/image"
           args=(--rm)
           if [[ "$FAMILY" == void ]]; then args+=(--privileged); fi
-          docker run "${args[@]}" -v "$PWD/packaging:/recipes:ro" \
+          docker run "${args[@]}" -e "WIND_VERSION=${SOURCE_TAG#v}" -v "$PWD/packaging:/recipes:ro" \
             -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out" \
             "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" build
       - name: Record checksums
@@ -73,7 +74,7 @@ jobs:
         env:
           FAMILY: ${{ matrix.family }}
         run: |
-          docker run --rm -v "$PWD/packaging:/recipes:ro" \
+          docker run --rm -e "WIND_VERSION=${SOURCE_TAG#v}" -v "$PWD/packaging:/recipes:ro" \
             -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out:ro" \
             "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -97,21 +98,25 @@ jobs:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - run: |
-          test "$SOURCE_TAG" = v2.0.0
+          [[ "$SOURCE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           ref="github:dz-red/Wind-Lang/$SOURCE_TAG"
-          test "$(nix flake metadata --json --no-update-lock-file "$ref" | jq -r .locked.rev)" = deb4d7d9569b53cd454fe06e466d7e26c99c2029
+          expected="Wind ${SOURCE_TAG#v}"
+          commit=$(git ls-remote origin "refs/tags/$SOURCE_TAG" "refs/tags/$SOURCE_TAG^{}" | awk 'END {print $1}')
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          test "$(nix flake metadata --json --no-update-lock-file "$ref" | jq -r .locked.rev)" = "$commit"
           nix flake check --no-update-lock-file "$ref"
           nix build --no-update-lock-file "$ref#wind"
-          test "$(nix run --no-update-lock-file "$ref#wind" -- --version)" = 'Wind 2.0.0'
+          test "$(nix run --no-update-lock-file "$ref#wind" -- --version)" = "$expected"
           work=$(mktemp -d)
           cd "$work"
           nix profile install --profile "$work/profile" --no-update-lock-file "$ref#wind"
-          test "$("$work/profile/bin/wind" --version)" = 'Wind 2.0.0'
+          test "$("$work/profile/bin/wind" --version)" = "$expected"
           printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
           test "$(env PATH=/nonexistent "$work/profile/bin/wind" run --wgc smoke.wnd)" = 'Wind from Nix'
           nix profile remove --profile "$work/profile" wind
           test ! -x "$work/profile/bin/wind"
       - name: Test nixpkgs candidate against the pinned toolchain
+        if: env.SOURCE_TAG == 'v2.0.0'
         run: |
           nix build --impure --no-link --expr "
             let

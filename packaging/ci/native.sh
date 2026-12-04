@@ -7,7 +7,7 @@ phase=$2
 recipes=${RECIPES:-/recipes}
 input=${INPUT:-/input}
 output=${OUTPUT:-/out}
-version=2.0.0
+version=${WIND_VERSION:-2.0.0}
 source="wind-$version-source.tar.gz"
 binary="wind-$version-linux-x86_64.tar.gz"
 export LC_ALL=C
@@ -94,7 +94,8 @@ deb:test)
     gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Wind APT CI' rsa2048 sign 1d
     signer=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
     repo=/tmp/wind-apt
-    sh "$recipes/deb/repository.sh" "$series" "$output" "$repo" "$signer"
+    WIND_VERSION=$version WIND_SOURCE_SHA256=$(sha256sum "$input/$source" | cut -d ' ' -f1) \
+        sh "$recipes/deb/repository.sh" "$series" "$output" "$repo" "$signer"
     install -Dm644 "$repo/wind-archive-keyring.gpg" /etc/apt/keyrings/wind-archive-keyring.gpg
     printf '%s\n' 'Types: deb deb-src' "URIs: file:$repo" "Suites: $series" 'Components: main' \
         'Signed-By: /etc/apt/keyrings/wind-archive-keyring.gpg' > /etc/apt/sources.list.d/wind.sources
