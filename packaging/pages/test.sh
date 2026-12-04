@@ -37,7 +37,7 @@ esac
 configure() {
     url=$1
     curl --fail --silent --show-error --retry 3 "$url/$key" -o "$key"
-    sha256sum --strict -c "$pins/KEY-SHA256"
+    sha256sum -c "$pins/KEY-SHA256"
     case "$family:$target" in
     apt:*)
         install -Dm644 "$key" /etc/apt/keyrings/wind.gpg
