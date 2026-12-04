@@ -60,18 +60,18 @@ jobs:
           docker run "${args[@]}" -v "$PWD/packaging:/recipes:ro" \
             -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out" \
             "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" build
-      - name: Install, exercise runtime and WindBind, reinstall and remove
-        env:
-          FAMILY: ${{ matrix.family }}
-        run: |
-          docker run --rm -v "$PWD/packaging:/recipes:ro" \
-            -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out" \
-            "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" test
       - name: Record checksums
         run: |
           cd "$RUNNER_TEMP/packages"
           cp "$RUNNER_TEMP/image" BUILD-IMAGE.txt
           sha256sum -- * > SHA256SUMS
+      - name: Install, exercise runtime and WindBind, reinstall and remove
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          docker run --rm -v "$PWD/packaging:/recipes:ro" \
+            -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out:ro" \
+            "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wind-${{ matrix.target }}

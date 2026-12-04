@@ -72,12 +72,8 @@ deb:build)
     tar -xf "wind-lang_$version.orig.tar.gz"
     cp -a "$recipes/deb/debian" wind-source/
     chmod 755 wind-source/debian/rules
-    case "$(. /etc/os-release; printf '%s' "$ID")" in
-        ubuntu)
-            series=$(. /etc/os-release; printf '%s' "$VERSION_CODENAME")
-            sed -i "1s/) unstable;/) $series;/" wind-source/debian/changelog
-            ;;
-    esac
+    series=$(. /etc/os-release; printf '%s' "$VERSION_CODENAME")
+    sed -i "1s/) unstable;/) $series;/" wind-source/debian/changelog
     chown -R builder:builder /home/builder
     cd wind-source
     runuser -u builder -- dpkg-buildpackage -us -uc
@@ -90,9 +86,23 @@ deb:build)
 deb:test)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends clang libclang-dev libgc-dev "$output/wind-lang_${version}-1_amd64.deb"
+    apt-get install -y --no-install-recommends apt-utils gnupg
+    series=$(. /etc/os-release; printf '%s' "$VERSION_CODENAME")
+    GNUPGHOME=$(mktemp -d)
+    export GNUPGHOME
+    trap 'rm -rf "$GNUPGHOME"' EXIT
+    gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Wind APT CI' rsa2048 sign 1d
+    signer=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+    repo=/tmp/wind-apt
+    sh "$recipes/deb/repository.sh" "$series" "$output" "$repo" "$signer"
+    install -Dm644 "$repo/wind-archive-keyring.gpg" /etc/apt/keyrings/wind-archive-keyring.gpg
+    printf '%s\n' 'Types: deb deb-src' "URIs: file:$repo" "Suites: $series" 'Components: main' \
+        'Signed-By: /etc/apt/keyrings/wind-archive-keyring.gpg' > /etc/apt/sources.list.d/wind.sources
+    apt-get update
+    apt-cache showsrc wind-lang | grep -Fx "Version: $version-1"
+    apt-get install -y --no-install-recommends clang libclang-dev libgc-dev wind-lang
     sh "$recipes/ci/smoke-linux.sh" auto
-    apt-get install -y --reinstall "$output/wind-lang_${version}-1_amd64.deb"
+    apt-get install -y --reinstall wind-lang
     test "$(wind --version)" = "Wind $version"
     apt-get purge -y wind-lang
     removed
@@ -147,11 +157,15 @@ alpine:build)
     cp /root/.abuild/*.rsa.pub /etc/apk/keys/
     abuild -F -r
     cp /root/packages/x86_64/wind-lang-"$version"-r0.apk "$output/"
+    cp /root/packages/x86_64/APKINDEX.tar.gz "$output/"
     cp /root/.abuild/*.rsa.pub "$output/"
     ;;
 alpine:test)
     cp "$output"/*.rsa.pub /etc/apk/keys/
-    apk add clang clang-dev gc-dev "$output/wind-lang-$version-r0.apk"
+    mkdir -p /tmp/wind-apk/x86_64
+    cp "$output"/*.apk "$output/APKINDEX.tar.gz" /tmp/wind-apk/x86_64/
+    printf '%s\n' /tmp/wind-apk >> /etc/apk/repositories
+    apk add clang clang-dev gc-dev wind-lang
     sh "$recipes/ci/smoke-linux.sh" explicit
     apk fix wind-lang
     test "$(wind --version)" = "Wind $version"
@@ -180,11 +194,13 @@ void:build)
     ;;
 void:test)
     xbps-install -Suy xbps
-    xbps-install -Sy clang libclang-devel gc-devel
-    xbps-rindex -a "$output"/wind-lang-"$version"*.xbps
-    xbps-install -y -R "$output" wind-lang
+    xbps-install -Sy clang21-devel libclang21 gc-devel
+    repo=$(mktemp -d)
+    cp "$output"/wind-lang-"$version"*.xbps "$repo/"
+    xbps-rindex -a "$repo"/*.xbps
+    xbps-install -y -R "$repo" wind-lang
     sh "$recipes/ci/smoke-linux.sh" explicit
-    xbps-install -fy -R "$output" wind-lang
+    xbps-install -fy -R "$repo" wind-lang
     test "$(wind --version)" = "Wind $version"
     xbps-remove -y wind-lang
     removed

@@ -18,8 +18,8 @@ printf '%s\n' 'terminal.paste -> "Wind from installed package"' > hello.wnd
 printf '%s\n' 'header <math.h>' 'link "m"' 'func pow(frac.x, frac.y) -> frac = pow' > bindings/math.windbind
 printf '%s\n' 'c.import <math>' 'terminal.paste -> math.pow(2.0, 3.0)' > ffi.wnd
 wind check hello.wnd
-wind build --wgc -o hello hello.wnd
-test "$(./hello)" = 'Wind from installed package'
+wind build --wgc hello.wnd
+test "$(./app)" = 'Wind from installed package'
 for cc in gcc clang; do
     for mode in --wgc --boehm; do
         test "$(wind run --cc="$cc" "$mode" hello.wnd)" = 'Wind from installed package'
