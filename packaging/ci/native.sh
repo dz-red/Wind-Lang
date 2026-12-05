@@ -16,6 +16,14 @@ installed_types() {
     sh "$recipes/ci/file-types.sh" installed /usr/share
 }
 
+suse_refresh() {
+    for delay in 2 5 10; do
+        if zypper -n refresh -f; then return; fi
+        sleep "$delay"
+    done
+    zypper -n refresh -f
+}
+
 removed() {
     test ! -e /usr/bin/wind
     test ! -e /usr/share/wind/runtime/hosted.c
@@ -143,7 +151,7 @@ fedora:build|suse:build)
     if test "$family" = fedora; then
         dnf install -y gcc make clang-devel rpm-build rpmlint rpm-sign gnupg2
     else
-        zypper -n refresh
+        suse_refresh
         zypper -n install -y gcc make clang clang-devel rpm-build rpmlint gpg2
     fi
     top=$(mktemp -d)
@@ -171,7 +179,7 @@ fedora:test|suse:test)
     if test "$family" = fedora; then
         dnf --setopt=localpkg_gpgcheck=1 install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
     else
-        zypper -n refresh
+        suse_refresh
         zypper -n install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
     fi
     installed_types
@@ -184,12 +192,13 @@ fedora:test|suse:test)
     ;;
 alpine:build)
     apk add alpine-sdk clang-dev
-    mkdir /build
-    cp "$recipes/alpine/APKBUILD" "$input/$source" /build/
+    mkdir /build /build/distfiles
+    cp "$recipes/alpine/APKBUILD" /build/
+    cp "$input/$source" /build/distfiles/
     cd /build
     abuild-keygen -an
     cp /root/.abuild/*.rsa.pub /etc/apk/keys/
-    abuild -F -r
+    SRCDEST=/build/distfiles abuild -F -r
     cp /root/packages/x86_64/wind-lang-"$version"-r*.apk "$output/"
     cp /root/packages/x86_64/APKINDEX.tar.gz "$output/"
     cp /root/.abuild/*.rsa.pub "$output/"
