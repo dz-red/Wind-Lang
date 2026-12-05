@@ -14,7 +14,7 @@ cd "$work"
 export XDG_CONFIG_HOME=$work/xdg-config
 mkdir "$XDG_CONFIG_HOME"
 printf '[Default Applications]\ntext/x-wind=sentinel.desktop;\ntext/x-windbind=sentinel.desktop;\n' > "$XDG_CONFIG_HOME/mimeapps.list"
-cp "$XDG_CONFIG_HOME/mimeapps.list" original-mimeapps.list
+sha256sum "$XDG_CONFIG_HOME/mimeapps.list" > original-mimeapps.sha256
 
 case "$family:$target" in
 apt:*)
@@ -140,4 +140,4 @@ test ! -e /usr/bin/wind
 test ! -e /usr/share/wind/runtime/hosted.c
 test ! -e /usr/share/licenses/wind/Wind-Output-and-Runtime-Exception.txt
 sh /recipes/ci/file-types.sh removed /usr/share
-cmp "$XDG_CONFIG_HOME/mimeapps.list" original-mimeapps.list
+sha256sum -c original-mimeapps.sha256
