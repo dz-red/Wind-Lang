@@ -105,4 +105,4 @@ xbps)
 esac
 (cd "$repo" && sha256sum "$key" > KEY-SHA256)
 if test "$family" = apk; then cut -d ' ' -f1 "$repo/KEY-SHA256" > "$repo/KEY-FINGERPRINT"; fi
-if test -r "$previous/KEY-SHA256"; then cmp "$previous/KEY-SHA256" "$repo/KEY-SHA256"; fi
+if test -r "$previous/KEY-SHA256"; then (cd "$repo" && sha256sum -c "$previous/KEY-SHA256"); fi
