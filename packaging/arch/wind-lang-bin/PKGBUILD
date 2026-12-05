@@ -1,20 +1,21 @@
 # SPDX-License-Identifier: MIT
 pkgname=wind-lang-bin
 pkgver=2.0.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Wind programming language compiler, official release binaries'
 arch=('x86_64')
 url='https://github.com/dz-red/Wind-Lang'
 license=('GPL-3.0-only AND MIT' 'LicenseRef-Wind-Output-and-Runtime-Exception')
-depends=('glibc>=2.34' 'gcc')
+depends=('glibc>=2.34' 'gcc' 'shared-mime-info' 'hicolor-icon-theme')
 optdepends=('gc: Boehm collector for --boehm'
             'clang: automatic WindBind and alternative Hosted C backend'
             'zlib: FFI example')
 provides=("wind-lang=$pkgver")
 conflicts=('wind-lang' 'wind')
 options=('!strip' '!debug')
-source=("$url/releases/download/v$pkgver/wind-$pkgver-linux-x86_64.tar.gz")
-sha256sums=('65f65942028fd80553e0b4aacf0ae674bef6aaa56a4d8670a9267ee99cc333db')
+source=("$url/releases/download/v$pkgver/wind-$pkgver-linux-x86_64.tar.gz" 'wind-file-types.tar.gz')
+sha256sums=('65f65942028fd80553e0b4aacf0ae674bef6aaa56a4d8670a9267ee99cc333db'
+            '9b418ac935fb318e585ab7b1dd1598592e7c0ba3d66dd304acf6786ca77dc454')
 
 check() {
     test "$("$srcdir/bin/wind" --version)" = "Wind $pkgver"
@@ -24,6 +25,7 @@ package() {
     install -d "$pkgdir/usr/bin" "$pkgdir/usr/share"
     install -m755 "$srcdir/bin/wind" "$pkgdir/usr/bin/wind"
     cp -a "$srcdir/share/wind" "$srcdir/share/doc" "$srcdir/share/licenses" "$pkgdir/usr/share/"
+    make -C "$srcdir/wind-file-types" install PREFIX=/usr DESTDIR="$pkgdir"
     mv "$pkgdir/usr/share/licenses/wind" "$pkgdir/usr/share/licenses/$pkgname"
     ln -s "$pkgname" "$pkgdir/usr/share/licenses/wind"
 }

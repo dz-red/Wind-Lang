@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: MIT
 pkgname=wind-lang
 pkgver=2.0.0
-pkgrel=0
+pkgrel=1
 pkgdesc="Compiler for the Wind programming language"
 url="https://github.com/dz-red/Wind-Lang"
 arch="x86_64"
 license="GPL-3.0-only AND MIT"
-depends="gcc musl-dev"
+depends="gcc musl-dev shared-mime-info hicolor-icon-theme"
 makedepends="clang-dev"
-source="$url/releases/download/v$pkgver/wind-$pkgver-source.tar.gz"
+source="$url/releases/download/v$pkgver/wind-$pkgver-source.tar.gz
+	wind-file-types.tar.gz"
 builddir="$srcdir/wind-source"
 
 build() {
@@ -21,8 +22,10 @@ check() {
 
 package() {
 	make install PREFIX=/usr DESTDIR="$pkgdir"
+	make -C "$srcdir/wind-file-types" install PREFIX=/usr DESTDIR="$pkgdir"
 }
 
 sha512sums="
 ababa0d47b114fac641ca7ac4924c7aaff649d705cfa2fbfc78661ab548038bdbd091b060fb3d9184d975bfadd02970a69ed5418a20173cc252572f9206edbc6  wind-2.0.0-source.tar.gz
+57b55c23bb826dddc641a1965131ed8c7cc37c101ad44e2ec649be73893f59ab20814095a25c004c788fa007aeb8fba01fd9e7643b181e86c1e2a0219ecdd12e  wind-file-types.tar.gz
 "

@@ -21,6 +21,14 @@ RUNTIME = (
 )
 WINDOWS_NOTICES = ("COPYING.MinGW-w64-runtime.txt", "GCC-COPYING.RUNTIME.txt", "GCC-COPYING3.txt")
 LICENSE_FILES = ("GPL-3.0-only.txt", "MIT.txt", "Wind-Output-and-Runtime-Exception.txt")
+FILE_TYPES = "packaging/file-types"
+LINUX_FILE_TYPES = {
+    "share/mime/packages/wind-lang.xml": f"{FILE_TYPES}/linux/wind-lang.xml",
+    **{f"share/icons/hicolor/{size}x{size}/mimetypes/text-x-{kind}.png":
+       f"{FILE_TYPES}/linux/hicolor/{size}x{size}/mimetypes/text-x-{kind}.png"
+       for size in (32, 48, 64, 128, 256) for kind in ("wind", "windbind")},
+}
+WINDOWS_ICONS = {f"{FILE_TYPES}/windows/{kind}.ico" for kind in ("wind", "windbind")}
 
 
 def fail(message):
@@ -28,13 +36,16 @@ def fail(message):
 
 
 def source_file(name):
-    if name in {*DOCS, "LICENSE", *(f"LICENSES/{file}" for file in LICENSE_FILES),
+    if name in {*DOCS, *LINUX_FILE_TYPES.values(), *WINDOWS_ICONS,
+                f"{FILE_TYPES}/linux/Makefile", f"{FILE_TYPES}/make-icons.sh", f"{FILE_TYPES}/native-archive.sh",
+                "LICENSE", *(f"LICENSES/{file}" for file in LICENSE_FILES),
                 "Makefile", "VERSION", "flake.nix", "flake.lock", ".github/workflows/distribution.yml",
                 "packaging/archive.py", "packaging/smoke.py", "packaging/arch/PKGBUILD",
                 ".github/workflows/linux-packaging.yml", ".github/workflows/linux-pages.yml",
                 "packaging/README.md", "packaging/deb/repository.sh", "packaging/nix/package.nix",
                 "packaging/alpine/APKBUILD", "packaging/rpm/wind-lang.spec", "packaging/rpm/wind-lang.rpmlintrc",
                 "packaging/void/wind-lang/template", "packaging/deb/debian/source/format",
+                "packaging/deb/debian/source/include-binaries",
                 "packaging/pages/README.md", "packaging/pages/apk-parts.py", "packaging/pages/targets.json",
                 "packaging/windows/Wind.iss", "packaging/windows/smoke-installer.ps1",
                 "wnd files/windfetch.wnd", "wnd files/bindings/fetchcmd.windbind",
@@ -46,7 +57,7 @@ def source_file(name):
         r"examples/(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+\.(?:wnd|windbind|md|ld|S)",
         r"logos/wind_[0-9]+x[0-9]+\.png",
         r"packaging/arch/wind-lang(?:-bin)?/(?:PKGBUILD|\.SRCINFO)",
-        r"packaging/ci/(?:fetch-release|native|smoke-linux)\.sh",
+        r"packaging/ci/(?:fetch-release|native|smoke-linux|file-types)\.sh",
         r"packaging/ci/releases/v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\.sha256",
         r"packaging/deb/debian/(?:changelog|control|copyright|rules)",
         r"packaging/pages/(?:sign|stage|test|test-site|tools)\.sh",
@@ -73,7 +84,8 @@ def verify_source(source, staged):
                     contents = stream.read()
                 if installed.read_bytes().replace(b"\r\n", b"\n") != contents.replace(b"\r\n", b"\n"):
                     fail(f"installed file differs from corresponding source: {name}")
-    required = {*staged, "Makefile", "VERSION", "src/main.c", "src/build/cli.c", "src/build/platform.c",
+    required = {*staged, *WINDOWS_ICONS, *LINUX_FILE_TYPES.values(), f"{FILE_TYPES}/linux/Makefile",
+                 "logos/wind_1024x1024.png", "Makefile", "VERSION", "src/main.c", "src/build/cli.c", "src/build/platform.c",
                 "packaging/archive.py", "packaging/windows/Wind.iss", "flake.nix", "flake.lock"}
     if required - seen:
         fail(f"incomplete corresponding source: {', '.join(sorted(required - seen))}")
@@ -122,6 +134,8 @@ def main(args):
         installed[f"share/wind/examples/ffi/{file}"] = f"examples/ffi/{file}"
     installed.update({f"{license_dir}/{file}": f"LICENSES/{file}" for file in LICENSE_FILES})
     installed[f"{license_dir}/LICENSE"] = "LICENSE"
+    if platform.startswith("linux-"):
+        installed.update(LINUX_FILE_TYPES)
     expected = set(installed) | {binary_name}
     if windows:
         expected.update(f"{license_dir}/{file}" for file in WINDOWS_NOTICES)

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-wind">
+    <comment>Wind source</comment>
+    <comment xml:lang="ru">Исходный файл Wind</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.wnd"/>
+  </mime-type>
+  <mime-type type="text/x-windbind">
+    <comment>WindBind bindings</comment>
+    <comment xml:lang="ru">Файл привязок WindBind</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.windbind"/>
+  </mime-type>
+</mime-info>

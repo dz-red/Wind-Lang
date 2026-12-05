@@ -12,10 +12,15 @@ source="wind-$version-source.tar.gz"
 binary="wind-$version-linux-x86_64.tar.gz"
 export LC_ALL=C
 
+installed_types() {
+    sh "$recipes/ci/file-types.sh" installed /usr/share
+}
+
 removed() {
     test ! -e /usr/bin/wind
     test ! -e /usr/share/wind/runtime/hosted.c
     test ! -e /usr/share/licenses/wind/Wind-Output-and-Runtime-Exception.txt
+    sh "$recipes/ci/file-types.sh" removed /usr/share
 }
 
 case "$family:$phase" in
@@ -25,7 +30,7 @@ arch:build)
     for name in wind-lang wind-lang-bin; do
         work=$(mktemp -d)
         cp "$recipes/arch/$name/PKGBUILD" "$work/"
-        cp "$input/$source" "$input/$binary" "$work/"
+        cp "$input/$source" "$input/$binary" "$input/wind-file-types.tar.gz" "$work/"
         chown -R builder:builder "$work"
         cd "$work"
         runuser -u builder -- makepkg --printsrcinfo > generated
@@ -44,6 +49,7 @@ arch:build)
 arch:test)
     pacman -Syu --noconfirm --needed clang gc
     pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
+    installed_types
     sh "$recipes/ci/smoke-linux.sh" auto
     if pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst > /tmp/arch-conflict 2>&1; then
         printf '%s\n' 'Both Wind variants were accepted' >&2
@@ -52,13 +58,17 @@ arch:test)
     cat /tmp/arch-conflict
     grep -F 'are in conflict' /tmp/arch-conflict
     pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
+    installed_types
     test "$(wind --version)" = "Wind $version"
     pacman -R --noconfirm wind-lang
     removed
     pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst
+    installed_types
     if pacman -Qq | grep -Fx wind-lang; then exit 1; fi
     test "$(sha256sum /usr/bin/wind | cut -d ' ' -f1)" = "$(bsdtar -xOf "$input/$binary" ./bin/wind | sha256sum | cut -d ' ' -f1)"
     sh "$recipes/ci/smoke-linux.sh" auto
+    pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst
+    installed_types
     pacman -R --noconfirm wind-lang-bin
     removed
     ;;
@@ -71,6 +81,7 @@ deb:build)
     cp "$input/$source" "wind-lang_$version.orig.tar.gz"
     tar -xf "wind-lang_$version.orig.tar.gz"
     cp -a "$recipes/deb/debian" wind-source/
+    cp -R "$recipes/file-types/linux" wind-source/debian/wind-file-types
     chmod 755 wind-source/debian/rules
     series=$(. /etc/os-release; printf '%s' "$VERSION_CODENAME")
     sed -i "1s/) unstable;/) $series;/" wind-source/debian/changelog
@@ -78,7 +89,7 @@ deb:build)
     cd wind-source
     runuser -u builder -- dpkg-buildpackage -us -uc
     cd ..
-    if ! runuser -u builder -- lintian --fail-on error "wind-lang_${version}-1_amd64.changes" > "$output/lintian.txt" 2>&1; then
+    if ! runuser -u builder -- lintian --fail-on error wind-lang_*_amd64.changes > "$output/lintian.txt" 2>&1; then
         cat "$output/lintian.txt"; exit 1
     fi
     cp ./*.deb ./*.dsc ./*.debian.tar.* ./*.orig.tar.gz ./*.buildinfo ./*.changes "$output/"
@@ -94,22 +105,29 @@ deb:test)
     gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Wind APT CI' rsa2048 sign 1d
     signer=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')
     repo=/tmp/wind-apt
-    WIND_VERSION=$version WIND_SOURCE_SHA256=$(sha256sum "$input/$source" | cut -d ' ' -f1) \
+    set -- "$output"/wind-lang_"$version"-*_amd64.deb
+    test "$#" -eq 1
+    deb=$1
+    deb_version=$(dpkg-deb -f "$deb" Version)
+    WIND_VERSION=$version WIND_DEB_VERSION=$deb_version WIND_SOURCE_SHA256=$(sha256sum "$input/$source" | cut -d ' ' -f1) \
         sh "$recipes/deb/repository.sh" "$series" "$output" "$repo" "$signer"
     install -Dm644 "$repo/wind-archive-keyring.gpg" /etc/apt/keyrings/wind-archive-keyring.gpg
     printf '%s\n' 'Types: deb deb-src' "URIs: file:$repo" "Suites: $series" 'Components: main' \
         'Signed-By: /etc/apt/keyrings/wind-archive-keyring.gpg' > /etc/apt/sources.list.d/wind.sources
     apt-get update
-    apt-cache showsrc wind-lang | grep -Fx "Version: $version-1"
+    apt-cache showsrc wind-lang | grep -Fx "Version: $deb_version"
     apt-get install -y --no-install-recommends clang libclang-dev libgc-dev wind-lang
+    installed_types
     sh "$recipes/ci/smoke-linux.sh" auto
     apt-get install -y --reinstall wind-lang
+    installed_types
     test "$(wind --version)" = "Wind $version"
     apt-get purge -y wind-lang
     removed
     rm /etc/apt/sources.list.d/wind.sources
     apt-get update
-    apt-get install -y --no-install-recommends "$output/wind-lang_${version}-1_amd64.deb"
+    apt-get install -y --no-install-recommends "$deb"
+    installed_types
     test "$(wind --version)" = "Wind $version"
     apt-get purge -y wind-lang
     removed
@@ -123,7 +141,7 @@ fedora:build|suse:build)
     fi
     top=$(mktemp -d)
     mkdir "$top/SOURCES"
-    cp "$input/$source" "$top/SOURCES/"
+    cp "$input/$source" "$input/wind-file-types.tar.gz" "$top/SOURCES/"
     rpmbuild -ba --define "_topdir $top" "$recipes/rpm/wind-lang.spec"
     cp "$top"/RPMS/x86_64/*.rpm "$top"/SRPMS/*.rpm "$output/"
     test -f "$output"/wind-lang-"$version"-*.x86_64.rpm
@@ -149,8 +167,10 @@ fedora:test|suse:test)
         zypper -n refresh
         zypper -n install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
     fi
+    installed_types
     sh "$recipes/ci/smoke-linux.sh" auto
     rpm -U --replacepkgs "$output"/wind-lang-"$version"-*.x86_64.rpm
+    installed_types
     test "$(wind --version)" = "Wind $version"
     rpm -e wind-lang
     removed
@@ -158,12 +178,12 @@ fedora:test|suse:test)
 alpine:build)
     apk add alpine-sdk clang-dev
     mkdir /build
-    cp "$recipes/alpine/APKBUILD" "$input/$source" /build/
+    cp "$recipes/alpine/APKBUILD" "$input/$source" "$input/wind-file-types.tar.gz" /build/
     cd /build
     abuild-keygen -an
     cp /root/.abuild/*.rsa.pub /etc/apk/keys/
     abuild -F -r
-    cp /root/packages/x86_64/wind-lang-"$version"-r0.apk "$output/"
+    cp /root/packages/x86_64/wind-lang-"$version"-r*.apk "$output/"
     cp /root/packages/x86_64/APKINDEX.tar.gz "$output/"
     cp /root/.abuild/*.rsa.pub "$output/"
     ;;
@@ -172,9 +192,11 @@ alpine:test)
     mkdir -p /tmp/wind-apk/x86_64
     cp "$output"/*.apk "$output/APKINDEX.tar.gz" /tmp/wind-apk/x86_64/
     printf '%s\n' /tmp/wind-apk >> /etc/apk/repositories
-    apk add clang clang-dev gc-dev wind-lang
+    apk add clang clang-dev gc-dev shared-mime-info hicolor-icon-theme wind-lang
+    installed_types
     sh "$recipes/ci/smoke-linux.sh" explicit
     apk fix wind-lang
+    installed_types
     test "$(wind --version)" = "Wind $version"
     apk del wind-lang
     removed
@@ -191,6 +213,8 @@ void:build)
     runuser -u builder -- git checkout --detach FETCH_HEAD
     test ! -e srcpkgs/wind-lang
     cp -R "$recipes/void/wind-lang" srcpkgs/
+    mkdir srcpkgs/wind-lang/files
+    cp -R "$recipes/file-types/linux" srcpkgs/wind-lang/files/wind-file-types
     mkdir -p "hostdir/sources/wind-lang-$version"
     cp "$input/$source" "hostdir/sources/wind-lang-$version/"
     chown -R builder:builder srcpkgs/wind-lang hostdir
@@ -206,8 +230,10 @@ void:test)
     cp "$output"/wind-lang-"$version"*.xbps "$repo/"
     xbps-rindex -a "$repo"/*.xbps
     xbps-install -y -R "$repo" wind-lang
+    installed_types
     sh "$recipes/ci/smoke-linux.sh" explicit
     xbps-install -fy -R "$repo" wind-lang
+    installed_types
     test "$(wind --version)" = "Wind $version"
     xbps-remove -y wind-lang
     removed

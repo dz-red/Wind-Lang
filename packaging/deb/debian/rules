@@ -12,4 +12,5 @@ override_dh_auto_test:
 
 override_dh_auto_install:
 	dh_auto_install -- PREFIX=/usr
+	$(MAKE) -C debian/wind-file-types install PREFIX=/usr DESTDIR="$(CURDIR)/debian/wind-lang"
 	mv debian/wind-lang/usr/share/doc/wind debian/wind-lang/usr/share/doc/wind-lang

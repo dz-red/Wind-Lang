@@ -1,6 +1,8 @@
 name: Linux packaging
 
 on:
+  pull_request:
+    paths: ['packaging/**', '.github/workflows/linux-packaging.yml']
   workflow_dispatch:
     inputs:
       source-tag:
@@ -10,7 +12,7 @@ on:
         type: string
   push:
     branches: [main]
-    paths: ['packaging/arch/**', 'packaging/deb/**', 'packaging/rpm/**', 'packaging/alpine/**', 'packaging/void/**', 'packaging/nix/**', 'packaging/ci/**', '.github/workflows/linux-packaging.yml']
+    paths: ['packaging/arch/**', 'packaging/deb/**', 'packaging/rpm/**', 'packaging/alpine/**', 'packaging/void/**', 'packaging/nix/**', 'packaging/ci/**', 'packaging/file-types/**', '.github/workflows/linux-packaging.yml']
   release:
     types: [published]
 
@@ -52,6 +54,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/packages"
           sh packaging/ci/fetch-release.sh "$SOURCE_TAG" "$RUNNER_TEMP/upstream"
+          sh packaging/file-types/native-archive.sh > "$RUNNER_TEMP/upstream/wind-file-types.tar.gz"
       - name: Build and lint in clean target image
         env:
           IMAGE: ${{ matrix.image }}
@@ -118,8 +121,9 @@ jobs:
       - name: Test nixpkgs candidate against the pinned toolchain
         if: env.SOURCE_TAG == 'v2.0.0'
         run: |
-          nix build --impure --no-link --expr "
+          candidate=$(nix build --impure --no-link --print-out-paths --expr "
             let
               upstream = builtins.getFlake \"github:dz-red/Wind-Lang/deb4d7d9569b53cd454fe06e466d7e26c99c2029\";
               pkgs = import upstream.inputs.nixpkgs { system = builtins.currentSystem; };
-            in pkgs.callPackage $PWD/packaging/nix/package.nix {}"
+            in pkgs.callPackage $PWD/packaging/nix/package.nix {}")
+          sh packaging/ci/file-types.sh staged "$candidate/share"

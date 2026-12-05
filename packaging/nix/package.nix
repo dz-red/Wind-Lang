@@ -23,6 +23,7 @@ stdenv.mkDerivation (finalAttrs: {
     installFlagsArray+=("PREFIX=$out")
   '';
   postInstall = ''
+    make -C ${../file-types/linux} install PREFIX="$out" UPDATE_DESKTOP_CACHES=no
     wrapProgram "$out/bin/wind" --prefix PATH : ${lib.makeBinPath [ stdenv.cc coreutils ]}
   '';
 

@@ -4,6 +4,7 @@ CFLAGS = -O2 -Wall -Isrc -MMD -MP
 LDFLAGS =
 PREFIX ?= /usr/local
 DESTDIR ?=
+UPDATE_DESKTOP_CACHES ?= yes
 
 WIND_MACHINE := $(shell $(CC) -dumpmachine)
 WIND_WINDOWS := $(findstring mingw,$(WIND_MACHINE))
@@ -50,8 +51,16 @@ install: $(TARGET)
 		"$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/bindings/"
 	install -m 644 $(DOC_FILES) "$(DESTDIR)$(PREFIX)/share/doc/wind/"
 	install -m 644 $(LICENSE_FILES) "$(DESTDIR)$(PREFIX)/share/licenses/wind/"
+ifneq ($(findstring linux,$(WIND_MACHINE)),)
+	$(MAKE) -C packaging/file-types/linux install PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" \
+		UPDATE_DESKTOP_CACHES="$(UPDATE_DESKTOP_CACHES)"
+endif
 
 uninstall:
+ifneq ($(findstring linux,$(WIND_MACHINE)),)
+	$(MAKE) -C packaging/file-types/linux uninstall PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" \
+		UPDATE_DESKTOP_CACHES="$(UPDATE_DESKTOP_CACHES)"
+endif
 	rm -f "$(DESTDIR)$(PREFIX)/bin/$(TARGET)"
 	$(foreach f,$(notdir $(RUNTIME_FILES)),rm -f "$(DESTDIR)$(PREFIX)/share/wind/runtime/$(f)";)
 	rm -f "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/main.wnd" \
