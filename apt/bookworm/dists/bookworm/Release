@@ -1,27 +1,27 @@
 Architectures: amd64
 Codename: bookworm
 Components: main
-Date: Fri, 04 Dec 2026 19:40:03 +0000
+Date: Sat, 05 Dec 2026 19:16:12 +0000
 Label: Wind
 Origin: Wind
 Suite: bookworm
 MD5Sum:
- bcaaed2107a2ccd04fb9e40ddd77b014              956 main/binary-amd64/Packages
- 382ba95aab5237972bac5389ece76704              636 main/binary-amd64/Packages.gz
- be04e47b83c3ccda998789f59248d878             1755 main/source/Sources
- 292fda9502e4ad7272ad634f92bc14e8              904 main/source/Sources.gz
+ e998adc29d767fde5f643ae4e15ab2dd             1950 main/binary-amd64/Packages
+ c3b6b43ef70e13997f34a8f80da3e697              872 main/binary-amd64/Packages.gz
+ 4f594584e36920e18379e17f734e896a             3510 main/source/Sources
+ b31a1bb12df41c157d5af9995c79981c             1461 main/source/Sources.gz
 SHA1:
- a826a9f45b19311ac05a30bfbbf731a7e6e5222d              956 main/binary-amd64/Packages
- 942122196f76b7b1f03aee6cf4bf45416c29670d              636 main/binary-amd64/Packages.gz
- 43b1930099e4a868f62181799752142c096769be             1755 main/source/Sources
- 7b2c9a3f0d95a45ea885f299462c555a1b3ba937              904 main/source/Sources.gz
+ c2db6488ca450c00769c927fba833ce217891869             1950 main/binary-amd64/Packages
+ 604683fa550349386b8d8ee650d8e2178d4d1533              872 main/binary-amd64/Packages.gz
+ c885643c35c06ee6149ff12a237fa5b6f4170ec3             3510 main/source/Sources
+ f8de3b5fc78eb5a5e5b13cbd6972ed8b3bb21e8a             1461 main/source/Sources.gz
 SHA256:
- 48d48a4bf0a9308397d8a98e5c47c5ba979104efbea1ef9a0450e379d20d5bc6              956 main/binary-amd64/Packages
- 13c8613672a25622d68c96553f091fba38a6c6e69d342d0b1f608f7c07f37237              636 main/binary-amd64/Packages.gz
- 0d9fd02e7bdec4b938ee1b7a4c61e42f64ded9808af9a759c8c996d1d0f7cef5             1755 main/source/Sources
- 4fd071f6fc9f4044737c1ce1360819f80346a142e7c9f3d42d1bb439269a114e              904 main/source/Sources.gz
+ 9c11fa057f821ed0cec4b07b801cd7264b33ec73bfb2dcc95f1640bdbad9f0e1             1950 main/binary-amd64/Packages
+ 3dd00dcba4364bdc9be54e8b0ad926e518a72c9004f2ce620cc2777168c5630c              872 main/binary-amd64/Packages.gz
+ 49447022af726ee295033b88f2343665291e71bb0c75b22007a00f1c8ec95354             3510 main/source/Sources
+ 77733ed81331b12d773741fd55dc8bebe5b6de5e9fe631460ebc31fae882e4b1             1461 main/source/Sources.gz
 SHA512:
- 56e7a69b1249d7583d889c746cce5f085f8c6b2bee9dec9e7bced8dff04596150e4bd1b621e69b1e4dec4be9535c694c60e31120f77a4882d191de7b226a3497              956 main/binary-amd64/Packages
- 7011b77479514adc58e490aaf069f454e58f7dd164633d16a6fe0b2824b62f323b681f7f64e645468b1ea9dbc8c312916b68b8dfae0142ee046289aa595dd593              636 main/binary-amd64/Packages.gz
- 2301b3b9462aa7e8c92173c69fa55b51a2f4208165f9412f66beb2eb258028e5c081d244395426600b4fa1084d3c50f31cd328bf6d21a776d2855f48f53081aa             1755 main/source/Sources
- 7456da425af41b21768a590f17e1f35bc1a0539f50acf32a235549a0cfa35d1c2b57e3d4a19a46d23528c79b38b274dfbe64952fb1d7510ab0970f78b83454ba              904 main/source/Sources.gz
+ ce2d7a208a251e6e8d62c42b9323e393e913045894d32af272ba8113ec58c59be9ba9c457f8149f57cb506b47fe654464d52409ee7c4522f1e9b0205be69e6c6             1950 main/binary-amd64/Packages
+ 9d6a890888c477c919ebc72f935251c32cf3decd4a50863b5d7fa2d80058c86cea965ea4259d9bba35a3fe51b732c1189911d6485e360e8a97898898507521a5              872 main/binary-amd64/Packages.gz
+ 91f37ef60f4182ad8c5961493a7f5494328955516708a303025bbc39a68d38919495c20cd40a60ea524f081efbfdd66b2c9e517a16a890c18884df9d2413fdf3             3510 main/source/Sources
+ c0a0dab877cafab9808a8707f769b20662619d4c87a68e1816033492907086fbcaae1dfc27d03c7db89af152655f359c847ef43ed0ecf0ab436da24a1d789566             1461 main/source/Sources.gz

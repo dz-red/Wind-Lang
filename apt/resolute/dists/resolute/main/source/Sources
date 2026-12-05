@@ -29,3 +29,34 @@ Checksums-Sha512:
  ababa0d47b114fac641ca7ac4924c7aaff649d705cfa2fbfc78661ab548038bdbd091b060fb3d9184d975bfadd02970a69ed5418a20173cc252572f9206edbc6 202542 wind-lang_2.0.0.orig.tar.gz
  d776208ed8700a67684967f154958ba4585eb3113daeec7284f879fef56b290d00f2e6f38e479ac9ab95fc99f8ddebe2f546bc234966bb6cdff919e2e2a7dece 2012 wind-lang_2.0.0-1.debian.tar.xz
 
+Package: wind-lang
+Format: 3.0 (quilt)
+Binary: wind-lang
+Architecture: amd64
+Version: 2.0.1-1
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Standards-Version: 4.7.2
+Build-Depends: debhelper-compat (= 13), libclang-dev
+Homepage: https://github.com/dz-red/Wind-Lang
+Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
+Vcs-Git: https://github.com/dz-red/Wind-Lang.git
+Directory: pool/main/w/wind-lang
+Package-List:
+ wind-lang deb devel optional arch=amd64
+Files:
+ b130075f23e9cb4891b935660305eb65 994 wind-lang_2.0.1-1.dsc
+ 95ac3c9877334bf362b2da325d17344b 318564 wind-lang_2.0.1.orig.tar.gz
+ ed8c41a65bcc89358c1119bfe511a2da 2092 wind-lang_2.0.1-1.debian.tar.xz
+Checksums-Sha1:
+ b8a1566d590bdf332ccc9282e5203fcf3bc4a74d 994 wind-lang_2.0.1-1.dsc
+ 5ac21ca221d0057be8333f187ddb2b5fa7496251 318564 wind-lang_2.0.1.orig.tar.gz
+ 9148bd5f2322d4e424969a366684610b6d8d41ae 2092 wind-lang_2.0.1-1.debian.tar.xz
+Checksums-Sha256:
+ 1c0934bfe5acdea037894eb4c07296eb798543e0da9a4fc4efd44884b30c366f 994 wind-lang_2.0.1-1.dsc
+ 46bf26b83537b2f7f320521ea640722573024da516b82311f5c8736129e1c5ea 318564 wind-lang_2.0.1.orig.tar.gz
+ 128adfb2f3d4eaa7ebea0a47c3a60d8c64f20ec1fa7b1b014dd1bcb1a39e07ac 2092 wind-lang_2.0.1-1.debian.tar.xz
+Checksums-Sha512:
+ 9b637c52c0de218af7b7e4b968d4be4070a68606396ada039b53df70b4d978a3672109baaeb790b10cf23a916ed2cd235488dfc87f470d55f5595ffc89ca7a9d 994 wind-lang_2.0.1-1.dsc
+ c59ffe60e1f1a7bb0eac5c9f083112943c95df31dbf644f85a418c404a8decc2dbe4e5c37a5139c601b6b11a4c0c1a7155bcad4d5e94c6bd8a5391e95f8b3a01 318564 wind-lang_2.0.1.orig.tar.gz
+ 5afc9cdc80229a0d76cfb21befe8fa30c429e9fbd704ece3b018ca9f7311cbf05750dce12a359fc642b44ca2cab76be8f8793b1c6b15e68d2a00dec60a7d73a9 2092 wind-lang_2.0.1-1.debian.tar.xz
+
