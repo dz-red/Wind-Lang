@@ -27,7 +27,14 @@ rpm:fedora-*)
     dnf install -y clang clang-devel gc-devel
     key=wind-rpm.asc
     ;;
-rpm:opensuse-*) zypper -n refresh; zypper -n install -y curl clang clang-devel gc-devel; key=wind-rpm.asc ;;
+    rpm:opensuse-*)
+        if test "$target" = opensuse-tumbleweed; then
+            sed -i 's|http://download.opensuse.org/tumbleweed/|https://downloadcontentcdn.opensuse.org/tumbleweed/|g' /etc/zypp/repos.d/*.repo
+        fi
+        zypper -n refresh
+        zypper -n install -y curl clang clang-devel gc-devel
+        key=wind-rpm.asc
+        ;;
 apk:*) apk add curl clang clang-dev gc-dev; key=wind-apk.rsa.pub; mode=explicit ;;
 xbps:*)
     xbps-install -Suy xbps
