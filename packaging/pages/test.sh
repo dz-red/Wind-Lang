@@ -11,6 +11,10 @@ mode=auto
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+export XDG_CONFIG_HOME=$work/xdg-config
+mkdir "$XDG_CONFIG_HOME"
+printf '[Default Applications]\ntext/x-wind=sentinel.desktop;\ntext/x-windbind=sentinel.desktop;\n' > "$XDG_CONFIG_HOME/mimeapps.list"
+cp "$XDG_CONFIG_HOME/mimeapps.list" original-mimeapps.list
 
 case "$family:$target" in
 apt:*)
@@ -119,10 +123,14 @@ else
     configure "$repo"
     manage add
 fi
+if test "$WIND_VERSION" != 2.0.0; then sh /recipes/ci/file-types.sh installed /usr/share; fi
 sh /recipes/ci/smoke-linux.sh "$mode"
 manage reinstall
+if test "$WIND_VERSION" != 2.0.0; then sh /recipes/ci/file-types.sh installed /usr/share; fi
 test "$(wind --version)" = "Wind $WIND_VERSION"
 manage remove
 test ! -e /usr/bin/wind
 test ! -e /usr/share/wind/runtime/hosted.c
 test ! -e /usr/share/licenses/wind/Wind-Output-and-Runtime-Exception.txt
+sh /recipes/ci/file-types.sh removed /usr/share
+cmp "$XDG_CONFIG_HOME/mimeapps.list" original-mimeapps.list

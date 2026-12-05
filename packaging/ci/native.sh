@@ -25,7 +25,9 @@ removed() {
 
 case "$family:$phase" in
 arch:build)
-    pacman -Syu --noconfirm --needed base-devel clang namcap
+    pacman-key --init
+    pacman-key --populate archlinux
+    pacman -Syu --noconfirm --needed base-devel clang namcap shared-mime-info hicolor-icon-theme
     useradd -m builder
     for name in wind-lang wind-lang-bin; do
         work=$(mktemp -d)
@@ -47,6 +49,8 @@ arch:build)
     done
     ;;
 arch:test)
+    pacman-key --init
+    pacman-key --populate archlinux
     pacman -Syu --noconfirm --needed clang gc
     pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
     installed_types

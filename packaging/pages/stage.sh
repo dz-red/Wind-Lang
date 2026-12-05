@@ -15,12 +15,16 @@ mkdir site
 if [[ $PUBLISH == true && $old_tag == "$TAG" ]]; then
     test "$(<previous/BUILD-RUN.txt)" = "$RUN_ID"
     cp -a previous/{apt,rpm,apk,xbps,index.html,RELEASE.txt,BUILD-RUN.txt,SHA256SUMS} site/
+    if [[ -d previous/archive ]]; then cp -a previous/archive site/; fi
     (cd site && sha256sum --strict -c SHA256SUMS)
     exit 0
 fi
 if [[ $PUBLISH == true && -n $old_tag ]]; then
     test "$(printf '%s\n%s\n' "$old_tag" "$TAG" | sort -V | tail -n 1)" = "$TAG"
     printf 'previous=%s\n' "$old_tag" >> "$GITHUB_OUTPUT"
+    mkdir -p "site/archive/$old_tag"
+    if [[ -d previous/archive ]]; then cp -a previous/archive/. site/archive/; fi
+    cp -a previous/{apt,rpm,apk,xbps,index.html,RELEASE.txt,BUILD-RUN.txt,SHA256SUMS} "site/archive/$old_tag/"
 else
     previous=$(mktemp -d)
 fi
@@ -100,7 +104,7 @@ sudo chown -R "$(id -u):$(id -g)" site
 (
     cd site
     shopt -s globstar nullglob
-    for file in BUILD-RUN.txt RELEASE.txt index.html apt/**/* rpm/**/* apk/**/* xbps/**/*; do
+    for file in BUILD-RUN.txt RELEASE.txt index.html apt/**/* rpm/**/* apk/**/* xbps/**/* archive/**/*; do
         if [[ -f $file ]]; then sha256sum -- "$file"; fi
     done > SHA256SUMS
 )
