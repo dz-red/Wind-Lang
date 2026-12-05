@@ -8,22 +8,21 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "wind-lang";
-  version = "2.0.0";
+  version = "2.0.1";
 
   src = fetchurl {
     url = "https://github.com/dz-red/Wind-Lang/releases/download/v${finalAttrs.version}/wind-${finalAttrs.version}-source.tar.gz";
-    hash = "sha256-9IKRraYWm7rF4nuQHnnaHGoAyWSe2yDSnNaLBVW7EJ8=";
+    hash = "sha256-Rr8muDU3svfzIFIepkByJXMCTaUWuCMR9chzYSnhxeo=";
   };
 
   nativeBuildInputs = [ makeWrapper ];
-  makeFlags = [ "WIND_CLANG_INCLUDE=" ];
+  makeFlags = [ "WIND_CLANG_INCLUDE=" "UPDATE_DESKTOP_CACHES=no" ];
   enableParallelBuilding = true;
 
   preInstall = ''
     installFlagsArray+=("PREFIX=$out")
   '';
   postInstall = ''
-    make -C ${../file-types/linux} install PREFIX="$out" UPDATE_DESKTOP_CACHES=no
     wrapProgram "$out/bin/wind" --prefix PATH : ${lib.makeBinPath [ stdenv.cc coreutils ]}
   '';
 

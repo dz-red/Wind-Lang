@@ -7,7 +7,7 @@ phase=$2
 recipes=${RECIPES:-/recipes}
 input=${INPUT:-/input}
 output=${OUTPUT:-/out}
-version=${WIND_VERSION:-2.0.0}
+version=${WIND_VERSION:?}
 source="wind-$version-source.tar.gz"
 binary="wind-$version-linux-x86_64.tar.gz"
 export LC_ALL=C
@@ -32,7 +32,7 @@ arch:build)
     for name in wind-lang wind-lang-bin; do
         work=$(mktemp -d)
         cp "$recipes/arch/$name/PKGBUILD" "$work/"
-        cp "$input/$source" "$input/$binary" "$input/wind-file-types.tar.gz" "$work/"
+        cp "$input/$source" "$input/$binary" "$work/"
         chown -R builder:builder "$work"
         cd "$work"
         runuser -u builder -- makepkg --printsrcinfo > generated
@@ -52,6 +52,8 @@ arch:test)
     pacman-key --init
     pacman-key --populate archlinux
     pacman -Syu --noconfirm --needed clang gc
+    pacman -U --noconfirm "$input/previous/wind-lang-2.0.0-1-x86_64.pkg.tar.zst"
+    test "$(wind --version)" = 'Wind 2.0.0'
     pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
     installed_types
     sh "$recipes/ci/smoke-linux.sh" auto
@@ -66,6 +68,8 @@ arch:test)
     test "$(wind --version)" = "Wind $version"
     pacman -R --noconfirm wind-lang
     removed
+    pacman -U --noconfirm "$input/previous/wind-lang-bin-2.0.0-1-x86_64.pkg.tar.zst"
+    test "$(wind --version)" = 'Wind 2.0.0'
     pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst
     installed_types
     if pacman -Qq | grep -Fx wind-lang; then exit 1; fi
@@ -85,7 +89,6 @@ deb:build)
     cp "$input/$source" "wind-lang_$version.orig.tar.gz"
     tar -xf "wind-lang_$version.orig.tar.gz"
     cp -a "$recipes/deb/debian" wind-source/
-    cp -R "$recipes/file-types/linux" wind-source/debian/wind-file-types
     chmod 755 wind-source/debian/rules
     series=$(. /etc/os-release; printf '%s' "$VERSION_CODENAME")
     sed -i "1s/) unstable;/) $series;/" wind-source/debian/changelog
@@ -145,7 +148,7 @@ fedora:build|suse:build)
     fi
     top=$(mktemp -d)
     mkdir "$top/SOURCES"
-    cp "$input/$source" "$input/wind-file-types.tar.gz" "$top/SOURCES/"
+    cp "$input/$source" "$top/SOURCES/"
     rpmbuild -ba --define "_topdir $top" "$recipes/rpm/wind-lang.spec"
     cp "$top"/RPMS/x86_64/*.rpm "$top"/SRPMS/*.rpm "$output/"
     test -f "$output"/wind-lang-"$version"-*.x86_64.rpm
@@ -182,7 +185,7 @@ fedora:test|suse:test)
 alpine:build)
     apk add alpine-sdk clang-dev
     mkdir /build
-    cp "$recipes/alpine/APKBUILD" "$input/$source" "$input/wind-file-types.tar.gz" /build/
+    cp "$recipes/alpine/APKBUILD" "$input/$source" /build/
     cd /build
     abuild-keygen -an
     cp /root/.abuild/*.rsa.pub /etc/apk/keys/
@@ -217,8 +220,6 @@ void:build)
     runuser -u builder -- git checkout --detach FETCH_HEAD
     test ! -e srcpkgs/wind-lang
     cp -R "$recipes/void/wind-lang" srcpkgs/
-    mkdir srcpkgs/wind-lang/files
-    cp -R "$recipes/file-types/linux" srcpkgs/wind-lang/files/wind-file-types
     mkdir -p "hostdir/sources/wind-lang-$version"
     cp "$input/$source" "hostdir/sources/wind-lang-$version/"
     chown -R builder:builder srcpkgs/wind-lang hostdir

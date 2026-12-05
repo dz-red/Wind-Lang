@@ -1,4 +1,4 @@
-wind-lang (2.0.0-2) unstable; urgency=medium
+wind-lang (2.0.1-1) unstable; urgency=medium
 
   * Install MIME definitions and document icons for Wind and WindBind.
 
