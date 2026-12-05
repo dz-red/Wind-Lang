@@ -15,7 +15,7 @@
             version = pkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
             src = self;
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            makeFlags = [ "WIND_CLANG_INCLUDE=" ];
+            makeFlags = [ "WIND_CLANG_INCLUDE=" "UPDATE_DESKTOP_CACHES=no" ];
             enableParallelBuilding = true;
             preInstall = ''
               installFlagsArray+=("PREFIX=$out")

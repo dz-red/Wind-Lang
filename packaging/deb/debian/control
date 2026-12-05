@@ -11,7 +11,7 @@ Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
 
 Package: wind-lang
 Architecture: amd64
-Depends: ${shlibs:Depends}, ${misc:Depends}, gcc, libc6-dev
+Depends: ${shlibs:Depends}, ${misc:Depends}, gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
 Suggests: clang, libclang-dev, libgc-dev, zlib1g-dev
 Description: compiler for the Wind programming language
  Wind is a statically typed language. The compiler checks Wind sources,

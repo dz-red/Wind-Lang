@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version)
+param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version, [string]$PreviousSetup)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -13,6 +13,33 @@ $prefix = Join-Path $env:RUNNER_TEMP 'Wind installed'
 $bin = Join-Path $prefix 'bin'
 $baseline = '%LOCALAPPDATA%\Wind test sentinel'
 $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+$classes = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes', $true)
+$types = @{
+    '.wnd' = @{ ProgID = 'WindLang.Source'; Icon = 'wind.ico' }
+    '.windbind' = @{ ProgID = 'WindLang.Binding'; Icon = 'windbind.ico' }
+}
+$sentinel = 'WindTest.ExistingEditor'
+
+function Set-ExtensionValue($Extension, $Name, $Value) {
+    $key = $classes.CreateSubKey($Extension)
+    try { $key.SetValue($Name, $Value) } finally { $key.Dispose() }
+}
+
+function Assert-ClassValue($Key, $Name, $Expected) {
+    $actual = [Microsoft.Win32.Registry]::GetValue("HKEY_CURRENT_USER\Software\Classes\$Key", $Name, $null)
+    if ($actual -cne $Expected) { throw "Unexpected value '$actual' for $Key [$Name]" }
+}
+
+function Assert-DocumentIcons {
+    foreach ($type in $types.Values) {
+        $icon = Join-Path $prefix "share\wind\icons\$($type.Icon)"
+        if (!(Test-Path -LiteralPath $icon)) { throw "Missing icon $icon" }
+        $id = $type.ProgID
+        Assert-ClassValue "$id\DefaultIcon" '' "`"$icon`",0"
+        $shell = $classes.OpenSubKey("$id\shell")
+        if ($null -ne $shell) { $shell.Dispose(); throw "Unexpected shell verbs for $id" }
+    }
+}
 
 function Invoke-Installer($Path, $Arguments) {
     $result = Start-Process -FilePath $Path -Wait -PassThru -ArgumentList $Arguments
@@ -30,12 +57,22 @@ function Remove-Wind {
     foreach ($path in @('bin/wind.exe', 'share/wind/runtime/hosted.c', 'share/licenses/wind/Inno-Setup.txt')) {
         if (Test-Path (Join-Path $prefix $path)) { throw "Installer left $path behind" }
     }
+    foreach ($type in $types.Values) {
+        if (Test-Path (Join-Path $prefix "share/wind/icons/$($type.Icon)")) { throw "Installer left $($type.Icon) behind" }
+        $key = $classes.OpenSubKey($type.ProgID)
+        if ($null -ne $key) { $key.Dispose(); throw "Installer left $($type.ProgID) behind" }
+    }
 }
 
 try {
+    foreach ($ext in $types.Keys) {
+        if (Test-Path "Registry::HKEY_CLASSES_ROOT\$ext") { throw "Test needs an unused extension: $ext" }
+    }
     $registry.SetValue('Path', $baseline, $pathKind)
     Invoke-Installer $Setup "$silent /TASKS=addtopath /DIR=`"$prefix`""
     Assert-UserPath "$baseline;$bin"
+    Assert-DocumentIcons
+    foreach ($ext in $types.Keys) { Assert-ClassValue $ext '' $null }
     $env:Path = "$bin;$env:MSYS2_ROOT\ucrt64\bin;$processPath"
     $wind = (Get-Command wind.exe).Source
     if ($wind -ne (Join-Path $bin 'wind.exe')) { throw 'Unexpected Wind on PATH' }
@@ -56,7 +93,62 @@ try {
     Assert-UserPath $baseline
     Remove-Wind
     Assert-UserPath $baseline
+
+    Invoke-Installer $Setup "$silent /TASKS=filetypes /DIR=`"$prefix`""
+    foreach ($ext in $types.Keys) {
+        Assert-ClassValue $ext '' $types[$ext].ProgID
+        Assert-ClassValue $ext 'PerceivedType' 'text'
+    }
+    Remove-Wind
+    foreach ($ext in $types.Keys) {
+        Assert-ClassValue $ext '' $null
+        Assert-ClassValue $ext 'PerceivedType' $null
+    }
+
+    Set-ExtensionValue '.wnd' '' $sentinel
+    Set-ExtensionValue '.windbind' 'WindTestSentinel' 'keep'
+    Set-ExtensionValue '.windbind' 'PerceivedType' 'document'
+    if ($PreviousSetup) {
+        Invoke-Installer $PreviousSetup "$silent /TASKS=addtopath /DIR=`"$prefix`""
+        if ((& (Join-Path $bin 'wind.exe') --version) -ne 'Wind 2.0.0') { throw 'Unexpected previous version' }
+        Assert-UserPath "$baseline;$bin"
+    }
+    foreach ($pass in 1..2) {
+        Invoke-Installer $Setup "$silent /TASKS=addtopath,filetypes /DIR=`"$prefix`""
+        if ((& (Join-Path $bin 'wind.exe') --version) -ne "Wind $Version") { throw 'Unexpected upgraded version' }
+        Assert-UserPath "$baseline;$bin"
+        Assert-DocumentIcons
+        Assert-ClassValue '.wnd' '' $sentinel
+        Assert-ClassValue '.windbind' '' $types['.windbind'].ProgID
+        Assert-ClassValue '.windbind' 'PerceivedType' 'document'
+    }
+    Invoke-Installer $Setup "$silent /MERGETASKS=!filetypes /DIR=`"$prefix`""
+    Assert-ClassValue '.windbind' '' $null
+    Invoke-Installer $Setup "$silent /TASKS=filetypes /DIR=`"$prefix`""
+    Assert-ClassValue '.windbind' '' $types['.windbind'].ProgID
+    Remove-Wind
+    Assert-ClassValue '.wnd' '' $sentinel
+    Assert-ClassValue '.windbind' '' $null
+    Assert-ClassValue '.windbind' 'WindTestSentinel' 'keep'
+    Assert-ClassValue '.windbind' 'PerceivedType' 'document'
+
+    Invoke-Installer $Setup "$silent /TASKS=filetypes /DIR=`"$prefix`""
+    Set-ExtensionValue '.windbind' '' $sentinel
+    Remove-Wind
+    Assert-ClassValue '.windbind' '' $sentinel
 } finally {
+    foreach ($ext in $types.Keys) {
+        $key = $classes.OpenSubKey($ext, $true)
+        if ($null -ne $key) {
+            if ($key.GetValue('') -ceq $sentinel) { $key.DeleteValue('') }
+            if ($key.GetValue('WindTestSentinel') -ceq 'keep') { $key.DeleteValue('WindTestSentinel') }
+            if ($ext -eq '.windbind' -and $key.GetValue('PerceivedType') -ceq 'document') { $key.DeleteValue('PerceivedType') }
+            $empty = $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0
+            $key.Dispose()
+            if ($empty) { $classes.DeleteSubKey($ext) }
+        }
+    }
+    $classes.Dispose()
     if ($null -eq $original) { $registry.DeleteValue('Path', $false) }
     else { $registry.SetValue('Path', $original, $originalKind) }
     $registry.Dispose()

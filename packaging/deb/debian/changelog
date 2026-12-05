@@ -1,3 +1,9 @@
+wind-lang (2.0.0-2) unstable; urgency=medium
+
+  * Install MIME definitions and document icons for Wind and WindBind.
+
+ -- Wind project <dz-red@users.noreply.github.com>  Sat, 05 Dec 2026 12:00:00 +0000
+
 wind-lang (2.0.0-1) unstable; urgency=medium
 
   * Package the stable upstream 2.0.0 release.

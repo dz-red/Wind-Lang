@@ -34,7 +34,9 @@ case "$family" in
 apt)
     gpg_setup
     mkdir -p "$(dirname "$repo")"
-    WIND_VERSION=$version WIND_PREVIOUS_APT=$previous \
+    set -- "$input"/wind-lang_"$version"-*_amd64.deb
+    test "$#" -eq 1
+    WIND_VERSION=$version WIND_DEB_VERSION=$(dpkg-deb -f "$1" Version) WIND_PREVIOUS_APT=$previous \
         WIND_SOURCE_SHA256=$WIND_SOURCE_SHA256 \
         sh /recipes/deb/repository.sh "$suite" "$input" "$repo" "$signer"
     printf '%s\n' "$signer" > "$repo/KEY-FINGERPRINT"

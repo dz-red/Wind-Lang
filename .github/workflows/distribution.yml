@@ -17,11 +17,36 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev
+      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme gtk-update-icon-cache
       - run: |
           test "$(uname -m)" = x86_64
           make -j2
       - run: make install PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
+      - name: Test document types on install, reinstall, and uninstall
+        run: |
+          sh packaging/ci/file-types.sh staged "$RUNNER_TEMP/Wind stage/share"
+          work=$(mktemp -d)
+          prefix="$work/Wind install"
+          export XDG_DATA_HOME="$prefix/share" XDG_CONFIG_HOME="$work/config"
+          export XDG_DATA_DIRS=/usr/share
+          theme="$prefix/share/icons/hicolor"
+          mkdir -p "$XDG_CONFIG_HOME" "$theme/32x32/mimetypes"
+          cp /usr/share/icons/hicolor/index.theme "$theme/"
+          printf '[Default Applications]\ntext/plain=sentinel.desktop;\n' > "$XDG_CONFIG_HOME/mimeapps.list"
+          cp "$XDG_CONFIG_HOME/mimeapps.list" "$work/original"
+          printf 'plain text\n' | tee "$work/source.wnd" > "$work/bindings.windbind"
+          for pass in install reinstall; do
+            make install PREFIX="$prefix"
+            sh packaging/ci/file-types.sh installed "$prefix/share"
+            test -s "$theme/icon-theme.cache"
+            LC_ALL=C gio info -a standard::content-type "$work/source.wnd" | grep -Fx '  standard::content-type: text/x-wind'
+            LC_ALL=C gio info -a standard::content-type "$work/bindings.windbind" | grep -Fx '  standard::content-type: text/x-windbind'
+          done
+          make uninstall PREFIX="$prefix"
+          sh packaging/ci/file-types.sh removed "$prefix/share"
+          test -d "$theme/32x32/mimetypes"
+          cmp "$theme/index.theme" /usr/share/icons/hicolor/index.theme
+          cmp "$XDG_CONFIG_HOME/mimeapps.list" "$work/original"
       - name: Check release binary dependencies
         run: |
           deps=$(LC_ALL=C readelf -d "$RUNNER_TEMP/Wind stage/bin/wind" | awk '/NEEDED/ {print $NF}')
@@ -169,7 +194,10 @@ jobs:
           New-Item -ItemType Directory $artifacts | Out-Null
           & $compiler "/DWindVersion=$version" "/DStageDir=$stage" "/DArtifactDir=$artifacts" "/DInnoLicense=$innoLicense" packaging/windows/Wind.iss
           $setup = Join-Path $artifacts "wind-$version-windows-x86_64-setup.exe"
-          packaging/windows/smoke-installer.ps1 -Setup $setup -Version $version
+          $previous = Join-Path $env:RUNNER_TEMP 'wind-2.0.0-setup.exe'
+          Invoke-WebRequest 'https://github.com/dz-red/Wind-Lang/releases/download/v2.0.0/wind-2.0.0-windows-x86_64-setup.exe' -OutFile $previous
+          if ((Get-FileHash $previous).Hash -ne '4bf211fa726a3d4275b1eaac82883e54311c65f095f48e330477810afca71d8e') { throw 'Unexpected v2.0.0 installer' }
+          packaging/windows/smoke-installer.ps1 -Setup $setup -Version $version -PreviousSetup $previous
           git archive --format=tar.gz --prefix=wind-source/ -o artifacts/wind-source.tar.gz HEAD
           python packaging/archive.py 'stage/Wind stage' artifacts windows-x86_64
           Push-Location artifacts
@@ -199,6 +227,20 @@ jobs:
       - run: |
           nix flake check --no-update-lock-file
           nix build --no-update-lock-file .#wind
+          sh packaging/ci/file-types.sh staged result/share
+          upgraded=$(mktemp -d)/profile
+          nix --override-flake wind-release 'github:dz-red/Wind-Lang/v2.0.0' profile install --profile "$upgraded" --no-update-lock-file 'wind-release#wind'
+          test "$("$upgraded/bin/wind" --version)" = 'Wind 2.0.0'
+          nix --override-flake wind-release "git+file://$PWD" profile upgrade --profile "$upgraded" --all
+          test "$("$upgraded/bin/wind" --version)" = "Wind $(cat VERSION)"
+          sh packaging/ci/file-types.sh staged "$upgraded/share"
+          profile=$(mktemp -d)/profile
+          for pass in install reinstall; do
+            nix profile install --profile "$profile" --no-update-lock-file .#wind
+            sh packaging/ci/file-types.sh staged "$profile/share"
+            nix profile remove --profile "$profile" wind
+            sh packaging/ci/file-types.sh removed "$profile/share"
+          done
           test "$(nix run --no-update-lock-file .#wind -- --version)" = "Wind $(cat VERSION)"
           wind=$(realpath result/bin/wind)
           work=$(mktemp -d)

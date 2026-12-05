@@ -1,16 +1,13 @@
-# Wind 2.0.0
+# Wind 2.0.1
 
 [Русский](RELEASE_NOTES.ru.md)
 
-## Changes since the previous generation
+## Changes since 2.0.0
 
-- Hosted validation now runs before C emission. `wind check` does not generate C or invoke the C compiler. Editor integrations can keep using `--check --stdin --diag-json`.
-- The parser handles interpolation and decimal/exponent literals independently of argument separators. Use `.` for fractions, `%` for remainder, `(expr)` to group, and `[expr]` for a one-element list.
-- Range bounds are evaluated once. Structural collection mutations during iteration are diagnosed. `take` exposes only the requested names; module-local dependencies remain local.
-- `int(frac)` truncates toward zero and checks the signed 32-bit range. `int(str)` validates the whole string. Invalid constant conversions fail at check time; invalid dynamic conversions fail at runtime. Numeric `bool` is false only for zero.
-- Hosted C emission and runtime are split into focused components. GCC remains the default; `--cc` selects another C compiler. WGC and Boehm are available on verified Linux builds.
-- New `build`, `run`, `check`, `ast` and `test` commands complement legacy forms. `run` passes arguments after `--` and returns the program status; `test` reads `Windtests`. See [INSTALL.md](INSTALL.md) and [LANGUAGE.md](LANGUAGE.md).
-- The compiler can be installed outside the source tree. Release bundles include the installed runtime sources, licenses, matching source archive and SHA‑256 sums.
+- Linux installs two text types, `text/x-wind` for `.wnd` sources and `text/x-windbind` for `.windbind` bindings, with separate document icons based on the official Wind logo.
+- The Windows installer has an unchecked option to register the two document types and icons for the current user when no association exists. A pre-existing editor choice is preserved. Neither platform registers a command that runs Wind files on double-click.
+- macOS continues to ship a portable CLI archive without Finder file-type registration. The Windows ZIP does not register file types either.
+- The language, compiler behavior and runtime are unchanged. See the [2.0.0 release](https://github.com/dz-red/Wind-Lang/releases/tag/v2.0.0) for the major-version changes.
 
 ## Platforms
 
@@ -35,7 +32,7 @@ Wind examples and the terms of third-party code do not change.
 ## Distribution notes
 
 Use the official release and verify the assets against `SHA256SUMS`; see
-[installation and verification](INSTALL.md). The matching `wind-2.0.0-source.tar.gz`
+[installation and verification](INSTALL.md). The matching `wind-2.0.1-source.tar.gz`
 contains the compiler, templates, runtime and build scripts. The Windows ZIP
 includes MinGW-w64 and GCC runtime notices; the installer also includes the
 Inno Setup notice. Toolchains, Boehm, libclang and optional WindBind libraries

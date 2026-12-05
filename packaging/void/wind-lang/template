@@ -2,10 +2,10 @@
 # SPDX-License-Identifier: MIT
 pkgname=wind-lang
 version=2.0.0
-revision=1
+revision=2
 archs="x86_64 x86_64-musl"
 wrksrc=wind-source
-depends="gcc ${XBPS_TARGET_LIBC}-devel"
+depends="gcc ${XBPS_TARGET_LIBC}-devel shared-mime-info hicolor-icon-theme"
 makedepends="clang21-devel"
 short_desc="Compiler for the Wind programming language"
 maintainer="Wind project <dz-red@users.noreply.github.com>"
@@ -25,6 +25,7 @@ do_check() {
 
 do_install() {
 	make install PREFIX=/usr DESTDIR="$DESTDIR"
+	make -C "$FILESDIR/wind-file-types" install PREFIX=/usr DESTDIR="$DESTDIR"
 	vlicense LICENSE
 	vlicense LICENSES/MIT.txt
 	vlicense LICENSES/Wind-Output-and-Runtime-Exception.txt
