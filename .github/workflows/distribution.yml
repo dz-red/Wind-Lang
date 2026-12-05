@@ -229,9 +229,11 @@ jobs:
           nix build --no-update-lock-file .#wind
           sh packaging/ci/file-types.sh staged result/share
           upgraded=$(mktemp -d)/profile
-          nix --override-flake wind-release 'github:dz-red/Wind-Lang/v2.0.0' profile install --profile "$upgraded" --no-update-lock-file 'wind-release#wind'
+          nix registry add wind-release 'github:dz-red/Wind-Lang/v2.0.0'
+          nix profile install --profile "$upgraded" --no-update-lock-file 'wind-release#wind'
           test "$("$upgraded/bin/wind" --version)" = 'Wind 2.0.0'
-          nix --override-flake wind-release "git+file://$PWD" profile upgrade --profile "$upgraded" --all
+          nix registry add wind-release "git+file://$PWD"
+          nix profile upgrade --profile "$upgraded" --all
           test "$("$upgraded/bin/wind" --version)" = "Wind $(cat VERSION)"
           sh packaging/ci/file-types.sh staged "$upgraded/share"
           profile=$(mktemp -d)/profile

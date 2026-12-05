@@ -172,6 +172,10 @@ jobs:
             cp -a "site/$name" "pages/$name"
             git -C pages add -- "$name"
           done
+          if [[ -d site/archive ]]; then
+            cp -a site/archive pages/
+            git -C pages add -- archive
+          fi
           cp site/index.html site/RELEASE.txt site/BUILD-RUN.txt site/SHA256SUMS pages/
           git -C pages add -- index.html RELEASE.txt BUILD-RUN.txt SHA256SUMS
           git -C pages diff --cached --check -- index.html RELEASE.txt BUILD-RUN.txt SHA256SUMS
@@ -197,7 +201,7 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
 
   public-test:
-    needs: [gate, deploy]
+    needs: [gate, sign, deploy]
     name: Public HTTPS (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -221,4 +225,5 @@ jobs:
           SUITE: ${{ matrix.suite }}
           IMAGE: ${{ matrix.image }}
           TAG: ${{ needs.gate.outputs.tag }}
+          PREVIOUS: ${{ needs.sign.outputs.previous }}
         run: bash packaging/pages/test-site.sh public

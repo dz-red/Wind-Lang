@@ -49,6 +49,13 @@ mv '%{buildroot}%{_datadir}/doc/wind' '%{buildroot}%{_docdir}/wind'
 %check
 test "$(./wind --version)" = 'Wind %{version}'
 
+%if ! 0%{?suse_version}
+%postun
+if [ "$1" -eq 0 ]; then
+    PKGSYSTEM_ENABLE_FSYNC=0 %{_bindir}/update-mime-database %{_datadir}/mime
+fi
+%endif
+
 %files
 %{_bindir}/wind
 %{_datadir}/wind/

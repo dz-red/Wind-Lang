@@ -21,6 +21,11 @@ if [[ $1 == candidate ]]; then
 else
     base=$PAGES_URL
     curl --proto '=https' -fsS --retry 5 "$base/SHA256SUMS" | cmp - site/SHA256SUMS
+    if [[ -n ${PREVIOUS:-} ]]; then
+        previous_url=$PAGES_URL/archive/$PREVIOUS
+        test "$(curl --proto '=https' -fsS --retry 5 "$previous_url/RELEASE.txt")" = "$PREVIOUS"
+        export WIND_PREVIOUS_VERSION=${PREVIOUS#v}
+    fi
 fi
 test "$(curl -fsS --retry 3 "$base/RELEASE.txt")" = "$TAG"
 docker run --rm --network host -v "$PWD/site:/pins:ro" -v "$PWD/packaging:/recipes:ro" \
