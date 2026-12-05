@@ -7,7 +7,7 @@ on:
     inputs:
       source-tag:
         description: Stable upstream release tag
-        default: v2.0.0
+        default: v2.0.1
         required: true
         type: string
   push:
@@ -18,9 +18,12 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
-  SOURCE_TAG: ${{ github.event.release.tag_name || inputs.source-tag || 'v2.0.0' }}
+  SOURCE_TAG: ${{ github.event.release.tag_name || inputs.source-tag || 'v2.0.1' }}
+  CANDIDATE_RUN: '47556714391'
+  CANDIDATE_COMMIT: 829a3ada607dd24168f841f0bf52949a1819eb7e
 
 jobs:
   native:
@@ -51,10 +54,25 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
       - name: Fetch and verify upstream release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAMILY: ${{ matrix.family }}
         run: |
           mkdir "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/packages"
-          sh packaging/ci/fetch-release.sh "$SOURCE_TAG" "$RUNNER_TEMP/upstream"
-          sh packaging/file-types/native-archive.sh > "$RUNNER_TEMP/upstream/wind-file-types.tar.gz"
+          if [[ $GITHUB_EVENT_NAME != release && $SOURCE_TAG == v2.0.1 ]] &&
+             [[ -z $(git ls-remote origin "refs/tags/$SOURCE_TAG") ]]; then
+            gh run view "$CANDIDATE_RUN" --json headSha,conclusion --jq 'select(.conclusion == "success") | .headSha' | grep -Fx "$CANDIDATE_COMMIT"
+            gh run download "$CANDIDATE_RUN" --name wind-linux-x86_64 --dir "$RUNNER_TEMP/upstream"
+            mv "$RUNNER_TEMP/upstream/wind-source.tar.gz" "$RUNNER_TEMP/upstream/wind-${SOURCE_TAG#v}-source.tar.gz"
+            (cd "$RUNNER_TEMP/upstream"; awk '$2 != "SHA256SUMS"' "$GITHUB_WORKSPACE/packaging/ci/releases/$SOURCE_TAG.sha256" | sha256sum --strict -c -)
+            test "$(gzip -dc "$RUNNER_TEMP/upstream/wind-${SOURCE_TAG#v}-source.tar.gz" | git get-tar-commit-id)" = "$CANDIDATE_COMMIT"
+          else
+            sh packaging/ci/fetch-release.sh "$SOURCE_TAG" "$RUNNER_TEMP/upstream"
+          fi
+          if [[ $FAMILY == arch ]]; then
+            gh run download 47404811056 --name wind-arch --dir "$RUNNER_TEMP/upstream/previous"
+            (cd "$RUNNER_TEMP/upstream/previous"; sha256sum --strict -c SHA256SUMS)
+          fi
       - name: Build and lint in clean target image
         env:
           IMAGE: ${{ matrix.image }}
@@ -100,11 +118,17 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-      - run: |
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           [[ "$SOURCE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           ref="github:dz-red/Wind-Lang/$SOURCE_TAG"
           expected="Wind ${SOURCE_TAG#v}"
           commit=$(git ls-remote origin "refs/tags/$SOURCE_TAG" "refs/tags/$SOURCE_TAG^{}" | awk 'END {print $1}')
+          if [[ -z $commit && $GITHUB_EVENT_NAME != release && $SOURCE_TAG == v2.0.1 ]]; then
+            commit=$CANDIDATE_COMMIT
+            ref="github:dz-red/Wind-Lang/$commit"
+          fi
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           test "$(nix flake metadata --json --no-update-lock-file "$ref" | jq -r .locked.rev)" = "$commit"
           nix flake check --no-update-lock-file "$ref"
@@ -119,11 +143,18 @@ jobs:
           nix profile remove --profile "$work/profile" wind
           test ! -x "$work/profile/bin/wind"
       - name: Test nixpkgs candidate against the pinned toolchain
-        if: env.SOURCE_TAG == 'v2.0.0'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [[ -z $(git ls-remote origin "refs/tags/$SOURCE_TAG") && $SOURCE_TAG == v2.0.1 ]]; then
+            gh run download "$CANDIDATE_RUN" --name wind-linux-x86_64 --dir "$RUNNER_TEMP/nix-source"
+            mv "$RUNNER_TEMP/nix-source/wind-source.tar.gz" "$RUNNER_TEMP/nix-source/wind-${SOURCE_TAG#v}-source.tar.gz"
+            (cd "$RUNNER_TEMP/nix-source"; awk '$2 ~ /-source\.tar\.gz$/' "$GITHUB_WORKSPACE/packaging/ci/releases/$SOURCE_TAG.sha256" | sha256sum --strict -c -)
+            nix-store --add-fixed sha256 "$RUNNER_TEMP/nix-source/wind-${SOURCE_TAG#v}-source.tar.gz"
+          fi
           candidate=$(nix build --impure --no-link --print-out-paths --expr "
             let
-              upstream = builtins.getFlake \"github:dz-red/Wind-Lang/deb4d7d9569b53cd454fe06e466d7e26c99c2029\";
+              upstream = builtins.getFlake \"github:dz-red/Wind-Lang/$CANDIDATE_COMMIT\";
               pkgs = import upstream.inputs.nixpkgs { system = builtins.currentSystem; };
             in pkgs.callPackage $PWD/packaging/nix/package.nix {}")
           sh packaging/ci/file-types.sh staged "$candidate/share"
