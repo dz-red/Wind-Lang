@@ -209,13 +209,8 @@ static int resource_pointer(CXType type, WindCPointer *out) {
     CXCursor decl = api.getTypeDeclaration(pointee);
     if (decl.kind != CXCursor_StructDecl || api.getCursorSemanticParent(decl).kind != CXCursor_TranslationUnit)
         return 0;
-    CXString spelling = api.getTypeSpelling(pointee);
-    const char *text = api.getCString(spelling);
     out->read_only = api.isConstQualifiedType(pointee);
-    int tagged = text && !strncmp(text, out->read_only ? "const struct " : "struct ",
-                                 out->read_only ? 13 : 7);
-    api.disposeString(spelling);
-    return tagged && copy_identifier(decl, out->tag, sizeof out->tag);
+    return copy_identifier(decl, out->tag, sizeof out->tag);
 }
 
 typedef struct {
@@ -324,6 +319,7 @@ static enum CXChildVisitResult visit(CXCursor cursor, CXCursor parent, CXClientD
     f->nargs = api.getNumArgTypes(type);
     if (f->nargs < 0 || f->nargs > WIND_C_MAX_PARAMS) return CXChildVisit_Break;
     CXType result = api.getResultType(original);
+    if (result.kind == CXType_Invalid) result = api.getResultType(type);
     f->result_record = record_type(lookup->header, result);
     f->result = f->result_record ? TK_C_RECORD : wind_type(result);
     if (f->result == TK_BAD && resource_pointer(result, &f->result_pointer)) f->result = TK_C_RESOURCE;
@@ -332,6 +328,7 @@ static enum CXChildVisitResult visit(CXCursor cursor, CXCursor parent, CXClientD
         return CXChildVisit_Break;
     for (int i = 0; i < f->nargs; i++) {
         CXType raw = api.getArgType(original, (unsigned)i);
+        if (raw.kind == CXType_Invalid) raw = api.getArgType(type, (unsigned)i);
         CXType arg = api.getCanonicalType(raw);
         f->arg_records[i] = record_type(lookup->header, raw);
         f->args[i] = f->arg_records[i] ? TK_C_RECORD : wind_type(arg);
