@@ -632,7 +632,7 @@ static const WindCModule *parse_binding(const char *name, const WindSource *sour
     m->source = source;
     m->functions = checked(calloc(1, sizeof *m->functions));
     int count, ok = 1;
-    Token *tokens = wind_lex(source->text, &count);
+    Token *tokens = wind_lex_binding(source->text, &count);
     BindingParser p = {tokens, source, diags};
     while (ok && p.t->kind != TK_EOF) {
         if (p.t->kind == TK_NEWLINE) { p.t++; continue; }

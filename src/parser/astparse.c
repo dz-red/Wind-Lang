@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "parser/astparse.h"
+#include "common/typebridge.h"
 
 typedef struct {
     const char *source, *decoded;
@@ -40,6 +41,7 @@ typedef struct {
     const WindSource *source;
     const InterpolationOrigin *origin;
     WindTargetMode target;
+    int constructor;
 } P;
 
 static void *own(P *p, void *memory) {
@@ -188,25 +190,16 @@ static void skipnl(P *p)   { while (cur(p) == TK_NEWLINE) adv(p); }
 
 static void expect_eol(P *p) {
     if (cur(p) == TK_NEWLINE) { adv(p); return; }
-    if (cur(p) == TK_EOF) return;
-    perr(p, "expected end of line, got %s", wind_token_kind_name(cur(p)));
+    if (cur(p) == TK_EOF || cur(p) == TK_RBRACE) return;
+    perr(p, "expected end of line or '}', got %s", wind_token_kind_name(cur(p)));
 }
-static void consume_end(P *p, TokenKind opener, const char *name) {
-    expect(p, TK_KW_END, "end");
-    if (cur(p) != TK_NEWLINE && cur(p) != TK_EOF) {
-        if (opener == TK_IDENT) {
-            if (cur(p) != TK_IDENT || strcmp(tok(p)->text, "http") != 0)
-                perr(p, "expected 'end' or 'end %s'", name);
-            adv(p);
-            expect(p, TK_DOT, "'.' in 'end http.serve'");
-            if (cur(p) != TK_IDENT || strcmp(tok(p)->text, "serve") != 0)
-                perr(p, "expected 'serve' in 'end http.serve'");
-            adv(p);
-        } else if (!accept(p, opener)) {
-            perr(p, "expected 'end' or 'end %s'", name);
-        }
-    }
-    expect_eol(p);
+
+static int accept_after_newlines(P *p, TokenKind k) {
+    int offset = 0;
+    while (peekk(p, offset) == TK_NEWLINE) offset++;
+    if (peekk(p, offset) != k) return 0;
+    skipnl(p);
+    return accept(p, k);
 }
 
 static int is_scalar_type(TokenKind k) {
@@ -226,21 +219,51 @@ static int at_pointer_type(P *p) {
            !strcmp(tok(p)->text, "ptr") && peekk(p, 1) == TK_LBRACKET;
 }
 
-static TokenKind expect_scalar_type(P *p, const char *what) {
+static TypeSyntax expect_scalar_type(P *p, const char *what) {
+    WindRange range = token_range(tok(p));
     if (at_pointer_type(p)) {
         adv(p); adv(p);
         TokenKind pointer = wind_pointer_type(type_at(p));
         if (pointer == TK_BAD)
             perr(p, "pointer element type must be `i32`, `u32`, or `u8`");
         adv(p);
-        expect(p, TK_RBRACKET, "']' after pointer element type");
-        return pointer;
+        const Token *close = expect(p, TK_RBRACKET, "']' after pointer element type");
+        range.end_line = close->end_line;
+        range.end_col = close->end_col;
+        return wind_type_syntax(pointer, original_range(p, range));
     }
     TokenKind k = type_at(p);
     if (!is_scalar_type(k))
         perr(p, "expected type (%s), got %s", what, wind_token_kind_name(cur(p)));
     adv(p);
-    return k;
+    return wind_type_syntax(k, original_range(p, range));
+}
+
+static TypeSyntax signature_type(P *p, const char *what, int parameter) {
+    if (cur(p) != TK_IDENT || is_scalar_type(type_at(p)) || at_pointer_type(p))
+        return expect_scalar_type(p, what);
+    Token *start = adv(p), *last = start;
+    size_t n = strlen(start->text);
+    int parts = 0;
+    while (peekk(p, parts) == TK_DOT && peekk(p, parts + 1) == TK_IDENT &&
+           (!parameter || peekk(p, parts + 2) == TK_DOT)) {
+        n += 1 + strlen(peektext(p, parts + 1));
+        parts += 2;
+    }
+    char *name = resize_owned(p, NULL, n + 1);
+    char *end = name + strlen(start->text);
+    memcpy(name, start->text, (size_t)(end - name));
+    for (int i = 0; i < parts; i += 2) {
+        adv(p);
+        last = adv(p);
+        *end++ = '.';
+        size_t len = strlen(last->text);
+        memcpy(end, last->text, len);
+        end += len;
+    }
+    *end = '\0';
+    return (TypeSyntax){.spelling = name, .named = 1,
+                        .range = original_range(p, (WindRange){start->line, start->col, last->end_line, last->end_col})};
 }
 
 static Expr  *parse_expr(P *p);
@@ -396,6 +419,33 @@ static Expr *parse_string_literal(P *p, const Token *literal) {
 static Expr *parse_primary(P *p) {
     Token *t = tok(p);
     switch (cur(p)) {
+        case TK_LBRACE: {
+            adv(p);
+            Expr *e = own(p, calloc(1, sizeof *e));
+            if (!e) { perror("calloc"); exit(1); }
+            e->kind = EX_STRUCT; e->line = t->line; e->col = t->col;
+            int cap = 0;
+            skipnl(p);
+            while (cur(p) != TK_RBRACE) {
+                Token *field = expect(p, TK_IDENT, "structure field name");
+                expect(p, TK_COLON, "':' after field name");
+                skipnl(p);
+                if (e->as.structure.n == cap) {
+                    cap = cap ? cap * 2 : 4;
+                    e->as.structure.names = resize_owned(p, e->as.structure.names, (size_t)cap * sizeof(char *));
+                    e->as.structure.values = resize_owned(p, e->as.structure.values, (size_t)cap * sizeof(Expr *));
+                    e->as.structure.slots = resize_owned(p, e->as.structure.slots, (size_t)cap * sizeof(int));
+                }
+                int i = e->as.structure.n++;
+                e->as.structure.names[i] = dup_s(p, field->text);
+                e->as.structure.values[i] = parse_expr(p);
+                skipnl(p);
+                if (!accept(p, TK_COMMA)) break;
+                skipnl(p);
+            }
+            expect(p, TK_RBRACE, "'}' after structure literal");
+            return e;
+        }
         case TK_INT_LIT: {
             adv(p);
             Expr *e = node(p, int, t->ival, t->line, t->col);
@@ -413,17 +463,12 @@ static Expr *parse_primary(P *p) {
         case TK_STR_LIT:  adv(p); return parse_string_literal(p, t);
         case TK_IDENT: {
             if (at_pointer_type(p) && peekk(p, 3) == TK_RBRACKET && peekk(p, 4) == TK_DOT) {
-                TokenKind type = expect_scalar_type(p, "pointer type");
+                TypeSyntax type = expect_scalar_type(p, "pointer type");
                 adv(p);
                 Token *name = expect(p, TK_IDENT, "name after type.");
                 return node(p, typed, type, dup_s(p, name->text), t->line, t->col);
             }
-            TokenKind type = type_at(p);
             adv(p);
-            if (p->target == WIND_TARGET_FREESTANDING && type != TK_IDENT && accept(p, TK_DOT)) {
-                Token *name = expect(p, TK_IDENT, "name after type.");
-                return node(p, typed, type, dup_s(p, name->text), t->line, t->col);
-            }
             return node(p, ident, dup_s(p, t->text), t->line, t->col);
         }
         case TK_LBRACKET: return parse_bracket(p);
@@ -444,7 +489,8 @@ static Expr *parse_primary(P *p) {
             }
             if (accept(p, TK_DOT)) {
                 Token *nm = expect(p, TK_IDENT, "name after type.");
-                return node(p, typed, ty, dup_s(p, nm->text), t->line, t->col);
+                return node(p, typed, wind_type_syntax(ty, original_range(p, token_range(t))),
+                            dup_s(p, nm->text), t->line, t->col);
             }
             perr(p, "expected '.' or '(' after type");
         }
@@ -472,6 +518,7 @@ static Expr *parse_postfix(P *p) {
             else if (cur(p) == TK_KW_STR)  { field = "str";  adv(p); }
             else if (cur(p) == TK_KW_FRAC) { field = "frac"; adv(p); }
             else if (cur(p) == TK_KW_BOOL) { field = "bool"; adv(p); }
+            else if (cur(p) == TK_KW_LIST) { field = "list"; adv(p); }
             else field = expect(p, TK_IDENT, "field name after '.'")->text;
             e = node(p, dot, e, dup_s(p, field), e->line, e->col);
         } else break;
@@ -545,9 +592,9 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
     if (ty == TK_KW_DICT) {
         adv(p);
         expect(p, TK_LBRACKET, "[");
-        TokenKind kty = expect_scalar_type(p, "key type");
+        TypeSyntax kty = expect_scalar_type(p, "key type");
         expect(p, TK_COMMA, ",");
-        TokenKind vty = expect_scalar_type(p, "value type");
+        TypeSyntax vty = expect_scalar_type(p, "value type");
         expect(p, TK_RBRACKET, "]");
         expect(p, TK_DOT, "'.' between dict[..] and name (dict[str,int].cfg)");
         Token *nm = expect(p, TK_IDENT, "dict name");
@@ -579,13 +626,14 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
     if (ty == TK_KW_LIST) {
         adv(p);
         expect(p, TK_LBRACKET, "[");
-        TokenKind ety = expect_scalar_type(p, "list element type");
+        TypeSyntax ety = expect_scalar_type(p, "list element type");
         expect(p, TK_RBRACKET, "]");
         expect(p, TK_DOT, "'.' between list[..] and name (list[int].nums)");
         Token *nm = expect(p, TK_IDENT, "list name");
         Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
         s->as.decl.is_global = is_global;
         s->as.decl.dtype.kind = DT_LIST;
+        s->as.decl.dtype.list_depth = 1;
         s->as.decl.dtype.base = ety;
         s->as.decl.name = dup_s(p, nm->text);
         if (accept(p, TK_ASSIGN)) s->as.decl.init = parse_expr(p);
@@ -596,7 +644,7 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
     if (ty == TK_KW_ARRAY) {
         adv(p);
         expect(p, TK_LBRACKET, "[");
-        TokenKind ety = expect_scalar_type(p, "array element type");
+        TypeSyntax ety = expect_scalar_type(p, "array element type");
         expect(p, TK_COMMA, ",");
         Expr *size = parse_expr(p);
         expect(p, TK_RBRACKET, "]");
@@ -614,16 +662,20 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
 
     if (!is_scalar_type(ty) && !at_pointer_type(p))
         perr(p, "expected declaration type, got %s", wind_token_kind_name(ty));
-    ty = expect_scalar_type(p, "declaration type");
+    TypeSyntax base_type = expect_scalar_type(p, "declaration type");
     expect(p, TK_DOT, "'.' between type and name (e.g. int.x)");
 
-    int is_list = 0;
-    if (cur(p) == TK_KW_LIST) { adv(p); expect(p, TK_DOT, "'.' after list (int.list.nums)"); is_list = 1; }
+    unsigned list_depth = 0;
+    while (accept(p, TK_KW_LIST)) {
+        if (++list_depth > 64) perr(p, "list type nesting exceeds 64 levels");
+        expect(p, TK_DOT, "'.' after list (int.list.nums)");
+    }
 
     Token *nm = expect(p, TK_IDENT, "variable name");
     char *name = dup_s(p, nm->text);
 
     if (cur(p) == TK_LBRACKET) {
+        if (list_depth) perr(p, "a list declaration cannot carry an array length or index");
         adv(p);
         Expr *idx = parse_expr(p);
         expect(p, TK_RBRACKET, "]");
@@ -631,8 +683,7 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
             Expr *val = parse_expr(p);
             expect_eol(p);
             Stmt *a = node(p, stmt, ST_ASSIGN, line, col);
-            Expr *base = p->target == WIND_TARGET_FREESTANDING ?
-                node(p, typed, ty, name, line, col) : node(p, ident, name, line, col);
+            Expr *base = node(p, typed, base_type, name, line, col);
             a->as.assign.target = node(p, index, base, idx, line, col);
             a->as.assign.op = TK_ASSIGN;
             a->as.assign.value = val;
@@ -642,7 +693,7 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
         Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
         s->as.decl.is_global = is_global;
         s->as.decl.dtype.kind = DT_ARRAY;
-        s->as.decl.dtype.base = ty;
+        s->as.decl.dtype.base = base_type;
         s->as.decl.dtype.array_size = idx;
         s->as.decl.name = name;
         return s;
@@ -650,8 +701,9 @@ static Stmt *parse_decl(P *p, int is_global, int line, int col) {
 
     Stmt *s = node(p, stmt, ST_VAR_DECL, line, col);
     s->as.decl.is_global = is_global;
-    s->as.decl.dtype.kind = is_list ? DT_LIST : DT_SCALAR;
-    s->as.decl.dtype.base = ty;
+    s->as.decl.dtype.kind = list_depth ? DT_LIST : DT_SCALAR;
+    s->as.decl.dtype.list_depth = list_depth;
+    s->as.decl.dtype.base = base_type;
     s->as.decl.name = name;
     if (accept(p, TK_ASSIGN)) s->as.decl.init = parse_expr(p);
     expect_eol(p);
@@ -671,6 +723,35 @@ static Stmt *parse_var(P *p, int is_global, int line, int col) {
     return s;
 }
 
+static Stmt *parse_modified_decl(P *p, int is_global, int line, int col) {
+    Token *modifier = cur(p) == TK_KW_CONST ? adv(p) : NULL;
+    Stmt *s;
+    if (cur(p) == TK_IDENT && !is_scalar_type(type_at(p)) && !at_pointer_type(p)) {
+        TypeSyntax type = signature_type(p, "declaration type", 1);
+        expect(p, TK_DOT, "'.' between type and name");
+        unsigned depth = 0;
+        while (accept(p, TK_KW_LIST)) {
+            if (++depth > 64) perr(p, "list type nesting exceeds 64 levels");
+            expect(p, TK_DOT, "'.' after list");
+        }
+        Token *name = expect(p, TK_IDENT, "variable name");
+        s = node(p, stmt, ST_VAR_DECL, line, col);
+        s->as.decl.is_global = is_global;
+        s->as.decl.dtype.base = type;
+        s->as.decl.dtype.kind = depth ? DT_LIST : DT_SCALAR;
+        s->as.decl.dtype.list_depth = depth;
+        s->as.decl.name = dup_s(p, name->text);
+        if (accept(p, TK_ASSIGN)) s->as.decl.init = parse_expr(p);
+        expect_eol(p);
+    } else s = cur(p) == TK_KW_VAR ? parse_var(p, is_global, line, col) : parse_decl(p, is_global, line, col);
+    if (modifier) {
+        if (s->kind != ST_VAR_DECL || !s->as.decl.init)
+            parse_error(p, modifier, "a const declaration requires an initializer");
+        s->as.decl.is_const = 1;
+    }
+    return s;
+}
+
 static void ifclause_push(P *p, IfClause **arr, int *n, int *cap, Expr *cond, Block body) {
     if (*n >= *cap) {
         *cap = *cap ? *cap * 2 : 4;
@@ -684,25 +765,22 @@ static Stmt *parse_if(P *p, int line, int col) {
     IfClause *clauses = NULL; int n = 0, cap = 0;
     Block else_b = {0}; int has_else = 0;
 
-    Expr *cond = parse_expr(p); expect_eol(p);
+    Expr *cond = parse_expr(p);
     Block body = parse_block(p);
     ifclause_push(p, &clauses, &n, &cap, cond, body);
 
-    while (cur(p) == TK_KW_ELSE) {
-        adv(p);
-        if (cur(p) == TK_KW_IF) {
-            adv(p);
-            Expr *c2 = parse_expr(p); expect_eol(p);
+    while (accept_after_newlines(p, TK_KW_ELSE)) {
+        if (accept(p, TK_KW_IF)) {
+            Expr *c2 = parse_expr(p);
             Block b2 = parse_block(p);
             ifclause_push(p, &clauses, &n, &cap, c2, b2);
         } else {
-            expect_eol(p);
             else_b = parse_block(p);
             has_else = 1;
             break;
         }
     }
-    consume_end(p, TK_KW_IF, "if");
+    expect_eol(p);
     Stmt *s = node(p, stmt, ST_IF, line, col);
     s->as.iff.clauses = clauses; s->as.iff.nclauses = n;
     s->as.iff.else_b = else_b; s->as.iff.has_else = has_else;
@@ -711,9 +789,9 @@ static Stmt *parse_if(P *p, int line, int col) {
 
 static Stmt *parse_while(P *p, int line, int col) {
     expect(p, TK_KW_WHILE, "while");
-    Expr *cond = parse_expr(p); expect_eol(p);
+    Expr *cond = parse_expr(p);
     Block body = parse_block(p);
-    consume_end(p, TK_KW_WHILE, "while");
+    expect_eol(p);
     Stmt *s = node(p, stmt, ST_WHILE, line, col);
     s->as.whilel.cond = cond; s->as.whilel.body = body;
     return s;
@@ -721,9 +799,9 @@ static Stmt *parse_while(P *p, int line, int col) {
 
 static Stmt *parse_repeat(P *p, int line, int col) {
     expect(p, TK_KW_REPEAT, "repeat");
-    Expr *count = parse_expr(p); expect_eol(p);
+    Expr *count = parse_expr(p);
     Block body = parse_block(p);
-    consume_end(p, TK_KW_REPEAT, "repeat");
+    expect_eol(p);
     Stmt *s = node(p, stmt, ST_REPEAT, line, col);
     s->as.repeatl.count = count; s->as.repeatl.body = body;
     return s;
@@ -733,9 +811,9 @@ static Stmt *parse_loop(P *p, int line, int col) {
     expect(p, TK_KW_LOOP, "loop");
     Token *v = expect(p, TK_IDENT, "loop variable name");
     expect(p, TK_KW_IN, "in");
-    Expr *coll = parse_expr(p); expect_eol(p);
+    Expr *coll = parse_expr(p);
     Block body = parse_block(p);
-    consume_end(p, TK_KW_LOOP, "loop");
+    expect_eol(p);
     Stmt *s = node(p, stmt, ST_LOOP, line, col);
     s->as.loopl.var = dup_s(p, v->text); s->as.loopl.coll = coll; s->as.loopl.body = body;
     return s;
@@ -746,26 +824,23 @@ static Stmt *parse_for(P *p, int line, int col) {
     Token *v = expect(p, TK_IDENT, "loop variable name");
     expect(p, TK_KW_IN, "in");
     Expr *first = parse_expr(p);
-    if (accept(p, TK_DOTDOT)) {
-        Expr *to = parse_expr(p); expect_eol(p);
-        Block body = parse_block(p);
-        consume_end(p, TK_KW_FOR, "for");
-        Stmt *s = node(p, stmt, ST_FOR, line, col);
-        s->as.forr.var = dup_s(p, v->text);
-        s->as.forr.from = first; s->as.forr.to = to; s->as.forr.body = body;
-        return s;
-    }
-    expect_eol(p);
+    expect(p, TK_DOTDOT, "'..' between range bounds; use 'loop' to iterate a collection");
+    Expr *to = parse_expr(p);
     Block body = parse_block(p);
-    consume_end(p, TK_KW_FOR, "for");
-    Stmt *s = node(p, stmt, ST_LOOP, line, col);
-    s->as.loopl.var = dup_s(p, v->text); s->as.loopl.coll = first; s->as.loopl.body = body;
+    expect_eol(p);
+    Stmt *s = node(p, stmt, ST_FOR, line, col);
+    s->as.forr.var = dup_s(p, v->text);
+    s->as.forr.from = first; s->as.forr.to = to; s->as.forr.body = body;
     return s;
 }
 
-static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
-    Token *start = expect(p, TK_KW_FUNC, "func");
-    Token *nm = expect(p, TK_IDENT, "function name");
+static Stmt *parse_callable(P *p, int line, int col, WindFuncLinkage linkage, const char *owner, int ctor, int body_optional) {
+    Token *start = ctor ? adv(p) : expect(p, TK_KW_FUNC, "func");
+    Token *nm = start;
+    if (!ctor) {
+        expect(p, TK_DOT, "'.' after 'func' (e.g. func.name())");
+        nm = expect(p, TK_IDENT, "function name");
+    }
     expect(p, TK_LPAREN, "(");
     Param *params = NULL; int nparams = 0, cap = 0;
     skipnl(p);
@@ -773,8 +848,12 @@ static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
         do {
             skipnl(p);
             WindRange range = token_range(tok(p));
-            TokenKind pty = expect_scalar_type(p, "parameter type");
+            TypeSyntax pty = signature_type(p, "parameter type", 1);
             expect(p, TK_DOT, "'.' between type and parameter name (int.x)");
+            while (accept(p, TK_KW_LIST)) {
+                if (++pty.list_depth > 64) perr(p, "list type nesting exceeds 64 levels");
+                expect(p, TK_DOT, "'.' after list");
+            }
             Token *pn = expect(p, TK_IDENT, "parameter name");
             if (nparams >= cap) {
                 cap = cap ? cap * 2 : 4;
@@ -789,46 +868,77 @@ static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
     }
     skipnl(p);
     expect(p, TK_RPAREN, ")");
-    WindRange type_range = token_range(start);
-    TokenKind ret = TK_KW_VOID;
+    TypeSyntax ret = wind_type_syntax(TK_KW_VOID, token_range(start));
     if (accept(p, TK_ARROW)) {
-        Token *type = tok(p);
-        if (cur(p) == TK_KW_VOID) adv(p);
-        else if (is_scalar_type(type_at(p)) || at_pointer_type(p)) ret = expect_scalar_type(p, "return type");
+        if (ctor) perr(p, "constructor cannot declare a result type");
+        if (cur(p) == TK_KW_VOID) ret = wind_type_syntax(TK_KW_VOID, token_range(adv(p)));
+        else if (is_scalar_type(type_at(p)) || cur(p) == TK_IDENT) ret = signature_type(p, "return type", 0);
         else
             perr(p, "expected return type after '->', got %s", wind_token_kind_name(cur(p)));
-        type_range = token_range(type);
+        while (cur(p) == TK_DOT && peekk(p, 1) == TK_KW_LIST) {
+            adv(p); adv(p);
+            if (++ret.list_depth > 64) perr(p, "list type nesting exceeds 64 levels");
+        }
     } else if (is_scalar_type(type_at(p)) || at_pointer_type(p) || cur(p) == TK_KW_VOID) {
-        perr(p, "return type requires '->' (e.g. func f() -> str)");
+        perr(p, "return type requires '->' (e.g. func.f() -> str)");
     } else if (linkage == WIND_FUNC_EXTERN) {
-        perr(p, "expected an explicit result type for `extern func`");
+        perr(p, "expected an explicit result type for `extern func.name`");
+    }
+    Block body = {0};
+    int look = 0;
+    while (peekk(p, look) == TK_NEWLINE) look++;
+    int no_body = body_optional && peekk(p, look) != TK_LBRACE;
+    if (linkage != WIND_FUNC_EXTERN && !no_body) {
+        int outer = p->constructor;
+        p->constructor = ctor;
+        body = parse_block(p);
+        p->constructor = outer;
+    }
+    if (ctor) {
+        Stmt *self = node(p, stmt, ST_VAR_DECL, line, col);
+        self->as.decl.name = dup_s(p, "self");
+        self->as.decl.dtype.base = (TypeSyntax){.spelling = dup_s(p, owner), .named = 1};
+        body.items = resize_owned(p, body.items, (size_t)(body.n + 2) * sizeof *body.items);
+        memmove(body.items + 1, body.items, (size_t)body.n * sizeof *body.items);
+        body.items[0] = self;
+        Stmt *result = node(p, stmt, ST_RETURN, body.range.end_line, body.range.end_col);
+        result->as.ret.value = node(p, ident, dup_s(p, "self"), result->line, result->col);
+        result->as.ret.constructor_result = 1;
+        result->as.ret.range = body.range;
+        body.items[++body.n] = result;
+        body.n++;
     }
     expect_eol(p);
-    Block body = {0};
-    if (linkage != WIND_FUNC_EXTERN) {
-        body = parse_block(p);
-        consume_end(p, TK_KW_FUNC, "func");
-    }
     Stmt *s = node(p, stmt, ST_FUNC, line, col);
     s->as.func.name = dup_s(p, nm->text);
     s->as.func.params = params; s->as.func.nparams = nparams;
     s->as.func.ret = ret; s->as.func.body = body;
-    s->as.func.type_range = type_range;
     s->as.func.name_range = token_range(nm);
     s->as.func.linkage = linkage;
+    s->as.func.member_owner = owner ? dup_s(p, owner) : NULL;
+    s->as.func.constructor = ctor;
+    s->as.func.no_body = no_body;
     return s;
+}
+
+static Stmt *parse_func(P *p, int line, int col, WindFuncLinkage linkage) {
+    return parse_callable(p, line, col, linkage, NULL, 0, 0);
 }
 
 static Stmt *parse_return(P *p, int line, int col) {
     Token *keyword = expect(p, TK_KW_RETURN, "return");
     Stmt *s = node(p, stmt, ST_RETURN, line, col);
     s->as.ret.range = token_range(keyword);
-    if (cur(p) != TK_NEWLINE && cur(p) != TK_EOF) {
+    if (cur(p) != TK_NEWLINE && cur(p) != TK_EOF && cur(p) != TK_RBRACE) {
+        if (p->constructor) perr(p, "constructor cannot return a value");
         s->as.ret.range = token_range(tok(p));
         s->as.ret.value = parse_expr(p);
         const Token *last = &p->toks[p->pos - 1];
         s->as.ret.range.end_line = last->end_line;
         s->as.ret.range.end_col = last->end_col;
+    } else if (p->constructor) {
+        s->as.ret.value = node(p, ident, dup_s(p, "self"), line, col);
+        s->as.ret.constructor_result = 1;
     }
     expect_eol(p);
     return s;
@@ -836,14 +946,13 @@ static Stmt *parse_return(P *p, int line, int col) {
 
 static Stmt *parse_try(P *p, int line, int col) {
     expect(p, TK_KW_TRY, "try");
-    expect_eol(p);
     Block body = parse_block(p);
+    skipnl(p);
     expect(p, TK_KW_CATCH, "catch");
     char *cv = NULL;
     if (cur(p) == TK_IDENT) cv = dup_s(p, adv(p)->text);
-    expect_eol(p);
     Block catch_b = parse_block(p);
-    consume_end(p, TK_KW_TRY, "try");
+    expect_eol(p);
     Stmt *s = node(p, stmt, ST_TRY, line, col);
     s->as.tryc.body = body; s->as.tryc.catch_var = cv; s->as.tryc.catch_b = catch_b;
     return s;
@@ -903,7 +1012,8 @@ static Stmt *parse_output(P *p, int line, int col) {
 static Stmt *parse_http_serve(P *p, int line, int col) {
     expect(p, TK_IDENT, "http"); expect(p, TK_DOT, "."); expect(p, TK_IDENT, "serve");
     Expr *port = parse_expr(p);
-    expect_eol(p);
+    skipnl(p);
+    expect(p, TK_LBRACE, "'{' to open the HTTP route block");
     Route *routes = NULL; int nroutes = 0, cap = 0;
     skipnl(p);
     while (cur(p) == TK_KW_ON) {
@@ -919,7 +1029,8 @@ static Stmt *parse_http_serve(P *p, int line, int col) {
         routes[nroutes].path = path; routes[nroutes].handler = handler; nroutes++;
         skipnl(p);
     }
-    consume_end(p, TK_IDENT, "http.serve");
+    expect(p, TK_RBRACE, "'}' to close the HTTP route block");
+    expect_eol(p);
     Stmt *s = node(p, stmt, ST_HTTP_SERVE, line, col);
     s->as.serve.port = port; s->as.serve.routes = routes; s->as.serve.nroutes = nroutes;
     s->as.serve.body.items = NULL; s->as.serve.body.n = 0;
@@ -944,20 +1055,20 @@ static Stmt *parse_assign_or_expr(P *p, int line, int col) {
     return s;
 }
 
-static int at_block_end(P *p) {
-    TokenKind k = cur(p);
-    return k == TK_KW_END || k == TK_KW_ELSE || k == TK_KW_CATCH || k == TK_EOF;
-}
-
 static Block parse_block(P *p) {
-    Block b; b.items = NULL; b.n = 0;
+    skipnl(p);
+    Token *open = expect(p, TK_LBRACE, "'{' to open the block");
+    Block b = {.range = token_range(open)};
     int cap = 0;
     skipnl(p);
-    while (!at_block_end(p)) {
+    while (cur(p) != TK_RBRACE && cur(p) != TK_EOF) {
         Stmt *s = parse_stmt(p);
         if (s) stmt_push(p, &b, &cap, s);
         skipnl(p);
     }
+    Token *close = expect(p, TK_RBRACE, "'}' to close the block");
+    b.range.end_line = close->end_line;
+    b.range.end_col = close->end_col;
     return b;
 }
 
@@ -1023,7 +1134,9 @@ static Stmt *parse_stmt(P *p) {
     switch (cur(p)) {
         case TK_KW_GLOBAL:
             adv(p);
-            return cur(p) == TK_KW_VAR ? parse_var(p, 1, line, col) : parse_decl(p, 1, line, col);
+            return parse_modified_decl(p, 1, line, col);
+        case TK_KW_CONST:
+            return parse_modified_decl(p, 0, line, col);
         case TK_KW_INT: case TK_KW_FRAC: case TK_KW_STR: case TK_KW_BOOL:
         case TK_KW_DICT: case TK_KW_LIST: case TK_KW_ARRAY:
             return parse_decl(p, 0, line, col);
@@ -1034,6 +1147,8 @@ static Stmt *parse_stmt(P *p) {
         case TK_KW_LOOP:     return parse_loop(p, line, col);
         case TK_KW_FOR:      return parse_for(p, line, col);
         case TK_KW_FUNC:     return parse_func(p, line, col, WIND_FUNC_INTERNAL);
+        case TK_KW_FN:       perr(p, "'fn' declarations are not supported; use 'func.name(...) { ... }'");
+        case TK_KW_END:      perr(p, "'end' does not close a block; use '}'");
         case TK_KW_RETURN:   return parse_return(p, line, col);
         case TK_KW_TRY:      return parse_try(p, line, col);
         case TK_KW_THROW:    return parse_throw(p, line, col);
@@ -1052,10 +1167,9 @@ static Stmt *parse_stmt(P *p) {
             if (at_pointer_type(p) && peekk(p, 3) == TK_RBRACKET && peekk(p, 4) == TK_DOT)
                 return parse_decl(p, 0, line, col);
             if (type_at(p) != TK_IDENT && peekk(p, 1) == TK_DOT &&
-                (p->target == WIND_TARGET_FREESTANDING ||
-                 (peekk(p, 2) == TK_IDENT &&
+                (peekk(p, 2) == TK_KW_LIST || (peekk(p, 2) == TK_IDENT &&
                   (peekk(p, 3) == TK_ASSIGN || peekk(p, 3) == TK_LBRACKET ||
-                   peekk(p, 3) == TK_NEWLINE || peekk(p, 3) == TK_EOF))))
+                   peekk(p, 3) == TK_NEWLINE || peekk(p, 3) == TK_EOF || peekk(p, 3) == TK_RBRACE))))
                 return parse_decl(p, 0, line, col);
             if (at_target_directive(p))
                 target_error(p, t, "target directive must be at the start of the entry file", (WindRange){0});
@@ -1072,6 +1186,202 @@ static Stmt *parse_stmt(P *p) {
             perr(p, "unexpected statement start: %s", wind_token_kind_name(cur(p)));
     }
     return NULL;
+}
+
+static int word_at(P *p, const char *name) {
+    return cur(p) == TK_IDENT && !strcmp(tok(p)->text, name);
+}
+
+static int nominal_at(P *p) {
+    return ((word_at(p, "struct") || cur(p) == TK_KW_CLASS || word_at(p, "interface")) && peekk(p, 1) == TK_DOT) ||
+           (word_at(p, "abstract") && peekk(p, 1) == TK_KW_CLASS && peekk(p, 2) == TK_DOT);
+}
+
+static void parse_structure(P *p, Program *out, int *body_cap, const char *prefix) {
+    int abstract = word_at(p, "abstract");
+    if (abstract) adv(p);
+    WindNominalKind kind = cur(p) == TK_KW_CLASS ? WIND_NOMINAL_CLASS :
+        word_at(p, "interface") ? WIND_NOMINAL_INTERFACE : WIND_NOMINAL_STRUCT;
+    adv(p);
+    expect(p, TK_DOT, "'.' before type name");
+    Token *name = expect(p, TK_IDENT, "type name");
+    char full[1024];
+    if (snprintf(full, sizeof full, "%s%s", prefix, name->text) >= (int)sizeof full)
+        parse_error(p, name, "qualified structure name is too long");
+    WindStruct s = {.name = dup_s(p, full), .source = p->source, .range = token_range(name),
+                    .kind = kind, .abstract = abstract, .base = WT_UNKNOWN};
+    if (kind == WIND_NOMINAL_CLASS && accept(p, TK_COLON)) {
+        do {
+            s.parents = resize_owned(p, s.parents, (size_t)(s.nparents + 1) * sizeof *s.parents);
+            s.parents[s.nparents++] = signature_type(p, "base class or interface", 0);
+        } while (accept(p, TK_COMMA));
+    }
+    int capacity = 0, static_capacity = 0;
+    skipnl(p);
+    expect(p, TK_LBRACE, "'{' to open structure");
+    skipnl(p);
+    int start_members = out->body.n;
+    Stmt **initializers = NULL;
+    int ninitializers = 0;
+    while (cur(p) != TK_RBRACE) {
+        int access = -1;
+        unsigned flags = 0;
+        while (kind != WIND_NOMINAL_STRUCT && cur(p) == TK_IDENT) {
+            int a = word_at(p, "private") ? WIND_PRIVATE : word_at(p, "protected") ? WIND_PROTECTED :
+                word_at(p, "public") ? WIND_PUBLIC : -1;
+            unsigned flag = word_at(p, "static") ? WIND_STATIC : word_at(p, "virtual") ? WIND_VIRTUAL :
+                word_at(p, "override") ? WIND_OVERRIDE : word_at(p, "abstract") ? WIND_ABSTRACT : 0;
+            if (a >= 0) {
+                if (access >= 0) perr(p, "duplicate member access modifier");
+                access = a;
+            } else if (flag) {
+                if (flags & flag) perr(p, "duplicate member modifier");
+                flags |= flag;
+            } else break;
+            adv(p);
+        }
+        if (cur(p) == TK_KW_FUNC || word_at(p, "constructor")) {
+            int ctor = cur(p) != TK_KW_FUNC;
+            if (ctor && (flags || kind == WIND_NOMINAL_INTERFACE)) perr(p, "invalid constructor declaration");
+            Stmt *f = parse_callable(p, tok(p)->line, tok(p)->col, WIND_FUNC_INTERNAL, s.name, ctor,
+                kind == WIND_NOMINAL_INTERFACE || (flags & WIND_ABSTRACT));
+            f->as.func.flags = flags;
+            f->as.func.access = access < 0 ? WIND_PUBLIC : (WindAccess)access;
+            f->source = p->source;
+            stmt_push(p, &out->body, body_cap, f);
+            skipnl(p);
+            continue;
+        }
+        if (kind == WIND_NOMINAL_INTERFACE || (flags & ~WIND_STATIC)) perr(p, "invalid field declaration");
+        TypeSyntax type;
+        if (accept(p, TK_KW_DICT)) {
+            expect(p, TK_LBRACKET, "'[' after dict");
+            TypeSyntax key = expect_scalar_type(p, "dictionary key type");
+            expect(p, TK_COMMA, "',' between dictionary types");
+            type = expect_scalar_type(p, "dictionary value type");
+            type.dictionary = 1;
+            type.dict_key = wind_builtin_type(key);
+            expect(p, TK_RBRACKET, "']' after dictionary types");
+        } else type = signature_type(p, "field type", 1);
+        expect(p, TK_DOT, "'.' between type and field name");
+        while (accept(p, TK_KW_LIST)) {
+            if (type.dictionary) perr(p, "list suffix is not supported on dictionary fields");
+            if (++type.list_depth > 64) perr(p, "list type nesting exceeds 64 levels");
+            expect(p, TK_DOT, "'.' after list");
+        }
+        Token *field = expect(p, TK_IDENT, "field name");
+        if (flags & WIND_STATIC) {
+            char full_field[2048];
+            if (snprintf(full_field, sizeof full_field, "$static.%s.%s", full, field->text) >= (int)sizeof full_field)
+                perr(p, "static field name is too long");
+            Stmt *decl = node(p, stmt, ST_VAR_DECL, field->line, field->col);
+            decl->source = p->source;
+            decl->as.decl.name = dup_s(p, full_field);
+            decl->as.decl.is_global = 1;
+            decl->as.decl.dtype = (DeclType){.kind = type.dictionary ? DT_DICT : type.list_depth ? DT_LIST : DT_SCALAR,
+                .base = type, .val = type, .list_depth = type.list_depth};
+            if (type.dictionary) decl->as.decl.dtype.key = wind_type_syntax(wind_abi_type_token(type.dict_key), type.range);
+            if (accept(p, TK_ASSIGN)) decl->as.decl.init = parse_expr(p);
+            if (s.nstatic == static_capacity) {
+                static_capacity = static_capacity ? static_capacity * 2 : 4;
+                s.static_fields = resize_owned(p, s.static_fields, (size_t)static_capacity * sizeof *s.static_fields);
+                s.static_access = resize_owned(p, s.static_access, (size_t)static_capacity * sizeof *s.static_access);
+            }
+            s.static_fields[s.nstatic] = decl;
+            s.static_access[s.nstatic++] = access < 0 ? WIND_PRIVATE : (WindAccess)access;
+            stmt_push(p, &out->body, body_cap, decl);
+            expect_eol(p);
+            skipnl(p);
+            continue;
+        }
+        if (kind == WIND_NOMINAL_CLASS && accept(p, TK_ASSIGN)) {
+            char helper[1100];
+            snprintf(helper, sizeof helper, "%s$field_init_%d_%d", prefix, out->nstructures, s.nfields);
+            Stmt *init = node(p, stmt, ST_FUNC, field->line, field->col);
+            init->source = p->source;
+            init->as.func.name = dup_s(p, helper);
+            init->as.func.ret = type;
+            if (type.named) init->as.func.ret.spelling = dup_s(p, type.spelling);
+            Stmt *ret = node(p, stmt, ST_RETURN, field->line, field->col);
+            ret->source = p->source;
+            ret->as.ret.value = parse_expr(p);
+            init->as.func.body = (Block){.items = resize_owned(p, NULL, sizeof ret), .n = 1};
+            init->as.func.body.items[0] = ret;
+            initializers = resize_owned(p, initializers, (size_t)(ninitializers + 1) * sizeof *initializers);
+            initializers[ninitializers++] = init;
+            stmt_push(p, &out->body, body_cap, init);
+        }
+        expect_eol(p);
+        if (s.nfields == capacity) {
+            capacity = capacity ? capacity * 2 : 8;
+            s.fields = resize_owned(p, s.fields, (size_t)capacity * sizeof *s.fields);
+            s.field_access = resize_owned(p, s.field_access, (size_t)capacity * sizeof *s.field_access);
+        }
+        s.field_access[s.nfields] = access < 0 ? (kind == WIND_NOMINAL_CLASS ? WIND_PRIVATE : WIND_PUBLIC) : (WindAccess)access;
+        s.fields[s.nfields++] = (Param){.type = type, .name = dup_s(p, field->text), .range = token_range(field)};
+        skipnl(p);
+    }
+    for (int i = start_members; ninitializers && i < out->body.n; i++) {
+        Stmt *ctor = out->body.items[i];
+        if (ctor->kind != ST_FUNC || !ctor->as.func.constructor) continue;
+        Block *b = &ctor->as.func.body;
+        int insertion = 1;
+        if (b->n > 2 && b->items[1]->kind == ST_EXPR) {
+            const Expr *e = b->items[1]->as.expr.expr;
+            if (e->kind == EX_CALL && e->as.call.callee->kind == EX_DOT &&
+                !strcmp(e->as.call.callee->as.dot.field, "constructor")) insertion++;
+        }
+        b->items = resize_owned(p, b->items, (size_t)(b->n + ninitializers) * sizeof *b->items);
+        memmove(b->items + insertion + ninitializers, b->items + insertion, (size_t)(b->n - insertion) * sizeof *b->items);
+        b->n += ninitializers;
+        for (int j = 0; j < ninitializers; j++) {
+            const Stmt *init = initializers[j];
+            int slot = 0;
+            while (s.fields[slot].range.line != init->line || s.fields[slot].range.col != init->col) slot++;
+            Stmt *assign = node(p, stmt, ST_ASSIGN, init->line, init->col);
+            assign->source = p->source;
+            assign->as.assign.op = TK_ASSIGN;
+            assign->as.assign.target = node(p, dot, node(p, ident, dup_s(p, "self"), init->line, init->col),
+                dup_s(p, s.fields[slot].name), init->line, init->col);
+            assign->as.assign.value = node(p, call, node(p, ident, dup_s(p, init->as.func.name), init->line, init->col), NULL, 0, init->line, init->col);
+            b->items[insertion + j] = assign;
+        }
+    }
+    discard(p, initializers);
+    adv(p);
+    expect_eol(p);
+    out->structures = resize_owned(p, out->structures, (size_t)(out->nstructures + 1) * sizeof *out->structures);
+    out->structures[out->nstructures++] = s;
+}
+
+static void parse_namespace(P *p, Program *out, int *cap, const char *parent) {
+    adv(p);
+    expect(p, TK_DOT, "'.' after 'namespace'");
+    Token *name = expect(p, TK_IDENT, "namespace name");
+    char prefix[1024];
+    if (snprintf(prefix, sizeof prefix, "%s%s.", parent, name->text) >= (int)sizeof prefix)
+        parse_error(p, name, "namespace path is too long");
+    skipnl(p);
+    expect(p, TK_LBRACE, "'{' to open namespace");
+    skipnl(p);
+    while (cur(p) != TK_RBRACE) {
+        if (word_at(p, "namespace")) parse_namespace(p, out, cap, prefix);
+        else if (nominal_at(p)) parse_structure(p, out, cap, prefix);
+        else {
+            if (cur(p) != TK_KW_FUNC) perr(p, "expected a function or namespace declaration");
+            Stmt *s = parse_func(p, tok(p)->line, tok(p)->col, WIND_FUNC_INTERNAL);
+            char full[1024];
+            if (snprintf(full, sizeof full, "%s%s", prefix, s->as.func.name) >= (int)sizeof full)
+                perr(p, "qualified name is too long");
+            discard(p, s->as.func.name);
+            s->as.func.name = dup_s(p, full);
+            s->source = p->source;
+            stmt_push(p, &out->body, cap, s);
+        }
+        skipnl(p);
+    }
+    adv(p);
+    expect_eol(p);
 }
 
 static int parse_program(P *p, Program *out) {
@@ -1112,9 +1422,13 @@ static int parse_program(P *p, Program *out) {
         if (cur(p) == TK_KW_USE) {
             adv(p);
             Token *m = expect(p, TK_IDENT, "module name after 'use'");
-            if (out->nimports < 32) {
-                out->imports[out->nimports++] = (Import){dup_s(p, m->text), NULL, 0, token_range(m)};
+            if (out->nimports == 32) perr(p, "too many imports");
+            Import im = {.module = dup_s(p, m->text), .range = token_range(m)};
+            if (word_at(p, "as")) {
+                adv(p);
+                im.alias = dup_s(p, expect(p, TK_IDENT, "module alias")->text);
             }
+            out->imports[out->nimports++] = im;
             expect_eol(p);
             skipnl(p);
             continue;
@@ -1135,20 +1449,38 @@ static int parse_program(P *p, Program *out) {
                 names[n++] = dup_s(p, nm->text);
             } while (accept(p, TK_COMMA));
 
+            char *alias = NULL;
+            if (word_at(p, "as")) {
+                if (n != 1) perr(p, "an aliased take requires one name");
+                adv(p);
+                alias = dup_s(p, expect(p, TK_IDENT, "import alias")->text);
+            }
             expect(p, TK_KW_FROM, "'from' after the list of names");
             Token *m = expect(p, TK_IDENT, "module name after 'from'");
 
             if (out->nimports < 32) {
-                out->imports[out->nimports++] = (Import){dup_s(p, m->text), names, n, token_range(m)};
+                out->imports[out->nimports++] = (Import){.module = dup_s(p, m->text), .names = names,
+                                                         .nnames = n, .range = token_range(m), .alias = alias};
             } else {
                 for (int i = 0; i < n; i++) discard(p, names[i]);
                 discard(p, names);
+                discard(p, alias);
             }
             expect_eol(p);
             skipnl(p);
             continue;
         }
 
+        if (word_at(p, "namespace") && peekk(p, 1) == TK_DOT) {
+            parse_namespace(p, out, &body_cap, "");
+            skipnl(p);
+            continue;
+        }
+        if (nominal_at(p)) {
+            parse_structure(p, out, &body_cap, "");
+            skipnl(p);
+            continue;
+        }
         Stmt *s = parse_stmt(p);
         if (s) {
             s->source = p->source;

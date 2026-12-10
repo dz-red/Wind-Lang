@@ -117,6 +117,8 @@ done:
 #include "modules/modules.h"
 #include "target/target.h"
 #include "sema/targetcheck.h"
+#include "sema/definite.h"
+#include "sema/nominal.h"
 #include "sema/hostedcheck.h"
 #include "codegen/freestanding.h"
 #include "build/objectbuild.h"
@@ -249,7 +251,9 @@ static int wind_main(int argc, char **argv) {
         }
         if (!wind_check_freestanding_unit(&prog, src, &diags, 0) ||
             !wind_load_modules(&prog, src, &diags, target.mode) ||
-            !wind_check_freestanding_types(&prog, &diags, target.profile))
+            !wind_register_nominals(&prog, &diags, 0) ||
+            !wind_check_freestanding_types(&prog, &diags, target.profile) ||
+            !wind_check_definite(&prog, src, &diags, 1))
             goto failed;
         if (mode_check) goto done;
         if (mode_emit_c) {
@@ -280,8 +284,9 @@ static int wind_main(int argc, char **argv) {
         goto done;
     }
 
+    if (!wind_register_nominals(&prog, &diags, 1)) goto failed;
     analysis = wind_analyze_hosted(&prog, &diags, gc_strings);
-    if (!analysis) goto failed;
+    if (!analysis || !wind_check_definite(&prog, src, &diags, 0)) goto failed;
     if (mode_check) goto done;
 
     char runtime_dir[WIND_PATH_CAP];

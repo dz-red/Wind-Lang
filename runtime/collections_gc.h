@@ -10,11 +10,28 @@
 #include "gc.h"
 #endif
 
-typedef struct { void *data; int len, cap, esz, strings, iterators; } _wl;
+typedef enum { WL_VALUES, WL_STRINGS, WL_LISTS, WL_STRUCTS, WL_REFERENCES } WindListStorage;
+typedef struct {
+    void *data;
+    int len, cap, esz, iterators;
+    WindListStorage storage;
+#ifndef WIND_USE_BOEHM
+    void (*trace_elements)(const volatile void *, size_t, WindGcVisit, void *);
+#endif
+} _wl;
 typedef struct _wde { struct _wde *next; uint64_t key, val; } _wde;
 typedef struct { _wde **b; int nb, count, ks, vs, iterators; } _wd;
 
-_wl *_wl_new(int esz, int strings);
+_wl *_wl_new(int esz, WindListStorage storage);
+void _wl_push_value(_wl *l, const void *value);
+void _wl_set_value(_wl *l, int i, const void *value);
+void *_wl_at(_wl *l, int i);
+void _wl_push_list(_wl *l, _wl *v);
+_wl *_wl_get_list(_wl *l, int i);
+void _wl_set_list(_wl *l, int i, _wl *v);
+void _wl_push_ref(_wl *l, void *v);
+void *_wl_get_ref(_wl *l, int i);
+void _wl_set_ref(_wl *l, int i, void *v);
 void _wl_push_int(_wl *l, int v);
 void _wl_push_frac(_wl *l, double v);
 void _wl_push_str(_wl *l, char *v);

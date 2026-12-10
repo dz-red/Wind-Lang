@@ -9,16 +9,13 @@ on:
         type: string
       source-tag:
         description: Stable Wind release tag built by that run
-        default: v2.0.1
+        default: v3.0.0
         required: true
         type: string
       publish:
         description: Use permanent keys and publish to GitHub Pages
         default: false
         type: boolean
-  workflow_run:
-    workflows: [Linux packaging]
-    types: [completed]
 
 permissions: {}
 
@@ -31,10 +28,7 @@ env:
 
 jobs:
   gate:
-    if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' ||
-        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release'))
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
       actions: read
@@ -52,23 +46,30 @@ jobs:
       - id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.build-run || github.event.workflow_run.id }}
-          TAG: ${{ inputs.source-tag || github.event.workflow_run.head_branch }}
-          PUBLISH: ${{ github.event_name == 'workflow_run' || inputs.publish }}
+          RUN_ID: ${{ inputs.build-run }}
+          TAG: ${{ inputs.source-tag }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft or .prerelease | not)'
-          refs=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
-          commit=$(awk 'END {print $1}' <<< "$refs")
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e --arg repo "$GITHUB_REPOSITORY" '
+            .conclusion == "success" and .head_repository.full_name == $repo and
+            (.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" and
+            (.path == ".github/workflows/distribution.yml" or .path == ".github/workflows/linux-packaging.yml")' <<< "$run"
+          commit=$(jq -r .head_sha <<< "$run")
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" | jq -e \
-            --arg repo "$GITHUB_REPOSITORY" --arg commit "$commit" --arg tag "$TAG" '
-              .conclusion == "success" and .path == ".github/workflows/linux-packaging.yml" and
-              .head_repository.full_name == $repo and
-              (if .event == "release" then .head_sha == $commit and .head_branch == $tag
-               else (.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" end)'
           mkdir "$RUNNER_TEMP/upstream"
-          sh packaging/ci/fetch-release.sh "$TAG" "$RUNNER_TEMP/upstream"
+          source="$RUNNER_TEMP/upstream/wind-${TAG#v}-source.tar.gz"
+          if [[ $PUBLISH == true ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq -e --arg tag "$TAG" '.tag_name == $tag and (.draft or .prerelease | not)'
+            sh packaging/ci/fetch-release.sh "$TAG" "$RUNNER_TEMP/upstream"
+          else
+            jq -e '.path == ".github/workflows/distribution.yml"' <<< "$run"
+            gh run download "$RUN_ID" --name wind-linux-x86_64 --dir "$RUNNER_TEMP/upstream"
+            (cd "$RUNNER_TEMP/upstream" && sha256sum --strict -c SHA256SUMS)
+          fi
+          test "$(gzip -dc "$source" | git get-tar-commit-id)" = "$commit"
+          test "$(tar -xOf "$source" wind-source/VERSION)" = "${TAG#v}"
           printf 'run=%s\ntag=%s\nsource_sha=%s\nmatrix=%s\npublish=%s\n' \
             "$RUN_ID" "$TAG" "$(sha256sum "$RUNNER_TEMP/upstream/wind-${TAG#v}-source.tar.gz" | cut -d ' ' -f1)" \
             "$(jq -c . packaging/pages/targets.json)" "$PUBLISH" >> "$GITHUB_OUTPUT"

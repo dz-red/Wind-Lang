@@ -1,40 +1,19 @@
-# Wind 2.0.1
+# Wind 3.0.0
 
-[Русский](RELEASE_NOTES.ru.md)
+[Русский](RELEASE_NOTES.ru.md) · [Migration guide](MIGRATION.md) · [Installation](INSTALL.md)
 
-## Changes since 2.0.0
+## The V3 language
 
-- Linux installs two text types, `text/x-wind` for `.wnd` sources and `text/x-windbind` for `.windbind` bindings, with separate document icons based on the official Wind logo.
-- The Windows installer has an unchecked option to register the two document types and icons for the current user when no association exists. A pre-existing editor choice is preserved. Neither platform registers a command that runs Wind files on double-click.
-- macOS continues to ship a portable CLI archive without Finder file-type registration. The Windows ZIP does not register file types either.
-- The language, compiler behavior and runtime are unchanged. See the [2.0.0 release](https://github.com/dz-red/Wind-Lang/releases/tag/v2.0.0) for the major-version changes.
+- Function declarations use `func.name(...)` and blocks use braces, including loops, exceptions and HTTP handlers. Typed declarations retain the dot. Repeating a declaration in one scope is an error; nested scopes can shadow it. Conditions require `bool`, and the compiler rejects reachable reads before assignment.
+- Hosted and Freestanding share type and symbol resolution, definite-assignment analysis, overload selection and evaluation rules. The C backends lower resolved places, stores and calls instead of resolving them again. Loop bounds and arguments are evaluated once in source order; compound assignment captures the destination and old value before evaluating its right-hand side.
+- Structures copy by value and compare by fields. Classes and interface variables carry nullable references and compare by object identity. Constructors, functions and methods overload by parameters. Classes support single inheritance, multiple interfaces, `super.constructor(...)`, access controls, static members and default interface methods. Regular methods are direct calls; `virtual`, `override` and `abstract` enable dynamic dispatch explicitly.
+- Hosted keeps WGC and Boehm. Freestanding `x86_64-elf` supports the same object semantics without a mandatory collector or libc. Construct with `Type(...)` using `wind_fs_alloc(size, align)`; free with `release(ref)` using `wind_fs_free(ptr, size, align)`. Release through an interface or base reference uses the dynamic type's size and alignment. `release(null)` does nothing; out-of-memory and null dereference trap. Lifetime and aliased references are the program's responsibility. The internal object layout is not a public ABI.
+- WindBind retains its file syntax and existing ownership rules. Automatic binding discovery remains optional and requires libclang on Linux; explicit bindings remain usable without it.
 
-## Platforms
+## Compatibility and distribution
 
-| Target | Hosted configuration | Limits |
-| --- | --- | --- |
-| Linux x86‑64 (glibc) | GCC or Clang; WGC or Boehm | Automatic WindBind requires libclang. WindFetch is Linux-only. Freestanding MVP targets `x86_64-elf` with system GCC. |
-| Windows x86‑64 | MSYS2 UCRT64 GCC or GNU-style Clang; Boehm | Explicit WindBind. The per-user installer and ZIP do not bundle MSYS2 or Boehm. |
-| macOS 15 Intel and Apple Silicon | Apple Clang; WGC or Boehm | Explicit WindBind. Hosted only; no ARM64 Freestanding support. |
-| Nix on Linux x86‑64 and AArch64 | Wrapped GCC; Hosted/WGC | Boehm and automatic WindBind are not configured in the flake. |
+V3 is the only grammar in this compiler. Migrate `.wnd` sources and modules together; `end`, `fn` and unqualified function declarations from V2 are not accepted. The [migration guide](MIGRATION.md) covers the common rewrites. There is no automatic migration tool. Project licenses and the Wind Output and Runtime Exception are unchanged.
 
-The Freestanding MVP emits an audited object file. Bring your own startup
-code and linker configuration; it does not supply an OS, libc or a GC. Hosted
-HTTP is plain HTTP and does not provide TLS. See [the language reference](LANGUAGE.md)
-for the syntax and the exact supported C ABI.
+The [distribution matrix](packaging/README.md) defines Linux packages and portable archives, Windows x86-64 Inno Setup and ZIP, macOS Intel/Apple Silicon PKG and archives, and the Linux Nix flake. Packages include Wind and the runtime sources. To build Hosted programs, install a compatible C toolchain; Windows also needs Boehm from MSYS2 UCRT64. Freestanding needs a suitable linker and startup code. AUR publication is on hold. Windows Setup is unsigned by default; macOS PKG is neither Developer ID signed nor notarized by default. Hosted HTTP does not provide TLS.
 
-The compiler remains GPL-3.0-only. The [Wind Output and Runtime Exception](LICENSES/Wind-Output-and-Runtime-Exception.txt)
-allows independent applications that include covered Wind support code to
-be distributed under terms of the author's choice, including proprietary
-terms. Include the Wind copyright and exception notices. The MIT terms of
-Wind examples and the terms of third-party code do not change.
-
-## Distribution notes
-
-Use the official release and verify the assets against `SHA256SUMS`; see
-[installation and verification](INSTALL.md). The matching `wind-2.0.1-source.tar.gz`
-contains the compiler, templates, runtime and build scripts. The Windows ZIP
-includes MinGW-w64 and GCC runtime notices; the installer also includes the
-Inno Setup notice. Toolchains, Boehm, libclang and optional WindBind libraries
-are separate dependencies. The Windows installer has no publisher signature;
-macOS archives are not signed with Developer ID or notarized.
+The release workflow verifies native installers and runs public smoke tests with GCC, Clang and sanitizers. It audits and executes the public Freestanding ELF example and collects `SHA256SUMS`. See [package status](packaging/README.md) for what has actually been verified before publication.

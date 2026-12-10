@@ -153,6 +153,12 @@ static int declaration(const Audit *a, const char *name, WindFuncLinkage linkage
     return -1;
 }
 
+static int allowed_import(const Audit *a, const char *name) {
+    if (!strcmp(name, WIND_FS_ALLOC_SYMBOL)) return a->program->freestanding_services & WIND_FS_ALLOC;
+    if (!strcmp(name, WIND_FS_FREE_SYMBOL)) return a->program->freestanding_services & WIND_FS_FREE;
+    return declaration(a, name, WIND_FUNC_EXTERN) >= 0;
+}
+
 static WindDiagCode check_symbols(Audit *a, const Section *sym, size_t count) {
     const Section *strings = &a->sections[a->strs];
     const unsigned char zero[SYM_SIZE] = {0};
@@ -169,7 +175,7 @@ static WindDiagCode check_symbols(Audit *a, const Section *sym, size_t count) {
             return reject(a, WD_TARGET_OBJECT, "unsupported binding or visibility for symbol", name);
         if (section == SHN_UNDEF) {
             if (bind != STB_GLOBAL || value || size || (type != STT_NOTYPE && type != STT_FUNC) ||
-                declaration(a, name, WIND_FUNC_EXTERN) < 0)
+                !allowed_import(a, name))
                 return reject(a, WD_TARGET_OBJECT, "unexpected undefined symbol", name);
             a->imports[i] = 1;
             continue;

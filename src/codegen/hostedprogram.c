@@ -6,26 +6,25 @@
 static int global(const Stmt *s) { return s->kind == ST_VAR_DECL && s->as.decl.is_global; }
 
 int wind_emit_hosted_program(FILE *o, const Program *p, const HostedProgramEmitter *e) {
-    HostedNames *names = hosted_analysis_names(e->analysis);
     for (int i = 0; i < p->body.n; i++) {
         const Stmt *s = p->body.items[i];
-        if (s->kind == ST_FUNC) {
+        if (s->kind == ST_FUNC && !s->as.func.no_body) {
             e->signature(o, s);
             fputs(";\n", o);
         }
     }
+    e->objects(o);
     e->callbacks(o);
     fputc('\n', o);
     for (int i = 0; i < p->body.n; i++) {
         const Stmt *s = p->body.items[i];
         if (!global(s)) continue;
-        const char *name = s->as.decl.name;
-        VType type = hosted_names_value(names, name);
+        char name[32];
+        snprintf(name, sizeof name, "wind$global%u", s->symbol);
+        VType type = s->as.decl.view;
         switch (type.ck) {
             case CK_ARRAY: {
-                const int64_t *size = hosted_analysis_array_size(e->analysis, s->as.decl.dtype.array_size);
-                if (!size) return 0;
-                fprintf(o, "%s %s[%" PRId64 "];\n", e->ctype(type.elem), name, *size);
+                fprintf(o, "%s %s[%" PRIu64 "];\n", e->ctype(type.elem), name, s->scalar_count);
                 break;
             }
             case CK_LIST: case CK_DICT:
@@ -38,15 +37,15 @@ int wind_emit_hosted_program(FILE *o, const Program *p, const HostedProgramEmitt
     }
     fputc('\n', o);
     for (int i = 0; i < p->body.n; i++)
-        if (p->body.items[i]->kind == ST_FUNC) e->function(o, p->body.items[i]);
+        if (p->body.items[i]->kind == ST_FUNC && !p->body.items[i]->as.func.no_body) e->function(o, p->body.items[i]);
 
     fputs("int main(void) {\n", o);
     if (!e->wgc) fputs("    GC_INIT();\n", o);
     fputs("#ifdef _WIN32\n    SetConsoleOutputCP(65001);\n#endif\n", o);
     e->enter_main(o, &p->body);
-    for (int i = 0; i < p->body.n; i++) {
-        const Stmt *s = p->body.items[i];
-        if (global(s)) e->global_init(o, s, hosted_names_value(names, s->as.decl.name));
+    for (int i = 0; i < p->nglobals; i++) {
+        const Stmt *s = p->globals[i];
+        e->global_init(o, s, s->as.decl.view);
     }
     for (int i = 0; i < p->body.n; i++) {
         const Stmt *s = p->body.items[i];

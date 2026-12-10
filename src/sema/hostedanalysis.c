@@ -73,15 +73,6 @@ static const void *fact(const HostedAnalysis *a, HostedFact kind, const void *ke
     return a->cap ? slot(a->table, a->cap, kind, key)->value : NULL;
 }
 
-const HostedDeclaration *hosted_analysis_declaration(const HostedAnalysis *a, const Stmt *s) { return fact(a, HA_DECLARATION, s); }
-const HostedAssignment *hosted_analysis_assignment(const HostedAnalysis *a, const Stmt *s) { return fact(a, HA_ASSIGNMENT, s); }
-const int64_t *hosted_analysis_array_size(const HostedAnalysis *a, const Expr *e) { return fact(a, HA_ARRAY_SIZE, e); }
 const HostedConversion *hosted_analysis_conversion(const HostedAnalysis *a, const Expr *e) { return fact(a, HA_CONVERSION, e); }
 const HostedBindingCall *hosted_analysis_binding(const HostedAnalysis *a, const Expr *e) { return fact(a, HA_BINDING, e); }
-const Stmt *hosted_analysis_function(const HostedAnalysis *a, const Expr *e) {
-    const Stmt *const *func = fact(a, HA_FUNCTION, e);
-    return func ? *func : NULL;
-}
-const HostedBinaryType *hosted_analysis_binary(const HostedAnalysis *a, const Expr *e) { return fact(a, HA_BINARY, e); }
-const WType *hosted_analysis_unary(const HostedAnalysis *a, const Expr *e) { return fact(a, HA_UNARY, e); }
 int hosted_analysis_has_try(const HostedAnalysis *a, const Block *body) { return fact(a, HA_TRY, body) != NULL; }

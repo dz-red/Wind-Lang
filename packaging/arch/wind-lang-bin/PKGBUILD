@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
 pkgname=wind-lang-bin
-pkgver=2.0.1
+pkgver=3.0.0
 pkgrel=1
 pkgdesc='Wind programming language compiler, official release binaries'
 arch=('x86_64')
 url='https://github.com/dz-red/Wind-Lang'
 license=('GPL-3.0-only AND MIT' 'LicenseRef-Wind-Output-and-Runtime-Exception')
-depends=('glibc>=2.34' 'gcc' 'shared-mime-info' 'hicolor-icon-theme')
+depends=('glibc>=__WIND_GLIBC__' 'gcc' 'shared-mime-info' 'hicolor-icon-theme')
 optdepends=('gc: Boehm collector for --boehm'
             'clang: automatic WindBind and alternative Hosted C backend'
             'zlib: FFI example')
@@ -14,7 +14,7 @@ provides=("wind-lang=$pkgver")
 conflicts=('wind-lang' 'wind')
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/wind-$pkgver-linux-x86_64.tar.gz")
-sha256sums=('267eeb79f23123010085034f6fb89b67b44959759e6e0ee850bc7541d6c9c72a')
+sha256sums=('__WIND_BINARY_SHA256__')
 
 check() {
     test "$("$srcdir/bin/wind" --version)" = "Wind $pkgver"

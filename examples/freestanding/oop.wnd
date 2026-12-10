@@ -1,0 +1,27 @@
+target freestanding
+
+interface.Counted {
+    func.get() -> u32
+    func.twice() -> u32 { return self.get() * 2 }
+}
+
+abstract class.Base {
+    protected u32.value
+    constructor(u32.n) { self.value = n }
+    abstract func.get() -> u32
+}
+
+class.Counter : Base, Counted {
+    constructor(u32.n) { super.constructor(n) }
+    override func.get() -> u32 { return self.value }
+}
+
+export func.wind_oop_example() -> u32 {
+    Counter.counter = Counter(21)
+    const Counted.view = counter
+    u32.result = view.twice()
+    release(view)
+    counter = null
+    release(counter)
+    return result
+}

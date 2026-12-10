@@ -13,18 +13,18 @@ global frac.sample_idle = 0.0
 // Wind logo: 7 rows, 24 UTF-8 Braille cells per row.
 global int.list.art = [226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 162, 128, 226, 163, 160, 226, 163, 164, 226, 163, 132, 226, 161, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 163, 176, 226, 163, 191, 226, 160, 155, 226, 160, 137, 226, 160, 155, 226, 163, 191, 226, 163, 134, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 139, 226, 160, 129, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 163, 188, 226, 161, 191, 226, 160, 178, 226, 161, 191, 226, 162, 191, 226, 163, 182, 226, 163, 132, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 160, 226, 160, 132, 226, 160, 182, 226, 160, 134, 226, 160, 191, 226, 160, 135, 226, 160, 191, 226, 160, 191, 226, 160, 191, 226, 160, 191, 226, 160, 191, 226, 162, 183, 226, 161, 191, 226, 160, 159, 226, 160, 129, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 152, 226, 163, 191, 226, 161, 134, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 137, 226, 160, 152, 226, 160, 155, 226, 160, 152, 226, 160, 155, 226, 160, 155, 226, 160, 155, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 163, 164, 226, 160, 128, 226, 163, 164, 226, 163, 164, 226, 163, 164, 226, 163, 164, 226, 163, 164, 226, 163, 160, 226, 163, 188, 226, 161, 191, 226, 160, 129, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 185, 226, 163, 183, 226, 163, 132, 226, 163, 160, 226, 163, 190, 226, 160, 143, 226, 160, 137, 226, 160, 128, 226, 160, 137, 226, 160, 137, 226, 160, 137, 226, 160, 137, 226, 160, 137, 226, 160, 155, 226, 160, 137, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 136, 226, 160, 153, 226, 160, 139, 226, 160, 129, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128, 226, 160, 128]
 
-func fallback(str.value, str.alt) -> str
-    if value == ""
+func.fallback(str.value, str.alt) -> str {
+    if value == "" {
         return alt
-    end
+    }
     return value
-end
+}
 
 // Read a line or a named field from a text or NUL-delimited file.
-func field(str.path, str.wanted, int.sep, int.stop, bool.digits) -> str
-    if file.exists(path) == false
+func.field(str.path, str.wanted, int.sep, int.stop, bool.digits) -> str {
+    if file.exists(path) == false {
         return ""
-    end
+    }
     var stream = fetchio.fopen(path, "r")
     str.key_text = ""
     str.result = ""
@@ -33,310 +33,310 @@ func field(str.path, str.wanted, int.sep, int.stop, bool.digits) -> str
     bool.pending_space = false
     bool.started = false
 
-    while true
+    while true {
         int.ch = fetchio.fgetc(stream)
-        if ch < 0
+        if ch < 0 {
             break
-        end
-        if ch == stop
-            if selected
+        }
+        if ch == stop {
+            if selected {
                 break
-            end
+            }
             key_text = ""
             reading = wanted == ""
             selected = reading
             pending_space = false
             continue
-        end
+        }
 
-        if reading == false
-            if ch == sep
+        if reading == false {
+            if ch == sep {
                 reading = true
                 selected = key_text == wanted
-            else
-                if ch == 32 || ch == 9
+            } else {
+                if ch == 32 || ch == 9 {
                     pending_space = key_text != ""
-                else
-                    if ch >= 33 && ch <= 126
-                        if pending_space
+                } else {
+                    if ch >= 33 && ch <= 126 {
+                        if pending_space {
                             key_text = key_text + " "
-                        end
+                        }
                         key_text = key_text + ascii[ch - 32]
                         pending_space = false
-                    end
-                end
-            end
+                    }
+                }
+            }
             continue
-        end
-        if selected == false
+        }
+        if selected == false {
             continue
-        end
+        }
 
-        if digits
-            if ch >= 48 && ch <= 57
+        if digits {
+            if ch >= 48 && ch <= 57 {
                 result = result + ascii[ch - 32]
                 started = true
-            else
-                if started
+            } else {
+                if started {
                     break
-                end
-            end
-        else
-            if ch >= 32 && ch <= 126 && ch != 34
-                if started || ch != 32
+                }
+            }
+        } else {
+            if ch >= 32 && ch <= 126 && ch != 34 {
+                if started || ch != 32 {
                     result = result + ascii[ch - 32]
                     started = true
-                end
-            end
-        end
-    end
+                }
+            }
+        }
+    }
     int.failed = fetchio.ferror(stream)
     fetchio.fclose(stream)
-    if failed != 0
+    if failed != 0 {
         return ""
-    end
+    }
     return result
-end
+}
 
-func first_line(str.path) -> str
+func.first_line(str.path) -> str {
     return field(path, "", 0, 10, false)
-end
+}
 
-func read_env(str.name) -> str
+func.read_env(str.name) -> str {
     return field("/proc/self/environ", name, 61, 0, false)
-end
+}
 
-func run_helper(str.cmd) -> str
-    if helpers == false
+func.run_helper(str.cmd) -> str {
+    if helpers == false {
         return ""
-    end
+    }
     var stream = fetchcmd.popen(cmd, "r")
     str.result = ""
     bool.new_line = false
-    while true
+    while true {
         int.ch = fetchcmd.fgetc(stream)
-        if ch < 0
+        if ch < 0 {
             break
-        end
-        if ch == 10
+        }
+        if ch == 10 {
             new_line = result != ""
             continue
-        end
-        if ch >= 32 && ch <= 126
-            if new_line
+        }
+        if ch >= 32 && ch <= 126 {
+            if new_line {
                 result = result + " | "
                 new_line = false
-            end
+            }
             result = result + ascii[ch - 32]
-        end
-    end
+        }
+    }
     int.failed = fetchcmd.ferror(stream)
     int.status = fetchcmd.pclose(stream)
-    if failed != 0 || status != 0
+    if failed != 0 || status != 0 {
         return ""
-    end
+    }
     return result
-end
+}
 
 // System information
-func cpu_sample() -> bool
+func.cpu_sample() -> bool {
     sample_total = 0.0
     sample_idle = 0.0
-    if file.exists("/proc/stat") == false
+    if file.exists("/proc/stat") == false {
         return false
-    end
+    }
     var stream = fetchio.fopen("/proc/stat", "r")
     int.column = 0
     frac.value = 0.0
     bool.started = false
-    while true
+    while true {
         int.ch = fetchio.fgetc(stream)
-        if ch >= 48 && ch <= 57
+        if ch >= 48 && ch <= 57 {
             value = value * 10.0 + frac(ch - 48)
             started = true
             continue
-        end
-        if started
-            if column < 8
+        }
+        if started {
+            if column < 8 {
                 sample_total += value
-            end
-            if column == 3 || column == 4
+            }
+            if column == 3 || column == 4 {
                 sample_idle += value
-            end
+            }
             column += 1
             value = 0.0
             started = false
-        end
-        if ch < 0 || ch == 10
+        }
+        if ch < 0 || ch == 10 {
             break
-        end
-    end
+        }
+    }
     int.failed = fetchio.ferror(stream)
     fetchio.fclose(stream)
     return failed == 0 && column >= 4
-end
+}
 
-func cpu_usage(frac.first_total, frac.first_idle, bool.valid) -> int
-    if valid == false || cpu_sample() == false
+func.cpu_usage(frac.first_total, frac.first_idle, bool.valid) -> int {
+    if valid == false || cpu_sample() == false {
         return -1
-    end
+    }
     frac.delta = sample_total - first_total
     frac.idle = sample_idle - first_idle
-    if delta <= 0.0 || idle < 0.0 || idle > delta
+    if delta <= 0.0 || idle < 0.0 || idle > delta {
         return -1
-    end
+    }
     return int((delta - idle) * 100.0 / delta)
-end
+}
 
-func cpu_temperature() -> str
-    for i in 0..64
+func.cpu_temperature() -> str {
+    for i in 0..64 {
         str.base = "/sys/class/hwmon/hwmon${i}/"
         str.sensor = first_line(base + "name")
-        if sensor == "coretemp" || sensor == "k10temp" || sensor == "zenpower"
+        if sensor == "coretemp" || sensor == "k10temp" || sensor == "zenpower" {
             str.raw = first_line(base + "temp1_input")
-            if raw != ""
+            if raw != "" {
                 int.milli = int(raw)
                 return "${milli / 1000} C (${sensor})"
-            end
-        end
-    end
+            }
+        }
+    }
     return "unknown"
-end
+}
 
-func gpu_ids() -> str
+func.gpu_ids() -> str {
     str.result = ""
-    for i in 0..32
+    for i in 0..32 {
         str.base = "/sys/class/drm/card${i}/device/"
         str.vendor = first_line(base + "vendor")
         str.device = first_line(base + "device")
-        if vendor != "" && device != ""
-            if result != ""
+        if vendor != "" && device != "" {
+            if result != "" {
                 result = result + " | "
-            end
+            }
             result = result + vendor + ":" + device
-        end
-    end
+        }
+    }
     return fallback(result, "unknown")
-end
+}
 
-func gpu_name() -> str
+func.gpu_name() -> str {
     str.gpu = run_helper("LC_ALL=C lspci -mm 2>/dev/null | awk -F '\"' '$2 ~ /VGA compatible controller|3D controller|Display controller/ {v=$4; m=$6; sub(/ Corporation$/, \"\", v); if (m ~ /\\[/) {sub(/^.*\\[/, \"\", m); sub(/\\].*$/, \"\", m)} print v, m}'")
-    if gpu == ""
+    if gpu == "" {
         return gpu_ids()
-    end
+    }
     return gpu
-end
+}
 
-func display_mode() -> str
+func.display_mode() -> str {
     str.display = run_helper("LC_ALL=C NO_COLOR=1 kscreen-doctor -o 2>/dev/null | awk '{gsub(/\\033\\[[0-9;]*m/,\"\"); if ($1==\"Output:\") {name=$3; enabled=0} if ($1==\"enabled\") enabled=1; if ($1==\"disabled\") enabled=0; if (enabled && $1==\"Modes:\") for(i=2;i<=NF;i++) if($i ~ /[*]/ && $i ~ /[0-9]+x[0-9]+@/) {x=$i; sub(/^[0-9]+:/,\"\",x); gsub(/[* !]/,\"\",x); print name, x \" Hz\"}}'")
-    if display == ""
+    if display == "" {
         display = run_helper("LC_ALL=C xrandr --current 2>/dev/null | awk '/ connected / {name=$1} /\\*/ {for(i=2;i<=NF;i++) if($i ~ /\\*/) {x=$i; gsub(/[*+]/,\"\",x); print name, $1 \"@\" x \" Hz\"}}'")
-    end
+    }
     return fallback(display, "unknown (active mode unavailable)")
-end
+}
 
-func package_count() -> str
-    if helpers && file.exists("/usr/bin/pacman")
+func.package_count() -> str {
+    if helpers && file.exists("/usr/bin/pacman") {
         return fallback(run_helper("packages=$(pacman -Qq 2>/dev/null) && echo \"$packages\" | awk 'NF {n++} END {print n+0}'"), "unknown") + " (pacman)"
-    end
+    }
     return "unknown"
-end
+}
 
-func uptime_text() -> str
+func.uptime_text() -> str {
     str.raw = field("/proc/uptime", "", 0, 10, true)
-    if raw == ""
+    if raw == "" {
         return "unknown"
-    end
+    }
     frac.seconds = frac(raw)
     int.days = int(seconds / 86400.0)
     int.hours = int(seconds / 3600.0) % 24
     int.minutes = int(seconds / 60.0) % 60
-    if days > 0
+    if days > 0 {
         return "${days}d ${hours}h ${minutes}m"
-    end
+    }
     return "${hours}h ${minutes}m"
-end
+}
 
 // Terminal rendering
-func color(int.code) -> void
+func.color(int.code) -> void {
     fetchio.putchar(27)
     fetchio.putchar(91)
-    if code >= 10
+    if code >= 10 {
         fetchio.putchar(48 + code / 10)
-    end
+    }
     fetchio.putchar(48 + code % 10)
     fetchio.putchar(109)
-end
+}
 
-func spaces(int.count) -> void
-    for i in 0..count
+func.spaces(int.count) -> void {
+    for i in 0..count {
         fetchio.putchar(32)
-    end
-end
+    }
+}
 
-func prefix(int.line) -> void
+func.prefix(int.line) -> void {
     color(36)
-    if line >= 0 && line < 7
-        for i in 0..72
+    if line >= 0 && line < 7 {
+        for i in 0..72 {
             fetchio.putchar(art[line * 72 + i])
-        end
-    else
+        }
+    } else {
         spaces(24)
-    end
+    }
     spaces(2)
     color(0)
-end
+}
 
-func show(int.line, str.info) -> void
+func.show(int.line, str.info) -> void {
     prefix(line)
-    if line == 0
+    if line == 0 {
         color(96)
-    end
-    if line == 1
+    }
+    if line == 1 {
         color(36)
-    end
+    }
     terminal.paste -> info
     color(0)
-end
+}
 
-func bar(int.percent) -> void
-    if percent >= 0 && percent <= 100
+func.bar(int.percent) -> void {
+    if percent >= 0 && percent <= 100 {
         prefix(-1)
         int.cells = percent / 5
         int.active = 32
-        if percent >= 75
+        if percent >= 75 {
             active = 33
-        end
-        if percent >= 90
+        }
+        if percent >= 90 {
             active = 31
-        end
+        }
         color(36)
         fetchio.putchar(91)
         color(active)
-        for i in 0..cells
+        for i in 0..cells {
             fetchio.putchar(35)
-        end
+        }
         color(90)
-        for i in cells..20
+        for i in cells..20 {
             fetchio.putchar(45)
-        end
+        }
         color(36)
         fetchio.putchar(93)
         color(0)
         terminal.paste -> " ${percent}%"
-    end
-end
+    }
+}
 
-func palette() -> void
+func.palette() -> void {
     prefix(-1)
-    for i in 40..48
+    for i in 40..48 {
         color(i)
         spaces(3)
         color(0)
         spaces(1)
-    end
+    }
     terminal.paste -> ""
-end
+}
 
 // Collect first, render second.
 bool.first_valid = cpu_sample()
@@ -349,9 +349,9 @@ str.cpu = fallback(field("/proc/cpuinfo", "model name", 58, 10, false), "unknown
 str.host = fallback(first_line("/proc/sys/kernel/hostname"), "localhost")
 str.user_name = fallback(read_env("USER"), "user")
 str.de = read_env("XDG_CURRENT_DESKTOP")
-if de == ""
+if de == "" {
     de = fallback(read_env("DESKTOP_SESSION"), "unknown")
-end
+}
 str.session = fallback(read_env("XDG_SESSION_TYPE"), "unknown")
 str.shell = fallback(read_env("SHELL"), "unknown")
 str.gpu = gpu_name()
@@ -366,20 +366,20 @@ str.total_text = field("/proc/meminfo", "MemTotal", 58, 10, true)
 str.available_text = field("/proc/meminfo", "MemAvailable", 58, 10, true)
 str.memory = "unknown"
 int.memory_percent = -1
-if total_text != "" && available_text != ""
+if total_text != "" && available_text != "" {
     frac.total = frac(total_text)
     frac.available = frac(available_text)
-    if total > 0.0 && available >= 0.0 && available <= total
+    if total > 0.0 && available >= 0.0 && available <= total {
         frac.used = total - available
         memory_percent = int(used * 100.0 / total)
         memory = "${int(used / 1024.0)} / ${int(total / 1024.0)} MiB"
-    end
-end
+    }
+}
 int.cpu_percent = cpu_usage(first_total, first_idle, first_valid)
 str.usage = "unknown"
-if cpu_percent >= 0
+if cpu_percent >= 0 {
     usage = "${cpu_percent}%"
-end
+}
 
 terminal.paste -> ""
 show(0, "${user_name}@${host}")

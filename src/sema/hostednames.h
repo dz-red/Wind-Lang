@@ -5,15 +5,16 @@
 
 #include "ast/ast.h"
 
-typedef enum {
-    WT_INT, WT_FRAC, WT_STR, WT_VOID, WT_BOOL, WT_JSON, WT_UNKNOWN,
-    WT_I32, WT_U32, WT_U8, WT_ERROR,
-    WT_C_RECORD_BASE = 256, WT_C_RESOURCE_BASE = 512
-} WType;
+typedef TypeId WType;
 
-typedef enum { CK_SCALAR, CK_ARRAY, CK_LIST, CK_DICT } CKind;
-typedef struct { CKind ck; WType elem; WType key; } VType;
-typedef struct { const char *name; VType value; } HostedSymbol;
+typedef struct { const char *name; VType value; int is_const; SymbolId id; } HostedSymbol;
+typedef enum { HR_UNKNOWN, HR_VALUE, HR_TYPE, HR_FFI } HostedReceiverKind;
+typedef struct {
+    HostedReceiverKind kind;
+    const HostedSymbol *value;
+    TypeId type;
+    const CImport *binding;
+} HostedReceiver;
 typedef struct { int first, parent; } HostedScope;
 typedef struct HostedNames HostedNames;
 
@@ -41,22 +42,29 @@ static inline WType hosted_base_type(TokenKind token) {
 
 HostedNames *hosted_names_create(void);
 void hosted_names_destroy(HostedNames *names);
-int hosted_names_register_functions(HostedNames *names, const Program *program, WindDiagnostics *diags,
-                                    int (*check_signature)(const Stmt *, WindDiagnostics *));
-const Stmt *hosted_names_function(const HostedNames *names, const char *name);
+int hosted_names_register_functions(HostedNames *names, const Program *program, WindDiagnostics *diags);
+enum { MAX_HOSTED_SYMBOLS = 256 };
+int hosted_names_family(const HostedNames *names, const char *name, const Stmt **result);
 int hosted_names_function_index(const HostedNames *names, const Stmt *function);
 void hosted_names_set_module(HostedNames *names, unsigned module);
+void hosted_names_set_function(HostedNames *names, const Stmt *function);
+const Stmt *hosted_names_current_function(const HostedNames *names);
+const ModuleAlias *hosted_names_alias(const HostedNames *names, const char *name, size_t len);
 uint64_t hosted_names_module_bit(const HostedNames *names);
+unsigned hosted_names_module(const HostedNames *names);
 
 HostedScope hosted_names_enter(HostedNames *names);
 void hosted_names_leave(HostedNames *names, HostedScope scope);
-int hosted_names_add_local(HostedNames *names, const char *name, VType value);
-int hosted_names_add_global(HostedNames *names, const char *name, VType value);
-const HostedSymbol *hosted_names_globals(const HostedNames *names, int *count);
+int hosted_names_add_local(HostedNames *names, const char *name, VType value, int is_const);
+int hosted_names_add_global(HostedNames *names, const Stmt *decl, VType value);
+HostedSymbol *hosted_names_global(HostedNames *names, const Stmt *decl);
+const Stmt *hosted_names_global_slot(const HostedNames *names, const char *name);
 const HostedSymbol *hosted_names_local(const HostedNames *names, const char *name);
 const HostedSymbol *hosted_names_current(const HostedNames *names, const char *name);
+const HostedSymbol *hosted_names_symbol(const HostedNames *names, const char *name);
 VType hosted_names_value(const HostedNames *names, const char *name);
 HostedRefStatus hosted_names_typed(const HostedNames *names, const char *name, WType prefix, VType *value);
 WType hosted_names_fixed_prefix(const HostedNames *names, const Expr *expr);
+HostedReceiver hosted_resolve_receiver(const HostedNames *names, const Program *program, const char *name);
 
 #endif

@@ -1,8 +1,17 @@
-; SPDX-License-Identifier: MIT
+﻿; SPDX-License-Identifier: MIT
 [Setup]
 AppId=Wind-Lang.Compiler
 AppName=Wind
 AppVersion={#WindVersion}
+AppPublisher=DZ-RED
+AppPublisherURL=https://github.com/dz-red/Wind-Lang
+SetupIconFile={#BrandDir}\wind.ico
+WizardImageFile={#BrandDir}\wizard.bmp
+WizardSmallImageFile={#BrandDir}\wizard-small.bmp
+WizardStyle=modern
+DisableWelcomePage=no
+AppCopyright=Copyright (c) DZ-RED and Wind contributors
+UninstallDisplayIcon={app}\bin\wind.exe
 DefaultDirName={localappdata}\Programs\Wind
 DisableProgramGroupPage=yes
 DisableStartupPrompt=yes
@@ -18,15 +27,33 @@ OutputBaseFilename=wind-{#WindVersion}-windows-x86_64-setup
 Compression=lzma2
 SolidCompression=yes
 
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
+
+[CustomMessages]
+english.PathTask=Add Wind's bin directory to the current user's PATH
+russian.PathTask=Добавить каталог Wind в PATH текущего пользователя
+english.TypesTask=Show document icons for .wnd and .windbind when no default is set
+russian.TypesTask=Показывать иконки .wnd и .windbind, если тип файлов ещё не настроен
+english.Toolchain=To build Wind programs, install MSYS2 UCRT64 GCC or Clang and Boehm GC. See the installation guide for exact commands. Wind does not install or replace your C toolchain.
+russian.Toolchain=Для сборки программ установите GCC или Clang из MSYS2 UCRT64 и Boehm GC. Команды приведены в руководстве по установке. Wind не устанавливает и не заменяет компилятор C.
+english.OpenGuide=Open the installation and C toolchain guide
+russian.OpenGuide=Открыть руководство по установке и настройке компилятора C
+
 [Tasks]
-Name: addtopath; Description: "Add Wind's bin directory to the current user's PATH"; Flags: unchecked
-Name: filetypes; Description: "Show Wind document icons for .wnd and .windbind if no default is set (no app is assigned)"; Flags: unchecked
+Name: addtopath; Description: "{cm:PathTask}"; Flags: unchecked
+Name: filetypes; Description: "{cm:TypesTask}"; Flags: unchecked
 
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#InnoLicense}"; DestDir: "{app}\share\licenses\wind"; DestName: "Inno-Setup.txt"; Flags: ignoreversion
 Source: "..\file-types\windows\wind.ico"; DestDir: "{app}\share\wind\icons"; Flags: ignoreversion
 Source: "..\file-types\windows\windbind.ico"; DestDir: "{app}\share\wind\icons"; Flags: ignoreversion
+
+[Run]
+Filename: "{app}\share\doc\wind\INSTALL.md"; Description: "{cm:OpenGuide}"; Flags: postinstall shellexec skipifsilent unchecked; Languages: english
+Filename: "{app}\share\doc\wind\INSTALL.ru.md"; Description: "{cm:OpenGuide}"; Flags: postinstall shellexec skipifsilent unchecked; Languages: russian
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\WindLang.Source"; ValueType: string; ValueData: "Wind source text"; Flags: uninsdeletevalue uninsdeletekeyifempty
@@ -40,6 +67,11 @@ const
   WindKey = 'Software\Wind-Lang\Compiler';
   ClassesKey = 'Software\Classes\';
   ExplorerFileExts = 'Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\';
+
+procedure InitializeWizard();
+begin
+  WizardForm.WelcomeLabel2.Caption := WizardForm.WelcomeLabel2.Caption + #13#10#13#10 + CustomMessage('Toolchain');
+end;
 
 function SetOwnedExtensionValue(const Extension, Name, Value: String): Boolean;
 var

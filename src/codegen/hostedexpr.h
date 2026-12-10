@@ -6,7 +6,7 @@
 #include "sema/hostedcheck.h"
 
 typedef struct {
-    void (*emit)(FILE *, const Expr *, WType);
+    void (*emit)(FILE *, const Expr *);
     const char *(*ctype)(WType);
 } HostedOperandEmitter;
 

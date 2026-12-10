@@ -8,11 +8,11 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "wind-lang";
-  version = "2.0.1";
+  version = "3.0.0";
 
   src = fetchurl {
     url = "https://github.com/dz-red/Wind-Lang/releases/download/v${finalAttrs.version}/wind-${finalAttrs.version}-source.tar.gz";
-    hash = "sha256-Rr8muDU3svfzIFIepkByJXMCTaUWuCMR9chzYSnhxeo=";
+    hash = "__WIND_SOURCE_SRI__";
   };
 
   nativeBuildInputs = [ makeWrapper ];

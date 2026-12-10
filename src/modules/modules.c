@@ -13,27 +13,37 @@
 #define MAX_LOADED 64
 #define PATH_MAX_W 1024
 
-static char *loaded[MAX_LOADED];
-static int   nloaded = 0;
-
-static int already_loaded(const char *name) {
-    for (int i = 0; i < nloaded; i++)
-        if (strcmp(loaded[i], name) == 0) return 1;
-    return 0;
+const ModuleAlias *wind_module_alias(const Program *p, unsigned owner, const char *name, size_t length) {
+    for (int i = 0; p && i < p->naliases; i++) {
+        const ModuleAlias *a = &p->aliases[i];
+        if (a->owner == owner && strlen(a->name) == length && !strncmp(a->name, name, length)) return a;
+    }
+    return NULL;
 }
 
-static void mark_loaded(const char *name) {
-    if (nloaded >= MAX_LOADED) return;
-    size_t n = strlen(name) + 1;
-    char *copy = (char *)malloc(n);
-    if (!copy) return;
-    memcpy(copy, name, n);
-    loaded[nloaded++] = copy;
+int wind_expand_alias(const Program *p, unsigned owner, const char *name, char *out, size_t size, unsigned *target) {
+    const char *dot = strchr(name, '.');
+    const ModuleAlias *a = wind_module_alias(p, owner, name, dot ? (size_t)(dot - name) : strlen(name));
+    if (!a || (!a->member && !dot)) return 0;
+    int n = a->member ? snprintf(out, size, "%s%s", a->member, dot ? dot : "") : snprintf(out, size, "%s", dot + 1);
+    if (n < 0 || (size_t)n >= size) return -1;
+    *target = a->target;
+    return 1;
 }
 
-static void forget_all(void) {
-    for (int i = 0; i < nloaded; i++) free(loaded[i]);
-    nloaded = 0;
+static int global(const Stmt *s) { return s->kind == ST_VAR_DECL && s->as.decl.is_global; }
+
+const Stmt *wind_find_global(const Program *p, unsigned owner, const char *name) {
+    char path[PATH_MAX_W];
+    unsigned module;
+    int alias = wind_expand_alias(p, owner, name, path, sizeof path, &module);
+    if (alias < 0) return NULL;
+    for (int i = 0; i < p->nglobals; i++) {
+        const Stmt *s = p->globals[i];
+        if (alias ? s->module == module && !strcmp(path, s->as.decl.name) :
+            (s->visible & (UINT64_C(1) << owner)) && !strcmp(name, s->as.decl.name)) return s;
+    }
+    return NULL;
 }
 
 static void dir_of(const char *path, char *out, size_t cap) {
@@ -45,125 +55,14 @@ static void dir_of(const char *path, char *out, size_t cap) {
     else       out[0]   = '\0';
 }
 
-static Stmt *find_func(const Program *p, const char *name) {
-    for (int i = 0; i < p->body.n; i++) {
-        Stmt *s = p->body.items[i];
-        if (s && s->kind == ST_FUNC && strcmp(s->as.func.name, name) == 0)
-            return s;
-    }
-    return NULL;
+static int namespace_member(const char *prefix, const char *name) {
+    size_t n = strlen(prefix);
+    return !strncmp(name, prefix, n) && (name[n] == '.' || name[n] == '\0');
 }
 
-static int name_listed(char **list, int n, const char *name) {
-    for (int i = 0; i < n; i++)
-        if (strcmp(list[i], name) == 0) return 1;
-    return 0;
-}
-
-static int load_one(Program *prog, const char *dir, const Import *import,
-                    const WindSource *from, WindDiagnostics *diags, WindTargetMode target);
-
-static int load_imports_of(Program *prog, const Program *src,
-                           const char *dir, const WindSource *from, WindDiagnostics *diags,
-                           WindTargetMode target) {
-    for (int i = 0; i < src->nimports; i++) {
-        if (!load_one(prog, dir, &src->imports[i], from, diags, target))
-            return 0;
-    }
-    return 1;
-}
-
-static int load_one(Program *prog, const char *dir, const Import *import,
-                    const WindSource *from, WindDiagnostics *diags, WindTargetMode target) {
-    const char *module = import->module;
-    if (already_loaded(module)) return 1;
-    mark_loaded(module);
-
-    char path[PATH_MAX_W];
-    snprintf(path, sizeof path, "%s%s.wnd", dir, module);
-
-    char error[PATH_MAX_W + 128];
-    WindSource *src = wind_source_open(diags, path);
-    if (!src) {
-        snprintf(error, sizeof error, "cannot read module '%.64s' (looked for %s)", module, path);
-        goto report;
-    }
-
-    int ntok = 0;
-    Token *toks = wind_lex(src->text, &ntok);
-
-    Program sub;
-    int ok = wind_parse(toks, ntok, &sub, diags, src, target);
-    wind_tokens_free(toks, ntok);
-    if (ok && sub.target.mode != WIND_TARGET_UNSPECIFIED) {
-        wind_diag_emit(diags, &(WindDiagnostic){
-            .code = WD_TARGET_MODE, .source = src, .primary = sub.target.range,
-            .message = "imported modules cannot declare a target"
-        });
-        ok = 0;
-    }
-    if (ok && target == WIND_TARGET_FREESTANDING)
-        ok = wind_check_freestanding_unit(&sub, src, diags, 1);
-    if (!ok || !load_imports_of(prog, &sub, dir, src, diags, target)) {
-        ast_free_program(&sub);
-        return 0;
-    }
-
-    for (int i = 0; i < sub.nc_imports; i++) {
-        const CImport *im = &sub.c_imports[i];
-        if (ast_add_c_import(prog, im->name, im->source, im->range)) continue;
-        snprintf(error, sizeof error, "too many C imports in module '%s'", module);
-        ast_free_program(&sub);
-        goto report;
-    }
-
-    char *fnames[128];
-    int   nfn   = 0;
-
-    for (int i = 0; i < sub.body.n; i++) {
-        Stmt *s = sub.body.items[i];
-        if (!s) continue;
-
-        if (s->kind != ST_FUNC) continue;
-
-        if (find_func(prog, s->as.func.name)) {
-            snprintf(error, sizeof error,
-                     "name conflict: '%s' from module '%s' is already defined",
-                     s->as.func.name, module);
-            ast_free_program(&sub);
-            goto report;
-        }
-
-        if (nfn < 128) fnames[nfn++] = s->as.func.name;
-        block_push(&prog->body, s);
-        sub.body.items[i] = NULL;
-    }
-
-    for (int i = 0; i < sub.nlinks && prog->nlinks < WIND_MAX_LINKS; i++) {
-        prog->links[prog->nlinks++] = sub.links[i];
-        sub.links[i] = NULL;
-    }
-    ast_free_program(&sub);
-
-    for (int i = 0; i < prog->nimports; i++) {
-        Import *im = &prog->imports[i];
-        if (im->names == NULL) continue;
-        if (strcmp(im->module, module) != 0) continue;
-        for (int j = 0; j < im->nnames; j++) {
-            if (!name_listed(fnames, nfn, im->names[j])) {
-                snprintf(error, sizeof error,
-                         "module '%s' has no function '%s'", module, im->names[j]);
-                goto report;
-            }
-        }
-    }
-
-    return 1;
-
-report:
-    wind_diag_emit(diags, &(WindDiagnostic){
-        .code = WD_MODULE, .source = from, .primary = import->range, .message = error
-    });
+static int selected(Import im, const char *name) {
+    if (!im.names) return 1;
+    for (int i = 0; i < im.nnames; i++) if (namespace_member(im.names[i], name)) return 1;
     return 0;
 }
 
@@ -180,6 +79,7 @@ typedef struct {
     unsigned order[MAX_LOADED], norder;
     WindDiagnostics *diags;
     const char *dir;
+    WindTargetMode target;
 } HostedModules;
 
 static int hosted_import_error(HostedModules *m, const HostedModule *owner, const Import *im,
@@ -217,7 +117,7 @@ static int hosted_discover(HostedModules *m, unsigned id) {
         m->modules[m->count++] = (HostedModule){.name = im->module, .source = src, .program = sub};
         int ntok;
         Token *tokens = wind_lex(src->text, &ntok);
-        int ok = wind_parse(tokens, ntok, sub, m->diags, src, WIND_TARGET_HOSTED);
+        int ok = wind_parse(tokens, ntok, sub, m->diags, src, m->target);
         wind_tokens_free(tokens, ntok);
         if (!ok) return 0;
         if (sub->target.mode != WIND_TARGET_UNSPECIFIED) {
@@ -227,7 +127,8 @@ static int hosted_discover(HostedModules *m, unsigned id) {
             });
             return 0;
         }
-        if (!wind_check_hosted_imported_unit(sub, m->diags)) return 0;
+        if (m->target == WIND_TARGET_FREESTANDING ? !wind_check_freestanding_unit(sub, src, m->diags, 1) :
+            !wind_check_hosted_imported_unit(sub, m->diags)) return 0;
         if (!hosted_discover(m, next)) return 0;
         m->order[m->norder++] = next;
     }
@@ -235,10 +136,18 @@ static int hosted_discover(HostedModules *m, unsigned id) {
 }
 
 static int hosted_bind_imports(HostedModules *m) {
+    Program *entry = m->modules[0].program;
     for (unsigned id = 0; id < m->count; id++) {
         HostedModule *owner = &m->modules[id];
+        entry->module_sources[id] = owner->source;
+        for (int i = 0; i < owner->program->nstructures; i++) {
+            owner->program->structures[i].module = id;
+            owner->program->structures[i].visible = UINT64_C(1) << id;
+        }
         for (int i = 0; i < owner->program->body.n; i++) {
             Stmt *s = owner->program->body.items[i];
+            s->module = id;
+            s->visible = UINT64_C(1) << id;
             if (s->kind != ST_FUNC) continue;
             s->as.func.hosted_module = id;
             s->as.func.hosted_visible = UINT64_C(1) << id;
@@ -251,18 +160,52 @@ static int hosted_bind_imports(HostedModules *m) {
         uint64_t caller = UINT64_C(1) << id;
         for (int i = 0; i < owner->program->nimports; i++) {
             const Import *im = &owner->program->imports[i];
-            Program *dep = m->modules[owner->imports[i]].program;
+            unsigned target = owner->imports[i];
+            Program *dep = m->modules[target].program;
             for (int j = 0; j < im->nnames; j++) {
-                if (find_func(dep, im->names[j])) continue;
+                int found = 0;
+                for (int k = 0; k < dep->body.n; k++) {
+                    const Stmt *f = dep->body.items[k];
+                    if ((f->kind == ST_FUNC && !f->as.func.member_owner && namespace_member(im->names[j], f->as.func.name)) ||
+                        (global(f) && namespace_member(im->names[j], f->as.decl.name))) found = 1;
+                }
+                for (int k = 0; k < dep->nstructures; k++)
+                    if (namespace_member(im->names[j], dep->structures[k].name)) found = 1;
+                if (found) continue;
                 char error[256];
                 snprintf(error, sizeof error, "module '%.80s' has no function '%.120s'", im->module, im->names[j]);
                 return hosted_import_error(m, owner, im, error);
             }
+            if (im->alias) {
+                const char *member = im->nnames ? im->names[0] : NULL;
+                int j = 0;
+                for (; j < entry->naliases; j++) {
+                    const ModuleAlias *alias = &entry->aliases[j];
+                    if (alias->owner != id || strcmp(alias->name, im->alias)) continue;
+                    if (alias->target != target || (!!alias->member != !!member) ||
+                        (member && strcmp(alias->member, member)))
+                        return hosted_import_error(m, owner, im, "conflicting module alias");
+                    break;
+                }
+                if (j == entry->naliases) {
+                    ModuleAlias *items = realloc(entry->aliases, (size_t)(j + 1) * sizeof *items);
+                    char *name = malloc(strlen(im->alias) + 1);
+                    char *copy = member ? malloc(strlen(member) + 1) : NULL;
+                    if (!items || !name || (member && !copy)) { perror("allocate module alias"); exit(1); }
+                    entry->aliases = items;
+                    if (copy) strcpy(copy, member);
+                    entry->aliases[entry->naliases++] = (ModuleAlias){strcpy(name, im->alias), copy, id, target};
+                }
+                continue;
+            }
             for (int j = 0; j < dep->body.n; j++) {
                 Stmt *s = dep->body.items[j];
-                if (s->kind == ST_FUNC && (!im->names || name_listed(im->names, im->nnames, s->as.func.name)))
+                if (s->kind == ST_FUNC && selected(*im, s->as.func.name))
                     s->as.func.hosted_visible |= caller;
+                if (global(s) && selected(*im, s->as.decl.name)) s->visible |= caller;
             }
+            for (int j = 0; j < dep->nstructures; j++)
+                if (selected(*im, dep->structures[j].name)) dep->structures[j].visible |= caller;
             if (!im->names)
                 for (int j = 0; j < dep->nc_imports; j++) dep->c_imports[j].hosted_visible |= caller;
         }
@@ -275,6 +218,14 @@ static int hosted_merge(HostedModules *m) {
     for (unsigned k = 0; k < m->norder; k++) {
         unsigned id = m->order[k];
         Program *sub = m->modules[id].program;
+        if (sub->nstructures) {
+            WindStruct *all = realloc(prog->structures, (size_t)(prog->nstructures + sub->nstructures) * sizeof *all);
+            if (!all) { perror("allocate nominal types"); exit(1); }
+            prog->structures = all;
+            memcpy(&all[prog->nstructures], sub->structures, (size_t)sub->nstructures * sizeof *all);
+            prog->nstructures += sub->nstructures;
+            sub->nstructures = 0;
+        }
         for (int i = 0; i < sub->nc_imports; i++) {
             const CImport *im = &sub->c_imports[i];
             if (!ast_add_c_import(prog, im->name, im->source, im->range)) {
@@ -301,9 +252,45 @@ static int hosted_merge(HostedModules *m) {
         }
         for (int i = 0; i < sub->body.n; i++) {
             Stmt *s = sub->body.items[i];
-            if (s->kind != ST_FUNC) continue;
+            if (s->kind != ST_FUNC && !global(s)) continue;
             block_push(&prog->body, s);
             sub->body.items[i] = NULL;
+        }
+    }
+    return 1;
+}
+
+static int bind_globals(HostedModules *m) {
+    Program *p = m->modules[0].program;
+    size_t count = 0;
+    for (int i = 0; i < p->body.n; i++) if (global(p->body.items[i])) count++;
+    if (!count) return 1;
+    p->globals = malloc(count * sizeof *p->globals);
+    if (!p->globals) { perror("allocate globals"); exit(1); }
+    for (unsigned k = 0; k <= m->norder; k++) {
+        unsigned id = k < m->norder ? m->order[k] : 0;
+        for (int i = 0; i < p->body.n; i++) {
+            Stmt *s = p->body.items[i];
+            if (!global(s) || s->module != id) continue;
+            for (int j = 0; j < p->naliases; j++) {
+                const ModuleAlias *alias = &p->aliases[j];
+                if (!(s->visible & (UINT64_C(1) << alias->owner)) || strcmp(alias->name, s->as.decl.name)) continue;
+                wind_diag_emit(m->diags, &(WindDiagnostic){.code = WD_MODULE, .source = s->source,
+                    .primary = {s->line, s->col, s->line, s->col + 1}, .message = "global name conflicts with an import alias"});
+                return 0;
+            }
+            for (int j = 0; j < p->nglobals; j++) {
+                const Stmt *other = p->globals[j];
+                if (!(other->visible & s->visible) || strcmp(other->as.decl.name, s->as.decl.name)) continue;
+                char message[192];
+                snprintf(message, sizeof message, other->module == s->module ? "global variable '%.120s' is already declared" :
+                         "conflicting global declarations for '%.120s'", s->as.decl.name);
+                wind_diag_emit(m->diags, &(WindDiagnostic){.code = WD_MODULE, .source = s->source,
+                    .primary = {s->line, s->col, s->line, s->col + 1}, .message = message});
+                return 0;
+            }
+            s->symbol = (SymbolId)i + 1;
+            p->globals[p->nglobals++] = s;
         }
     }
     return 1;
@@ -314,21 +301,12 @@ int wind_load_modules(Program *prog, const WindSource *source, WindDiagnostics *
     char dir[PATH_MAX_W];
     dir_of(source->path, dir, sizeof dir);
 
-    if (target != WIND_TARGET_FREESTANDING) {
-        HostedModules modules = {.modules = {{.source = source, .program = prog}},
-                                 .count = 1, .diags = diags, .dir = dir};
-        int ok = hosted_discover(&modules, 0) && hosted_bind_imports(&modules) && hosted_merge(&modules);
-        for (unsigned i = 1; i < modules.count; i++) {
-            ast_free_program(modules.modules[i].program);
-            free(modules.modules[i].program);
-        }
-        return ok;
+    HostedModules modules = {.modules = {{.source = source, .program = prog}},
+                             .count = 1, .diags = diags, .dir = dir, .target = target};
+    int ok = hosted_discover(&modules, 0) && hosted_bind_imports(&modules) && hosted_merge(&modules) && bind_globals(&modules);
+    for (unsigned i = 1; i < modules.count; i++) {
+        ast_free_program(modules.modules[i].program);
+        free(modules.modules[i].program);
     }
-
-    forget_all();
-
-    int ok = load_imports_of(prog, prog, dir, source, diags, target);
-
-    forget_all();
     return ok;
 }

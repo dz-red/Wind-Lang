@@ -28,6 +28,8 @@ typedef enum {
     TK_KW_IF,
     TK_KW_ELSE,
     TK_KW_END,
+    TK_KW_FN,
+    TK_KW_CONST,
     TK_KW_REPEAT,
     TK_KW_WHILE,
     TK_KW_LOOP,
@@ -119,6 +121,7 @@ typedef struct {
 } Token;
 
 Token *wind_lex(const char *src, int *out_count);
+Token *wind_lex_binding(const char *src, int *out_count);
 Token *wind_lex_interpolation(const char *src, int *out_count, const char **closing);
 
 void wind_tokens_free(Token *tokens, int count);

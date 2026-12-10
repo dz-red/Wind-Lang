@@ -8,7 +8,6 @@
 typedef struct {
     const Program *program;
     void (*expression)(FILE *, const Expr *);
-    WType (*value_type)(TokenKind, const WindCRecord *, const WindCResource *);
     const char *(*ctype)(WType);
 } HostedFfiEmitter;
 

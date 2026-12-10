@@ -1,36 +1,24 @@
 name: Linux packaging
 
 on:
-  pull_request:
-    paths: ['packaging/**', '.github/workflows/linux-packaging.yml']
+  workflow_call:
   workflow_dispatch:
     inputs:
       source-tag:
-        description: Stable upstream release tag
-        default: v2.0.1
+        description: Published release with a reviewed checksum manifest
+        default: v3.0.0
         required: true
         type: string
-  push:
-    branches: [main]
-    paths: ['packaging/arch/**', 'packaging/deb/**', 'packaging/rpm/**', 'packaging/alpine/**', 'packaging/void/**', 'packaging/nix/**', 'packaging/ci/**', 'packaging/file-types/**', '.github/workflows/linux-packaging.yml']
-  release:
-    types: [published]
 
 permissions:
   contents: read
   actions: read
 
-env:
-  SOURCE_TAG: ${{ github.event.release.tag_name || inputs.source-tag || 'v2.0.1' }}
-  CANDIDATE_RUN: '47556714391'
-  CANDIDATE_COMMIT: 829a3ada607dd24168f841f0bf52949a1819eb7e
-
 jobs:
   native:
-    if: github.event_name != 'release' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))
     name: ${{ matrix.target }} (x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -49,29 +37,36 @@ jobs:
           - {target: void-glibc, family: void, image: 'ghcr.io/void-linux/void-glibc-full'}
           - {target: void-musl, family: void, image: 'ghcr.io/void-linux/void-musl-full'}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          ref: ${{ github.event_name == 'release' && 'refs/heads/main' || github.sha }}
-      - name: Fetch and verify upstream release
+      - name: Get the native distribution artifact from the same run
+        if: inputs.source-tag == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-linux-x86_64
+          path: ${{ runner.temp }}/upstream
+      - name: Verify the upstream and resolve recipe checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          SOURCE_TAG: ${{ inputs.source-tag }}
           FAMILY: ${{ matrix.family }}
         run: |
-          mkdir "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/packages"
-          if [[ $GITHUB_EVENT_NAME != release && $SOURCE_TAG == v2.0.1 ]] &&
-             [[ -z $(git ls-remote origin "refs/tags/$SOURCE_TAG") ]]; then
-            gh run view "$CANDIDATE_RUN" --json headSha,conclusion --jq 'select(.conclusion == "success") | .headSha' | grep -Fx "$CANDIDATE_COMMIT"
-            gh run download "$CANDIDATE_RUN" --name wind-linux-x86_64 --dir "$RUNNER_TEMP/upstream"
-            mv "$RUNNER_TEMP/upstream/wind-source.tar.gz" "$RUNNER_TEMP/upstream/wind-${SOURCE_TAG#v}-source.tar.gz"
-            (cd "$RUNNER_TEMP/upstream"; awk '$2 != "SHA256SUMS"' "$GITHUB_WORKSPACE/packaging/ci/releases/$SOURCE_TAG.sha256" | sha256sum --strict -c -)
-            test "$(gzip -dc "$RUNNER_TEMP/upstream/wind-${SOURCE_TAG#v}-source.tar.gz" | git get-tar-commit-id)" = "$CANDIDATE_COMMIT"
-          else
+          version=$(cat VERSION)
+          mkdir -p "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/packages"
+          if [[ -n "$SOURCE_TAG" ]]; then
+            test "$SOURCE_TAG" = "v$version"
             sh packaging/ci/fetch-release.sh "$SOURCE_TAG" "$RUNNER_TEMP/upstream"
+          else
+            (cd "$RUNNER_TEMP/upstream" && sha256sum --strict -c SHA256SUMS)
+            test "$(gzip -dc "$RUNNER_TEMP/upstream/wind-$version-source.tar.gz" | git get-tar-commit-id)" = "$(git rev-parse HEAD)"
           fi
+          test "$(tar -xOf "$RUNNER_TEMP/upstream/wind-$version-source.tar.gz" wind-source/VERSION)" = "$version"
+          python3 packaging/ci/materialize.py "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/recipes"
+          printf 'WIND_VERSION=%s\nSOURCE_TAG=v%s\n' "$version" "$version" >> "$GITHUB_ENV"
           if [[ $FAMILY == arch ]]; then
-            gh run download 47404811056 --name wind-arch --dir "$RUNNER_TEMP/upstream/previous"
-            (cd "$RUNNER_TEMP/upstream/previous"; sha256sum --strict -c SHA256SUMS)
+            gh run download 47557291980 --name wind-arch --dir "$RUNNER_TEMP/upstream/previous"
+            (cd "$RUNNER_TEMP/upstream/previous" && sha256sum --strict -c SHA256SUMS)
           fi
       - name: Build and lint in clean target image
         env:
@@ -82,79 +77,25 @@ jobs:
           docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}' > "$RUNNER_TEMP/image"
           args=(--rm)
           if [[ "$FAMILY" == void ]]; then args+=(--privileged); fi
-          docker run "${args[@]}" -e "WIND_VERSION=${SOURCE_TAG#v}" -v "$PWD/packaging:/recipes:ro" \
+          docker run "${args[@]}" -e WIND_VERSION -v "$RUNNER_TEMP/recipes:/recipes:ro" \
             -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out" \
             "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" build
-      - name: Record checksums
-        run: |
-          cd "$RUNNER_TEMP/packages"
-          cp "$RUNNER_TEMP/image" BUILD-IMAGE.txt
-          printf '%s\n' "$SOURCE_TAG" > RELEASE-TAG.txt
-          sha256sum -- * > SHA256SUMS
       - name: Install, exercise runtime and WindBind, reinstall and remove
         env:
           FAMILY: ${{ matrix.family }}
         run: |
-          docker run --rm -e "WIND_VERSION=${SOURCE_TAG#v}" -v "$PWD/packaging:/recipes:ro" \
+          docker run --rm -e WIND_VERSION -v "$RUNNER_TEMP/recipes:/recipes:ro" \
             -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out:ro" \
             "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" test
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Record inputs and checksums
+        run: |
+          cp "$RUNNER_TEMP/image" "$RUNNER_TEMP/packages/BUILD-IMAGE.txt"
+          cd "$RUNNER_TEMP/packages"
+          printf '%s\n' "$SOURCE_TAG" > RELEASE-TAG.txt
+          sha256sum "$RUNNER_TEMP/upstream/wind-$WIND_VERSION-source.tar.gz" | cut -d ' ' -f1 > SOURCE-SHA256.txt
+          sha256sum -- * > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: wind-${{ matrix.target }}
           path: ${{ runner.temp }}/packages/
           if-no-files-found: error
-
-  nix:
-    if: github.event_name != 'release' || (github.event.release.prerelease == false && startsWith(github.event.release.tag_name, 'v'))
-    name: Nix stable tag (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          [[ "$SOURCE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          ref="github:dz-red/Wind-Lang/$SOURCE_TAG"
-          expected="Wind ${SOURCE_TAG#v}"
-          commit=$(git ls-remote origin "refs/tags/$SOURCE_TAG" "refs/tags/$SOURCE_TAG^{}" | awk 'END {print $1}')
-          if [[ -z $commit && $GITHUB_EVENT_NAME != release && $SOURCE_TAG == v2.0.1 ]]; then
-            commit=$CANDIDATE_COMMIT
-            ref="github:dz-red/Wind-Lang/$commit"
-          fi
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          test "$(nix flake metadata --json --no-update-lock-file "$ref" | jq -r .locked.rev)" = "$commit"
-          nix flake check --no-update-lock-file "$ref"
-          nix build --no-update-lock-file "$ref#wind"
-          test "$(nix run --no-update-lock-file "$ref#wind" -- --version)" = "$expected"
-          work=$(mktemp -d)
-          cd "$work"
-          nix profile install --profile "$work/profile" --no-update-lock-file "$ref#wind"
-          test "$("$work/profile/bin/wind" --version)" = "$expected"
-          printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
-          test "$(env PATH=/nonexistent "$work/profile/bin/wind" run --wgc smoke.wnd)" = 'Wind from Nix'
-          nix profile remove --profile "$work/profile" wind
-          test ! -x "$work/profile/bin/wind"
-      - name: Test nixpkgs candidate against the pinned toolchain
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [[ -z $(git ls-remote origin "refs/tags/$SOURCE_TAG") && $SOURCE_TAG == v2.0.1 ]]; then
-            gh run download "$CANDIDATE_RUN" --name wind-linux-x86_64 --dir "$RUNNER_TEMP/nix-source"
-            mv "$RUNNER_TEMP/nix-source/wind-source.tar.gz" "$RUNNER_TEMP/nix-source/wind-${SOURCE_TAG#v}-source.tar.gz"
-            (cd "$RUNNER_TEMP/nix-source"; awk '$2 ~ /-source\.tar\.gz$/' "$GITHUB_WORKSPACE/packaging/ci/releases/$SOURCE_TAG.sha256" | sha256sum --strict -c -)
-            nix-store --add-fixed sha256 "$RUNNER_TEMP/nix-source/wind-${SOURCE_TAG#v}-source.tar.gz"
-          fi
-          candidate=$(nix build --impure --no-link --print-out-paths --expr "
-            let
-              upstream = builtins.getFlake \"github:dz-red/Wind-Lang/$CANDIDATE_COMMIT\";
-              pkgs = import upstream.inputs.nixpkgs { system = builtins.currentSystem; };
-            in pkgs.callPackage $PWD/packaging/nix/package.nix {}")
-          sh packaging/ci/file-types.sh staged "$candidate/share"

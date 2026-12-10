@@ -5,6 +5,9 @@
 
 #include "ast/ast.h"
 
+#define WIND_FS_ALLOC_SYMBOL "wind_fs_alloc"
+#define WIND_FS_FREE_SYMBOL "wind_fs_free"
+
 typedef struct {
     const char *name, *abi;
     unsigned byte_bits, int_bits, pointer_bits;

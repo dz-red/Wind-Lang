@@ -73,6 +73,8 @@ static const char *explanation(WindDiagCode code) {
             return "An expression inside `${...}` must produce an `int`, `frac`, `str`, or `bool`.\n"
                    "  A type prefix such as `str` in `str.title` is optional.\n"
                    "  If present, it must match the variable's declared type.";
+        case WD_UNINITIALIZED:
+            return "A variable must be assigned on every reachable path before it is read.";
         case WD_C_IMPORT:
             return "`c.import` enables a named C binding, not an arbitrary C header.\n"
                    "  Each binding defines the functions available in its namespace.";
@@ -109,7 +111,7 @@ static const char *explanation(WindDiagCode code) {
 }
 
 int wind_diag_explain(const char *code) {
-    const WindDiagCode codes[] = {WD_TERMINAL, WD_PARSE, WD_RETURN, WD_INTERPOLATION, WD_C_IMPORT,
+    const WindDiagCode codes[] = {WD_TERMINAL, WD_PARSE, WD_RETURN, WD_INTERPOLATION, WD_UNINITIALIZED, WD_C_IMPORT,
         WD_C_NOT_FOUND, WD_C_BINDING, WD_C_HEADER, WD_C_LIBRARY, WD_C_SIGNATURE, WD_C_HEADER_DISCOVERY,
         WD_TARGET_MODE, WD_TARGET_FEATURE, WD_TARGET_TYPE, WD_TARGET_PROFILE, WD_TARGET_OBJECT};
     for (size_t i = 0; i < sizeof codes / sizeof *codes; i++) {
@@ -124,7 +126,7 @@ int wind_diag_explain(const char *code) {
             if (id == WD_PARSE)
                 puts("\n  Example: `terminal.paste value` is missing `->`.\n"
                      "  Write `terminal.paste -> value`.");
-            if (id == WD_RETURN) puts("\n  Example:\n    func price() -> int\n        return 100\n    end");
+            if (id == WD_RETURN) puts("\n  Example:\n    func.price() -> int {\n        return 100\n    }");
             if (id == WD_INTERPOLATION)
                 puts("\n  Example:\n    str.title = \"Wind\"\n    terminal.paste -> \"=== ${title} ===\"");
             if (id == WD_C_IMPORT)

@@ -5,11 +5,11 @@
 ## Runs and versions
 
 ```sh
-gh workflow run linux-pages.yml --ref main -f build-run=47404811056 -f source-tag=v2.0.0
-gh workflow run linux-pages.yml --ref main -f build-run=47404811056 -f source-tag=v2.0.0 -f publish=true
+gh workflow run linux-pages.yml --ref main -f build-run="$RUN_ID" -f source-tag=v3.0.0
+gh workflow run linux-pages.yml --ref main -f build-run="$RUN_ID" -f source-tag=v3.0.0 -f publish=true
 ```
 
-The first command uses temporary keys and does not deploy. The second uses the `linux-signing` environment, restricted to `main`. For a new release, prepare the tagged upstream archives and GitHub release draft first. Before publishing the draft, commit the reviewed native recipes (version, dependencies, checksums and arch `.SRCINFO`) and a manifest `packaging/ci/releases/<tag>.sha256` to `main`. The manifest pins `SHA256SUMS`, the source archive and the Linux x86-64 binary archive. Release-triggered packaging uses the recipes from `main` and the source from the release tag. A successful stable release-triggered build starts publication automatically; a normal push build does not. Unreviewed tags fail closed. Keep package revisions monotonic for all targets.
+Use the successful distribution run on `main` as `RUN_ID`. With `publish=false`, temporary keys and the source from that run let you test an upgrade before a tag exists. With `publish=true`, the workflow requires a published stable release at that exact commit and a reviewed manifest `packaging/ci/releases/<tag>.sha256` on `main` pinning `SHA256SUMS`, the source archive and the Linux x86-64 binary archive. It then uses the `linux-signing` environment. Run this step manually only after publication is approved; no release event starts deployment automatically. Keep package revisions monotonic for all targets.
 
 Existing package files are retained in each target's directory. A repeated deployment of the same upstream tag must reuse the exact same build run and signed tree; it cannot overwrite 2.0.0 with a newly built set. XBPS indexes the newest package per name but retains older signed files. To recover a deployment failure after the branch has been pushed, dispatch with the same tag and build run and `publish=true` again.
 

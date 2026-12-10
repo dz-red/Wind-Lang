@@ -1,3 +1,9 @@
+wind-lang (3.0.0-1) unstable; urgency=medium
+
+  * Wind V3 grammar, shared semantic analysis and Hosted/Freestanding OOP.
+
+ -- Wind project <dz-red@users.noreply.github.com>  Thu, 10 Dec 2026 12:00:00 +0000
+
 wind-lang (2.0.1-1) unstable; urgency=medium
 
   * Install MIME definitions and document icons for Wind and WindBind.

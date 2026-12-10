@@ -41,7 +41,7 @@ static const struct { const char *word; TokenKind kind; } KEYWORDS[] = {
     {"return",   TK_KW_RETURN},
 
     {"func",     TK_KW_FUNC},
-    {"fn",       TK_KW_FUNC},
+    {"fn",       TK_KW_FN},
     {"global",   TK_KW_GLOBAL},
     {"var",      TK_KW_VAR},
     {"class",    TK_KW_CLASS},
@@ -237,7 +237,7 @@ static Token lex_string(Lexer *l) {
     return t;
 }
 
-static Token *lex(const char *src, int *out_count, const char **closing) {
+static Token *lex(const char *src, int *out_count, const char **closing, int binding) {
     Lexer l;
     l.src = src;
     l.pos = 0;
@@ -249,6 +249,7 @@ static Token *lex(const char *src, int *out_count, const char **closing) {
 
     int newline_pending = 0;
     int braces = 0;
+    int grouping = 0;
     if (closing) *closing = NULL;
 
     while (peek(&l)) {
@@ -263,7 +264,10 @@ static Token *lex(const char *src, int *out_count, const char **closing) {
             int sl = l.line, sc = l.col;
             advance(&l); advance(&l);
             while (peek(&l) && !(peek(&l) == '*' && peek_at(&l, 1) == '/')) advance(&l);
-            if (peek(&l)) { advance(&l); advance(&l); }
+            if (peek(&l)) {
+                advance(&l); advance(&l);
+                if (!binding && !closing && !grouping && l.line != sl) newline_pending = 1;
+            }
             else {
                 Token bad = simple_tok(&l, TK_BAD, sl, sc);
                 bad.problem = "unterminated block comment";
@@ -274,7 +278,7 @@ static Token *lex(const char *src, int *out_count, const char **closing) {
         char c = peek(&l);
         if (c == '\n') {
             advance(&l);
-            newline_pending = !closing;
+            newline_pending = !closing && !grouping;
             continue;
         }
         if (c == '\r') { advance(&l); continue; }
@@ -300,7 +304,10 @@ static Token *lex(const char *src, int *out_count, const char **closing) {
         int sl = l.line, sc = l.col;
 
         if (isalpha((unsigned char)c) || c == '_') {
-            emit(&l, lex_ident(&l));
+            Token t = lex_ident(&l);
+            if (binding && t.kind == TK_KW_FN) t.kind = TK_KW_FUNC;
+            if (!binding && t.kind == TK_IDENT && !strcmp(t.text, "const")) t.kind = TK_KW_CONST;
+            emit(&l, t);
             continue;
         }
 
@@ -384,6 +391,10 @@ static Token *lex(const char *src, int *out_count, const char **closing) {
             case '>': k = TK_GT; break;
         }
         if (k != TK_BAD) {
+            if (!binding) {
+                if (k == TK_LPAREN || k == TK_LBRACKET) grouping++;
+                else if (grouping && (k == TK_RPAREN || k == TK_RBRACKET)) grouping--;
+            }
             advance(&l);
             emit(&l, simple_tok(&l, k, sl, sc));
             continue;
@@ -406,11 +417,15 @@ static Token *lex(const char *src, int *out_count, const char **closing) {
 }
 
 Token *wind_lex(const char *src, int *out_count) {
-    return lex(src, out_count, NULL);
+    return lex(src, out_count, NULL, 0);
+}
+
+Token *wind_lex_binding(const char *src, int *out_count) {
+    return lex(src, out_count, NULL, 1);
 }
 
 Token *wind_lex_interpolation(const char *src, int *out_count, const char **closing) {
-    return lex(src, out_count, closing);
+    return lex(src, out_count, closing, 0);
 }
 
 void wind_tokens_free(Token *tokens, int count) {
@@ -442,6 +457,8 @@ const char *wind_token_kind_name(TokenKind kind) {
         case TK_KW_IF:      return "KW_IF";
         case TK_KW_ELSE:    return "KW_ELSE";
         case TK_KW_END:     return "KW_END";
+        case TK_KW_FN:      return "KW_FN";
+        case TK_KW_CONST:   return "KW_CONST";
         case TK_KW_REPEAT:  return "KW_REPEAT";
         case TK_KW_WHILE:   return "KW_WHILE";
         case TK_KW_LOOP:    return "KW_LOOP";

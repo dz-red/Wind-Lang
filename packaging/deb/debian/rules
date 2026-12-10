@@ -8,7 +8,7 @@ override_dh_auto_build:
 	dh_auto_build -- CFLAGS="$(CFLAGS) -Isrc -MMD -MP" LDFLAGS="$(LDFLAGS)"
 
 override_dh_auto_test:
-	test "$$(./wind --version)" = 'Wind 2.0.1'
+	test "$$(./wind --version)" = "Wind $$(cat VERSION)"
 
 override_dh_auto_install:
 	dh_auto_install -- PREFIX=/usr

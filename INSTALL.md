@@ -2,10 +2,10 @@
 
 [Русский](INSTALL.ru.md)
 
-Wind 2.0.1 provides native compiler packages for Linux x86-64,
+The Wind 3.0.0 distribution matrix targets Linux x86-64,
 Windows x86-64, macOS Intel (x86-64), and macOS Apple Silicon (arm64).
 The Nix package covers Linux x86-64 and AArch64. See the
-[platform matrix](RELEASE_NOTES.md#platforms) for toolchains and limits.
+[platform matrix](packaging/README.md) for toolchains and limits.
 
 ## Linux
 
@@ -188,20 +188,20 @@ The SHA-256 of the public PEM is `229e401726574a8d6ddedd06eac5c18a1be359521b15e8
 
 After installing, run `wind --version`.
 
-**Arch Linux (local build).** In a project checkout, go to
-`packaging/arch/wind-lang` and run `makepkg -si` as a regular user with
-`base-devel` installed. This recipe verifies the stable source archive.
-For the official prebuilt executable use `packaging/arch/wind-lang-bin`
-instead. Install only one variant. Neither recipe is published on the AUR.
+**Arch Linux.** Install a verified `wind-lang` or `wind-lang-bin` package with
+`sudo pacman -U ./package.pkg.tar.zst`; install one variant at a time. To build
+locally, first [resolve the recipe checksums](packaging/README.md#building-candidate-recipes)
+and run `makepkg -si` as a regular user with `base-devel` installed. No AUR
+publication is planned for 3.0.0.
 
 **Other distributions.** See the [package status and maintainer guide](packaging/README.md)
 for tested builds and publication status.
 
 ### Nix
 
-With flakes enabled, use `nix profile install 'github:dz-red/Wind-Lang/v2.0.1#wind'`
+After the tag is published, use `nix profile install 'github:dz-red/Wind-Lang/v3.0.0#wind'`
 to install from the stable tag and `nix profile remove wind` to uninstall.
-Use `nix run 'github:dz-red/Wind-Lang/v2.0.1#wind' -- --version` to try it without installing.
+Use `nix run 'github:dz-red/Wind-Lang/v3.0.0#wind' -- --version` to try it without installing.
 The package provides a GCC wrapper for default Hosted/WGC builds. Automatic
 WindBind and Boehm are not configured by this flake. `flake.lock` pins `nixpkgs`;
 CI checks the installed Hosted/WGC compiler on Linux x86-64 and AArch64.
@@ -226,6 +226,11 @@ and their entry to uninstall. The installer has no publisher signature:
 SmartScreen may flag an unknown publisher. Verify the official source and
 match the full PowerShell hash below to the filename in `SHA256SUMS`. Do not
 disable Windows protection to open an unverified download.
+In the MSYS2 UCRT64 shell, `pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gc`
+installs the default backend and collector. For a regular Windows terminal,
+add the MSYS2 `ucrt64\bin` directory to your user PATH. The English and Russian
+installer screens link to this guide. Neither the installer nor ZIP changes
+existing C toolchains.
 
 The current Inno Setup installer has a separate, unchecked file-type option.
 It enables the Wind and WindBind icons for `.wnd` and `.windbind` only if no
@@ -236,7 +241,7 @@ registrations without removing your editor choices. The ZIP does not register
 file types.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\wind-2.0.1-windows-x86_64-setup.exe
+Get-FileHash -Algorithm SHA256 .\wind-3.0.0-windows-x86_64-setup.exe
 ```
 
 Unicode paths handed to the external C compiler depend on the selected
@@ -251,13 +256,25 @@ from the installed Inno Setup 6 to `ISCC.exe`:
 
 ```powershell
 $version = (Get-Content VERSION -Raw).Trim()
+python -m pip install Pillow==11.3.0
+python packaging/branding/render.py "$env:TEMP\Wind branding"
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' "/DWindVersion=$version" `
   '/DStageDir=C:\path\to\staged-prefix' '/DArtifactDir=C:\path\to\artifacts' `
   '/DInnoLicense=C:\Program Files (x86)\Inno Setup 6\license.txt' `
+  "/DBrandDir=$env:TEMP\Wind branding" `
   packaging/windows/Wind.iss
 ```
 
 ## macOS (Intel and Apple Silicon)
+
+After verifying `SHA256SUMS`, open the PKG matching `uname -m`, or run
+`sudo installer -pkg wind-3.0.0-macos-arm64.pkg -target /` on Apple Silicon
+(use `macos-x86_64` on Intel). The package installs under `/usr/local` and
+the command is `/usr/local/bin/wind`; add `/usr/local/bin` to your shell PATH
+if necessary. To remove a PKG installation, run
+`sudo sh packaging/macos/uninstall.sh` from the matching source archive.
+The archive alternative is relocatable: extract it and add its `bin` to PATH;
+delete that prefix and its PATH entry to remove it.
 
 Install the Xcode Command Line Tools (`xcode-select --install`), build with
 `make CC=clang`, install as above, and use `wind build --cc=clang main.wnd`.
@@ -268,7 +285,7 @@ For `--boehm`, install `bdw-gc` (e.g. with Homebrew), and add
 uses the native `.dylib` from that installation. Automatic WindBind is not
 configured on macOS; use explicit signatures. A Homebrew formula is a
 future distribution option after native CI results and a version are agreed.
-CI tests Mach-O binaries on macOS 15. The archives have no Developer ID
+The native CI jobs target macOS 15. The PKG and archives have no Developer ID
 signature or notarization; Gatekeeper may warn about or block a downloaded
 binary. Keep Gatekeeper enabled, check the origin and digest, and build from
 the matching verified source archive if your Mac blocks the downloaded
@@ -296,7 +313,7 @@ produce the same layout locally from the exact clean binary build revision:
 stage=$(mktemp -d)
 artifacts=$(mktemp -d)
 make install PREFIX=/wind DESTDIR="$stage"
-git archive --format=tar.gz --prefix=wind-source/ -o "$artifacts/wind-source.tar.gz" HEAD
+python3 packaging/ci/candidate-source.py "$artifacts/wind-source.tar.gz"
 python3 packaging/archive.py "$stage/wind" "$artifacts" linux-x86_64
 (cd "$artifacts" && sha256sum -c SHA256SUMS)
 ```
@@ -304,7 +321,7 @@ python3 packaging/archive.py "$stage/wind" "$artifacts" linux-x86_64
 The Python 3.11+ script checks the installed layout and source bundle,
 then writes the binary archive and `SHA256SUMS`. When distributing the
 binaries, offer the matching source archive (published as
-`wind-2.0.1-source.tar.gz`) alongside them; do not
+`wind-3.0.0-source.tar.gz`) alongside them; do not
 rely on a mutable branch link or an expiring Actions artifact. Checksums
 detect corruption, but do not authenticate the publisher.
-DEB/RPM are deferred until the main layout and dependency policy are stable.
+The [package matrix](packaging/README.md) records verification and publication status.

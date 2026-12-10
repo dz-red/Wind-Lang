@@ -4,18 +4,29 @@
 #include <stdlib.h>
 
 #include "codegen/freestanding.h"
+#include "codegen/layout.h"
 #include "common/fixedint.h"
+#include "sema/nominal.h"
 
-static const char *scalar_c_type(TokenKind type) {
+static const Program *cg_program;
+static const Stmt *cg_function;
+
+static const char *scalar_c_type(TypeId type) {
+    if (type == WT_NULL || wind_is_reference(cg_program, type)) return "void *";
+    if (type < 0) {
+        static char name[48];
+        snprintf(name, sizeof name, "struct wind$struct%d", -1 - (int)type);
+        return name;
+    }
     switch (type) {
-        case TK_KW_INT: case TK_KW_BOOL: return "int";
-        case TK_KW_VOID: return "void";
-        case TK_TYPE_I32: return "wind_i32";
-        case TK_TYPE_U32: return "wind_u32";
-        case TK_TYPE_U8: return "wind_u8";
-        case TK_TYPE_PTR_I32: return "wind_i32 *";
-        case TK_TYPE_PTR_U32: return "wind_u32 *";
-        case TK_TYPE_PTR_U8: return "wind_u8 *";
+        case WT_INT: case WT_BOOL: return "int";
+        case WT_VOID: return "void";
+        case WT_I32: return "wind_i32";
+        case WT_U32: return "wind_u32";
+        case WT_U8: return "wind_u8";
+        case WT_PTR_I32: return "wind_i32 *";
+        case WT_PTR_U32: return "wind_u32 *";
+        case WT_PTR_U8: return "wind_u8 *";
         default: abort();
     }
 }
@@ -37,16 +48,16 @@ static const char *c_op(TokenKind op) {
     }
 }
 
-static int wraps(TokenKind type) {
-    return wind_fixed_type(type);
+static int wraps(TypeId type) {
+    return wind_is_fixed_integer(type);
 }
 
-static void narrow_start(FILE *out, TokenKind type) {
-    if (type == TK_TYPE_I32) fputs("_wind_signed32((wind_u32)(", out);
+static void narrow_start(FILE *out, TypeId type) {
+    if (type == WT_I32) fputs("_wind_signed32((wind_u32)(", out);
     else fprintf(out, "((%s)(", scalar_c_type(type));
 }
 
-static void emit_operation(FILE *out, TokenKind type, TokenKind op, const char *left, const char *right) {
+static void emit_operation(FILE *out, TypeId type, TokenKind op, const char *left, const char *right) {
     if (wraps(type)) {
         narrow_start(out, type);
         fprintf(out, "(wind_u32)%s %s (wind_u32)%s))", left, c_op(op), right);
@@ -58,17 +69,52 @@ static void emit_operation(FILE *out, TokenKind type, TokenKind op, const char *
     }
 }
 
-static void emit_expr(FILE *out, const Expr *expr) {
+static void emit_expr(FILE *out, const Expr *expr);
+
+static void emit_raw_expr(FILE *out, const Expr *expr) {
+    if (expr->null_literal) { fputs("((void *)0)", out); return; }
+    if (expr->global_slot) {
+        fprintf(out, "wind_g_%u", expr->global_slot->symbol);
+        return;
+    }
     if (expr->scalar.constant) {
-        fprintf(out, "((%s)(%" PRId64 "LL))", scalar_c_type(expr->scalar.type), expr->scalar.value);
+        fprintf(out, "((%s)(%" PRId64 "LL))", scalar_c_type(expr->resolved_type), expr->scalar.value);
         return;
     }
     switch (expr->kind) {
+        case EX_STRUCT:
+            fprintf(out, "({ %s wind$value = {0}; ", scalar_c_type(expr->resolved_type));
+            for (int i = 0; i < expr->as.structure.n; i++) {
+                fprintf(out, "wind$value.wind$field%d = ", expr->as.structure.slots[i]);
+                emit_expr(out, expr->as.structure.values[i]);
+                fputs("; ", out);
+            }
+            fputs("wind$value; })", out);
+            break;
+        case EX_DOT:
+            if (expr->symbol) {
+                fprintf(out, "wind_v_%u", expr->symbol);
+                break;
+            }
+            if (expr->field.reference) {
+                const WindStruct *s = wind_nominal_by_id(cg_program, expr->field.owner);
+                fprintf(out, "((%s *)wind$nonnull(", s->c_name);
+                emit_expr(out, expr->as.dot.obj);
+                fprintf(out, "))->wind$field%d", expr->field.slot);
+                break;
+            }
+            fputc('(', out);
+            emit_expr(out, expr->as.dot.obj);
+            fprintf(out, ").wind$field%d", expr->field.slot);
+            break;
         case EX_IDENT: case EX_TYPED:
-            fprintf(out, "wind_%c_%u", expr->scalar.global ? 'g' : 'v', expr->scalar.symbol);
+            if (cg_function && expr->symbol && expr->symbol == cg_function->as.func.self_symbol)
+                fputs(cg_function->as.func.object_receiver ? "wind$self" : "(*wind_self)", out);
+            else fprintf(out, "wind_v_%u", expr->symbol);
             break;
         case EX_INDEX:
-            fprintf(out, "wind_g_%u[", expr->scalar.symbol);
+            emit_expr(out, expr->as.index.coll);
+            fputc('[', out);
             emit_expr(out, expr->as.index.idx);
             fputc(']', out);
             break;
@@ -78,8 +124,8 @@ static void emit_expr(FILE *out, const Expr *expr) {
             fputc(')', out);
             break;
         case EX_UNARY:
-            if (wraps(expr->scalar.type)) {
-                narrow_start(out, expr->scalar.type);
+            if (wraps(expr->resolved_type)) {
+                narrow_start(out, expr->resolved_type);
                 fputs("0U - (wind_u32)(", out);
                 emit_expr(out, expr->as.unary.e);
                 fputs(")))", out);
@@ -99,42 +145,69 @@ static void emit_expr(FILE *out, const Expr *expr) {
                 emit_expr(out, r);
                 fputc(')', out);
             } else {
-                fprintf(out, "({ %s wind_l = ", scalar_c_type(l->scalar.type));
+                fprintf(out, "({ %s wind_l = ", scalar_c_type(l->resolved_type));
                 emit_expr(out, l);
-                fprintf(out, "; %s wind_r = ", scalar_c_type(r->scalar.type));
+                fprintf(out, "; %s wind_r = ", scalar_c_type(r->resolved_type));
                 emit_expr(out, r);
                 fputs("; ", out);
-                emit_operation(out, expr->scalar.type, op, "wind_l", "wind_r");
+                if (wind_struct_by_id(cg_program, l->resolved_type))
+                    fprintf(out, "%swind$equal%d(wind_l, wind_r)", op == TK_NEQ ? "!" : "", -1 - (int)l->resolved_type);
+                else emit_operation(out, expr->resolved_type, op, "wind_l", "wind_r");
                 fputs("; })", out);
             }
             break;
         }
         case EX_CALL:
-            if (expr->scalar.call == SCALAR_ADDR || expr->scalar.call == SCALAR_DEREF) {
-                fputs(expr->scalar.call == SCALAR_ADDR ? "(&(" : "(*(", out);
-                emit_expr(out, expr->as.call.args[0]);
-                fputs("))", out);
+            if (expr->call_plan.form == WIND_CALL_OBJECT || expr->call_plan.form == WIND_CALL_SUPER ||
+                expr->call_plan.form == WIND_CALL_DISPATCH || expr->call_plan.form == WIND_CALL_OBJECT_NEW) {
+                wind_emit_object_call(out, expr, emit_expr, scalar_c_type, "wind_f_");
                 break;
             }
-            if (expr->scalar.call == SCALAR_CAST) {
-                narrow_start(out, expr->scalar.type);
+            if (expr->call_plan.form == WIND_CALL_RELEASE) {
+                const Expr *arg = expr->as.call.args[0];
+                fputs(arg->resolved_type == WT_NULL ? "(void)(" : "wind$release(", out);
+                emit_expr(out, arg);
+                fputc(')', out);
+                break;
+            }
+            if (expr->call_plan.form == WIND_CALL_ADDR || expr->call_plan.form == WIND_CALL_DEREF) {
+                fputs(expr->call_plan.form == WIND_CALL_ADDR ? "(&(" : "(*({ __auto_type wind$p = ", out);
+                emit_expr(out, expr->as.call.args[0]);
+                fputs(expr->call_plan.form == WIND_CALL_ADDR ? "))" : "; if (!wind$p) __builtin_trap(); wind$p; }))", out);
+                break;
+            }
+            if (expr->call_plan.form == WIND_CALL_FIXED_CAST) {
+                narrow_start(out, expr->resolved_type);
                 emit_expr(out, expr->as.call.args[0]);
                 fputs("))", out);
                 break;
             }
             fputs("({ ", out);
-            for (int i = 0; i < expr->as.call.nargs; i++) {
+            int method = expr->call_plan.receiver != NULL;
+            if (method) {
+                fputs("__auto_type wind_receiver = &(", out);
+                emit_expr(out, expr->call_plan.receiver);
+                fputs("); ", out);
+            }
+            for (int i = 0; i < expr->call_plan.nargs; i++) {
                 const Expr *arg = expr->as.call.args[i];
-                fprintf(out, "%s wind_arg_%d = ", scalar_c_type(arg->scalar.type), i);
+                fprintf(out, "%s wind_arg_%d = ", scalar_c_type(expr->call_plan.target->as.func.params[i].resolved), i);
                 emit_expr(out, arg);
                 fputs("; ", out);
             }
-            fprintf(out, "wind_f_%u(", expr->scalar.symbol);
-            for (int i = 0; i < expr->as.call.nargs; i++) fprintf(out, "%swind_arg_%d", i ? ", " : "", i);
+            fprintf(out, "wind_f_%u(", expr->call_plan.target->symbol);
+            if (method) fputs("wind_receiver", out);
+            for (int i = 0; i < expr->call_plan.nargs; i++) fprintf(out, "%swind_arg_%d", i || method ? ", " : "", i);
             fputs("); })", out);
             break;
         default: abort();
     }
+}
+
+static void emit_expr(FILE *out, const Expr *expr) {
+    if (expr->implicit_conversion == WIND_CONVERT_BOOL) fputs("((", out);
+    emit_raw_expr(out, expr);
+    if (expr->implicit_conversion == WIND_CONVERT_BOOL) fputs(") != 0)", out);
 }
 
 static void indent(FILE *out, int depth) {
@@ -147,15 +220,22 @@ static void emit_stmt(FILE *out, const Stmt *stmt, int depth) {
     indent(out, depth);
     switch (stmt->kind) {
         case ST_VAR_DECL:
-            fprintf(out, "%s __attribute__((unused)) wind_v_%u = ",
-                    scalar_c_type(stmt->scalar_type), stmt->scalar_symbol);
-            emit_expr(out, stmt->as.decl.init);
+            if (cg_function && cg_function->as.func.object_receiver && cg_function->as.func.constructor &&
+                stmt == cg_function->as.func.body.items[0]) { fputs("\n", out); break; }
+            fprintf(out, "%s __attribute__((unused)) wind_v_%u",
+                    scalar_c_type(stmt->scalar_type), stmt->symbol);
+            if (stmt->as.decl.init) {
+                fputs(" = ", out);
+                emit_expr(out, stmt->as.decl.init);
+            }
             fputs(";\n", out);
             break;
         case ST_ASSIGN: {
             const Expr *target = stmt->as.assign.target;
             TokenKind op = stmt->as.assign.op;
-            const char *type = scalar_c_type(target->scalar.type);
+            char type[48];
+            WindStorePlan plan = stmt->as.assign.plan;
+            snprintf(type, sizeof type, "%s", scalar_c_type(plan.type));
             fprintf(out, "{ %s *wind_dst = &(", type);
             emit_expr(out, target);
             fputs("); ", out);
@@ -164,7 +244,10 @@ static void emit_stmt(FILE *out, const Stmt *stmt, int depth) {
             emit_expr(out, stmt->as.assign.value);
             fputs("; *wind_dst = ", out);
             if (op == TK_ASSIGN) fputs("wind_rhs", out);
-            else emit_operation(out, target->scalar.type, op, "wind_old", "wind_rhs");
+            else {
+                if (plan.result_conversion == WIND_CONVERT_BOOL) fputs("!!", out);
+                emit_operation(out, plan.type, op, "wind_old", "wind_rhs");
+            }
             fputs("; }\n", out);
             break;
         }
@@ -188,6 +271,27 @@ static void emit_stmt(FILE *out, const Stmt *stmt, int depth) {
             fputs(") ", out);
             emit_block(out, &stmt->as.whilel.body, depth);
             fputc('\n', out);
+            break;
+        case ST_REPEAT:
+            fputs("{ long long wind_count = (long long)(", out);
+            emit_expr(out, stmt->as.repeatl.count);
+            fputs("); for (long long wind_i = 0; wind_i < wind_count; ++wind_i) ", out);
+            emit_block(out, &stmt->as.repeatl.body, depth);
+            fputs(" }\n", out);
+            break;
+        case ST_FOR:
+            fputs("{ long long wind_begin = (long long)(", out);
+            emit_expr(out, stmt->as.forr.from);
+            fputs("); long long wind_end = (long long)(", out);
+            emit_expr(out, stmt->as.forr.to);
+            fputs("); int wind_limit = _wind_range_bound(wind_end); "
+                  "for (int wind_i = _wind_range_bound(wind_begin); wind_i < wind_limit; ++wind_i) {\n", out);
+            indent(out, depth + 1);
+            fprintf(out, "int __attribute__((unused)) wind_v_%u = wind_i;\n", stmt->symbol);
+            for (int i = 0; i < stmt->as.forr.body.n; i++)
+                emit_stmt(out, stmt->as.forr.body.items[i], depth + 1);
+            indent(out, depth);
+            fputs("} }\n", out);
             break;
         case ST_RETURN:
             fputs("return", out);
@@ -220,22 +324,40 @@ static void emit_signature(FILE *out, const Stmt *stmt) {
     const char *prefix = linkage == WIND_FUNC_INTERNAL ? "static __attribute__((unused)) " :
                          linkage == WIND_FUNC_EXTERN ? "extern " : "";
     fprintf(out, "%s%s wind_f_%u(", prefix,
-            scalar_c_type(stmt->as.func.ret), stmt->scalar_symbol);
-    if (!stmt->as.func.nparams) fputs("void", out);
+            scalar_c_type(stmt->as.func.result_type), stmt->symbol);
+    int method = stmt->as.func.object_receiver || (stmt->as.func.owner_type < 0 && !stmt->as.func.constructor && !(stmt->as.func.flags & WIND_STATIC));
+    if (stmt->as.func.object_receiver) fputs("void *wind$self", out);
+    else if (method) fprintf(out, "%s *wind_self", scalar_c_type(stmt->as.func.owner_type));
+    else if (!stmt->as.func.nparams) fputs("void", out);
     for (int j = 0; j < stmt->as.func.nparams; j++)
-        fprintf(out, "%s%s __attribute__((unused)) wind_v_%u", j ? ", " : "",
-                scalar_c_type(stmt->as.func.params[j].type), (unsigned)j + 1);
+        fprintf(out, "%s%s __attribute__((unused)) wind_v_%u", j || method ? ", " : "",
+                  scalar_c_type(stmt->as.func.params[j].resolved), stmt->as.func.params[j].symbol);
     fputc(')', out);
 }
 
-static void emit_global(FILE *out, const Stmt *stmt) {
+static void emit_static_initializer(FILE *out, const Expr *e) {
+    const Expr *literal = e;
+    while (literal->kind == EX_GROUP) literal = literal->as.group.inner;
+    if (literal->kind != EX_STRUCT) { emit_expr(out, e); return; }
+    e = literal;
+    fputs("{", out);
+    if (!e->as.structure.n) fputs("0", out);
+    for (int i = 0; i < e->as.structure.n; i++) {
+        fprintf(out, ".wind$field%d = ", e->as.structure.slots[i]);
+        emit_static_initializer(out, e->as.structure.values[i]);
+        fputs(", ", out);
+    }
+    fputs("}", out);
+}
+
+static void emit_global(FILE *out, const Stmt *stmt, int definition) {
     fprintf(out, "static __attribute__((unused)) %s wind_g_%u",
-            scalar_c_type(stmt->scalar_type), stmt->scalar_symbol);
+            scalar_c_type(stmt->scalar_type), stmt->symbol);
     if (stmt->as.decl.dtype.kind == DT_ARRAY)
         fprintf(out, "[%" PRIu64 "]", stmt->scalar_count);
-    else if (stmt->as.decl.init) {
+    else if (definition && stmt->as.decl.init) {
         fputs(" = ", out);
-        emit_expr(out, stmt->as.decl.init);
+        emit_static_initializer(out, stmt->as.decl.init);
     }
     fputs(";\n", out);
 }
@@ -251,7 +373,36 @@ static void emit_source_line(FILE *out, const Stmt *stmt) {
     fputs("\"\n", out);
 }
 
+static void emit_object_storage(FILE *out, const Program *p) {
+    if (p->freestanding_services & WIND_FS_ALLOC) {
+        fputs("extern void *" WIND_FS_ALLOC_SYMBOL "(__SIZE_TYPE__, __SIZE_TYPE__);\n"
+              "static inline void *wind$allocate(const struct wind$dispatch *d) {\n"
+              "    void *p = " WIND_FS_ALLOC_SYMBOL "(d->wind$size, d->wind$align);\n"
+              "    if (!p || (__UINTPTR_TYPE__)p % d->wind$align) __builtin_trap();\n"
+              "    volatile unsigned char *bytes = p;\n"
+              "    for (__SIZE_TYPE__ i = 0; i < d->wind$size; ++i) bytes[i] = 0;\n"
+              "    ((struct wind$object *)p)->dispatch = d;\n"
+              "    return p;\n"
+              "}\n", out);
+        for (int i = 0; i < p->nstructures; i++) {
+            const WindStruct *s = &p->structures[i];
+            if (s->kind != WIND_NOMINAL_CLASS || s->abstract) continue;
+            int id = -1 - (int)s->id;
+            fprintf(out, "static inline __attribute__((unused)) void *wind$new%d(void) { return wind$allocate(&wind$table%d); }\n", id, id);
+        }
+    }
+    if (p->freestanding_services & WIND_FS_FREE)
+        fputs("extern void " WIND_FS_FREE_SYMBOL "(void *, __SIZE_TYPE__, __SIZE_TYPE__);\n"
+              "static inline void wind$release(void *p) {\n"
+              "    if (!p) return;\n"
+              "    const struct wind$dispatch *d = ((struct wind$object *)p)->dispatch;\n"
+              "    " WIND_FS_FREE_SYMBOL "(p, d->wind$size, d->wind$align);\n"
+              "}\n", out);
+}
+
 int wind_emit_freestanding_c(FILE *out, const Program *program, const WindTargetSpec *profile) {
+    cg_program = program;
+    cg_function = NULL;
     fprintf(out, "/* Wind Freestanding: %s */\n", profile->name);
     wind_emit_output_notice(out);
     fputs("#if !defined(__x86_64__) || !defined(__ELF__)\n"
@@ -270,20 +421,30 @@ int wind_emit_freestanding_c(FILE *out, const Program *program, const WindTarget
           "\"Wind ABI integer types do not match GCC\");\n", out);
     wind_emit_signed32(out, "wind_i32", "wind_u32");
     wind_emit_checked_int(out, 0);
+    wind_emit_range_bound(out, 0);
+    wind_emit_struct_layouts(out, program, scalar_c_type, 0, 0);
+    for (int i = 0; i < program->body.n; i++)
+        if (program->body.items[i]->kind == ST_VAR_DECL) emit_global(out, program->body.items[i], 0);
     for (int i = 0; i < program->body.n; i++) {
         const Stmt *stmt = program->body.items[i];
         emit_source_line(out, stmt);
-        if (stmt->kind == ST_VAR_DECL) emit_global(out, stmt);
+        if (stmt->kind == ST_VAR_DECL) {
+            if (stmt->as.decl.init) emit_global(out, stmt, 1);
+        }
         else {
+            if (stmt->as.func.no_body) continue;
             emit_signature(out, stmt);
             if (stmt->as.func.linkage != WIND_FUNC_INTERNAL)
                 fprintf(out, " __asm__(\"%s\")", stmt->as.func.name);
             fputs(";\n", out);
         }
     }
+    wind_emit_dispatch(out, program, "wind_f_", 0);
+    emit_object_storage(out, program);
     for (int i = 0; i < program->body.n; i++) {
         const Stmt *stmt = program->body.items[i];
-        if (stmt->kind != ST_FUNC || stmt->as.func.linkage == WIND_FUNC_EXTERN) continue;
+        if (stmt->kind != ST_FUNC || stmt->as.func.linkage == WIND_FUNC_EXTERN || stmt->as.func.no_body) continue;
+        cg_function = stmt;
         emit_source_line(out, stmt);
         emit_signature(out, stmt);
         fputc(' ', out);

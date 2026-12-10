@@ -1,5 +1,5 @@
 Name:           wind-lang
-Version:        2.0.1
+Version:        3.0.0
 Release:        1%{?dist}
 Summary:        Compiler for the Wind programming language
 License:        GPL-3.0-only AND MIT
@@ -30,7 +30,7 @@ then emits native executables. The package includes the Hosted runtime,
 WGC, example C bindings and the Wind Output and Runtime Exception.
 
 %prep
-printf '%%s  %%s\n' 46bf26b83537b2f7f320521ea640722573024da516b82311f5c8736129e1c5ea '%{SOURCE0}' | sha256sum -c -
+printf '%%s  %%s\n' __WIND_SOURCE_SHA256__ '%{SOURCE0}' | sha256sum -c -
 %autosetup -n wind-source
 
 %build
@@ -63,6 +63,8 @@ fi
 %license %{_datadir}/licenses/wind/*
 
 %changelog
+* Thu Dec 10 2026 Wind project <dz-red@users.noreply.github.com> - 3.0.0-1
+- Wind V3 grammar, shared semantic analysis and Hosted/Freestanding OOP.
 * Sat Dec 05 2026 Wind project <dz-red@users.noreply.github.com> - 2.0.1-1
 - Install MIME definitions and document icons for Wind and WindBind.
 

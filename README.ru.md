@@ -1,13 +1,13 @@
 [English](README.md) | Русский
 
-# Wind
+# Wind 3.0.0
 
 <img width="1743" height="1024" alt="wind_logo_update2" src="https://github.com/user-attachments/assets/8e408f12-4124-475e-9ac8-8ded9572617c" />
 
 
 Wind — статически типизированный язык с выводом типов для `var`. Компилятор переводит `.wnd` в C и вызывает GCC. По умолчанию выбран режим Hosted; на Linux он использует сборщик мусора Wind (WGC).
 
-[Установка](INSTALL.ru.md) · [Статус пакетов Linux](packaging/README.md) · [Изменения в 2.0.1](RELEASE_NOTES.ru.md) · [Справочник языка](LANGUAGE.md) · [Примеры](examples/)
+[Установка](INSTALL.ru.md) · [Статус пакетов](packaging/README.md) · [Изменения в 3.0.0](RELEASE_NOTES.ru.md) · [Миграция с V2](MIGRATION.md) · [Справочник языка](LANGUAGE.md)
 
 Для Linux доступны [подписанные репозитории APT, RPM, APK и XBPS](INSTALL.ru.md#пакетные-менеджеры-linux),
 [отдельные `.deb`](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0)
@@ -30,9 +30,9 @@ make
 Сохраните как `hello.wnd`:
 
 ```wnd
-func square(int.n) -> int
+func.square(int.n) -> int {
     return n * n
-end
+}
 
 var n = 7
 terminal.paste -> "Wind: ${n} squared is ${square(n)}"
@@ -53,7 +53,13 @@ Wind: 7 squared is 49
 До установки используйте `./wind`. Старые флаги `-s` и `--check`, а также
 протокол редактора `--check --stdin --diag-json` сохранены.
 
-Блоки закрываются `end`. Дробные литералы используют десятичную точку или экспоненту (`3.14`, `1.25e-2`); запятая — разделитель. Оператор остатка — `%`. В Hosted значения `bool` выводятся как `true` и `false`.
+Блоки ограничены фигурными скобками, типизированные объявления пишутся через точку. Условия требуют `bool`, а значения нельзя читать до инициализации. Структуры копируются по значению, переменные классов и интерфейсов хранят ссылки.
+
+## Объекты и целевые среды
+
+Конструкторы, функции и методы перегружаются по параметрам. Класс может наследовать один класс и реализовывать несколько интерфейсов с методами по умолчанию. Обычный метод вызывается напрямую; виртуальность выражается через `virtual`, `override` и `abstract`.
+
+Hosted использует WGC или Boehm. Freestanding создаёт проверяемый объект `x86_64-elf` без libc и GC. `Type(...)` обращается к пользовательскому `wind_fs_alloc(size, align)`, а `release(ref)` освобождает объект через `wind_fs_free(ptr, size, align)` с параметрами динамического типа. См. [программу с аренным аллокатором](examples/freestanding/README.md#объекты-и-пользовательский-аллокатор).
 
 ## Библиотеки C
 
@@ -75,10 +81,10 @@ terminal.paste -> math.pow(2.0, 8.0)
 
 ## WindFetch
 
-[WindFetch](wnd%20files/windfetch.wnd) — полноценный пример для Linux, который выводит сведения о системе в терминал. Три необходимые привязки WindBind лежат рядом с программой. Установите заголовки libclang до сборки Wind; для компиляции примера также нужна динамическая библиотека libclang.
+[WindFetch](examples/WindFetch/windfetch.wnd) выводит сведения о системе в терминал Linux. Привязки WindBind лежат рядом с программой. До сборки Wind установите заголовки libclang; для компиляции примера нужна также динамическая библиотека libclang.
 
 ```sh
-./wind -s "wnd files/windfetch.wnd"
+./wind run examples/WindFetch/windfetch.wnd
 ```
 
 Сведения о видеокарте, экране, диске и пакетах дополняются данными системных утилит, если они доступны.

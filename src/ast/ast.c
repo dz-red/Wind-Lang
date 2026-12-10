@@ -31,7 +31,7 @@ Expr *ast_interp(char **lits, Expr **exprs, WindRange *ranges, int n, int line, 
 Expr *ast_ident(char *nm, int line, int col) {
     Expr *e = new_expr(EX_IDENT, line, col); e->as.ident = nm; return e;
 }
-Expr *ast_typed(TokenKind t, char *nm, int line, int col) {
+Expr *ast_typed(TypeSyntax t, char *nm, int line, int col) {
     Expr *e = new_expr(EX_TYPED, line, col);
     e->as.typed.type = t; e->as.typed.name = nm; return e;
 }
@@ -93,6 +93,15 @@ void exprvec_push(Expr ***arr, int *n, int *cap, Expr *e) {
 void ast_free_expr(Expr *e) {
     if (!e) return;
     switch (e->kind) {
+        case EX_STRUCT:
+            for (int i = 0; i < e->as.structure.n; i++) {
+                free(e->as.structure.names[i]);
+                ast_free_expr(e->as.structure.values[i]);
+            }
+            free(e->as.structure.names);
+            free(e->as.structure.values);
+            free(e->as.structure.slots);
+            break;
         case EX_INT: case EX_FRAC: break;
         case EX_STR:   free(e->as.sval); break;
         case EX_INTERP:
@@ -133,6 +142,7 @@ void ast_free_stmt(Stmt *s) {
     switch (s->kind) {
         case ST_VAR_DECL:
             free(s->as.decl.name);
+            if (s->as.decl.dtype.base.named) free((char *)s->as.decl.dtype.base.spelling);
             ast_free_expr(s->as.decl.init);
             if (s->as.decl.dtype.kind == DT_ARRAY) ast_free_expr(s->as.decl.dtype.array_size);
             break;
@@ -160,7 +170,12 @@ void ast_free_stmt(Stmt *s) {
             ast_free_block(&s->as.forr.body); break;
         case ST_FUNC:
             free(s->as.func.name);
-            for (int i = 0; i < s->as.func.nparams; i++) free(s->as.func.params[i].name);
+            free(s->as.func.member_owner);
+            if (s->as.func.ret.named) free((char *)s->as.func.ret.spelling);
+            for (int i = 0; i < s->as.func.nparams; i++) {
+                free(s->as.func.params[i].name);
+                if (s->as.func.params[i].type.named) free((char *)s->as.func.params[i].type.spelling);
+            }
             free(s->as.func.params);
             ast_free_block(&s->as.func.body); break;
         case ST_RETURN: ast_free_expr(s->as.ret.value); break;
@@ -192,6 +207,7 @@ void ast_free_block(Block *b) {
 }
 
 void ast_free_program(Program *p) {
+    free(p->globals);
     if (!p) return;
     ast_free_block(&p->body);
     for (int i = 0; i < p->nlinks; i++) free(p->links[i]);
@@ -205,7 +221,45 @@ void ast_free_program(Program *p) {
         wind_c_free(p->c_imports[i].binding);
         free(p->c_imports[i].name);
     }
-    p->nlinks = p->nimports = p->nc_imports = 0;
+    for (int i = 0; i < p->nimports; i++) free(p->imports[i].alias);
+    for (int i = 0; i < p->naliases; i++) {
+        free(p->aliases[i].name);
+        free(p->aliases[i].member);
+    }
+    free(p->aliases);
+    for (int i = 0; i < p->nstructures; i++) {
+        WindStruct *s = &p->structures[i];
+        for (int j = 0; j < s->nparents; j++) if (s->parents[j].named) free((char *)s->parents[j].spelling);
+        free(s->parents);
+        free(s->field_access);
+        free(s->static_fields);
+        free(s->static_access);
+        free(s->dispatch);
+        for (int j = 0; j < s->nfields; j++) {
+            free(s->fields[j].name);
+            if (s->fields[j].type.named) free((char *)s->fields[j].type.spelling);
+        }
+        free(s->fields);
+        free(s->name);
+    }
+    free(p->structures);
+    wind_type_table_destroy(&p->type_table);
+    p->nlinks = p->nimports = p->nc_imports = p->naliases = 0;
+}
+
+int ast_qualified_name(const Expr *e, char *out, size_t capacity) {
+    if (e->kind == EX_IDENT) {
+        size_t n = strlen(e->as.ident);
+        if (n >= capacity) return 0;
+        memcpy(out, e->as.ident, n + 1);
+        return 1;
+    }
+    if (e->kind != EX_DOT || !ast_qualified_name(e->as.dot.obj, out, capacity)) return 0;
+    size_t n = strlen(out), part = strlen(e->as.dot.field);
+    if (capacity - n <= part + 1) return 0;
+    out[n] = '.';
+    memcpy(out + n + 1, e->as.dot.field, part + 1);
+    return 1;
 }
 
 int ast_has_link(const Program *p, const char *name) {
@@ -257,20 +311,8 @@ int ast_block_returns(const Block *block) {
     return 0;
 }
 
-static const char *type_name(TokenKind t) {
-    switch (t) {
-        case TK_KW_INT:  return "int";
-        case TK_KW_FRAC: return "frac";
-        case TK_KW_STR:  return "str";
-        case TK_KW_VOID: return "void";
-        case TK_KW_LIST: return "list";
-        case TK_KW_DICT: return "dict";
-        case TK_KW_BOOL: return "bool";
-        case TK_TYPE_I32: case TK_TYPE_U32: case TK_TYPE_U8:
-        case TK_TYPE_PTR_I32: case TK_TYPE_PTR_U32: case TK_TYPE_PTR_U8:
-            return wind_token_kind_name(t);
-        default:         return "?";
-    }
+static const char *type_name(TypeSyntax t) {
+    return t.spelling ? t.spelling : "?";
 }
 
 static const char *tok_name(TokenKind t) { return wind_token_kind_name(t); }
@@ -279,6 +321,14 @@ static void dump_expr(FILE *o, const Expr *e, int d) {
     indent(o, d);
     if (!e) { fprintf(o, "<null>\n"); return; }
     switch (e->kind) {
+        case EX_STRUCT:
+            fputs("Struct literal\n", o);
+            for (int i = 0; i < e->as.structure.n; i++) {
+                indent(o, d + 1);
+                fprintf(o, "%s:\n", e->as.structure.names[i]);
+                dump_expr(o, e->as.structure.values[i], d + 2);
+            }
+            break;
         case EX_INT:   fprintf(o, "Int %ld\n", e->as.ival); break;
         case EX_FRAC:  fprintf(o, "Frac %g\n", e->as.fval); break;
         case EX_STR:   fprintf(o, "Str \"%s\"\n", e->as.sval ? e->as.sval : ""); break;
@@ -338,7 +388,10 @@ static void dump_expr(FILE *o, const Expr *e, int d) {
 static void dump_decltype(FILE *o, const DeclType *dt) {
     switch (dt->kind) {
         case DT_SCALAR: fprintf(o, "%s", type_name(dt->base)); break;
-        case DT_LIST:   fprintf(o, "%s.list", type_name(dt->base)); break;
+        case DT_LIST:
+            fputs(type_name(dt->base), o);
+            for (unsigned i = 0; i < dt->list_depth; i++) fputs(".list", o);
+            break;
         case DT_ARRAY:  fprintf(o, "%s[]", type_name(dt->base)); break;
         case DT_DICT:   fprintf(o, "dict[%s,%s]", type_name(dt->key), type_name(dt->val)); break;
         case DT_INFER:  fprintf(o, "var (inferred)"); break;
@@ -352,6 +405,7 @@ static void dump_stmt(FILE *o, const Stmt *s, int d) {
     switch (s->kind) {
         case ST_VAR_DECL:
             if (s->as.decl.is_global) fputs("global ", o);
+            if (s->as.decl.is_const) fputs("const ", o);
             fprintf(o, "VarDecl %s : ", s->as.decl.name);
             dump_decltype(o, &s->as.decl.dtype); fputc('\n', o);
             if (s->as.decl.init) {
@@ -447,6 +501,18 @@ static void dump_block(FILE *o, const Block *b, int d) {
 }
 
 void ast_dump_program(const Program *p, FILE *out) {
+    for (int i = 0; i < p->nstructures; i++) {
+        const WindStruct *s = &p->structures[i];
+        fprintf(out, "%s%s %s", s->abstract ? "Abstract " : "", s->kind == WIND_NOMINAL_CLASS ? "Class" :
+                s->kind == WIND_NOMINAL_INTERFACE ? "Interface" : "Struct", s->name);
+        for (int j = 0; j < s->nparents; j++) fprintf(out, "%s%s", j ? ", " : " : ", s->parents[j].spelling);
+        fputc('\n', out);
+        for (int j = 0; j < s->nfields; j++) {
+            fprintf(out, "  Field %s : %s", s->fields[j].name, s->fields[j].type.spelling);
+            for (unsigned k = 0; k < s->fields[j].type.list_depth; k++) fputs(".list", out);
+            fputc('\n', out);
+        }
+    }
     fprintf(out, "Program [%d top-level]:\n", p->body.n);
     if (p->target.mode != WIND_TARGET_UNSPECIFIED)
         fprintf(out, "  Target %s\n", p->target.mode == WIND_TARGET_HOSTED ? "hosted" : "freestanding");

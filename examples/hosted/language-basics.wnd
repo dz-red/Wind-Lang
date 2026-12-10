@@ -2,17 +2,17 @@
 
 // Wind test program //
 
-func factorial(int.n) -> int
-    if int.n < 2
+func.factorial(int.n) -> int {
+    if int.n < 2 {
         return 1
-    end if
+    }
 
     return int.n * factorial(int.n - 1)
-end
+}
 
-func is_even(int.n) -> bool
+func.is_even(int.n) -> bool {
     return int.n % 2 == 0
-end
+}
 
 str.title = "Wind Language Test"
 terminal.paste -> "=== ${str.title} ==="
@@ -22,18 +22,18 @@ int.number = 5
 terminal.paste -> "Число: ${number}"
 terminal.paste -> "Факториал: ${factorial(number)}"
 
-if is_even(number)
+if is_even(number) {
     terminal.paste -> "Число чётное"
-else
+} else {
     terminal.paste -> "Число нечётное"
-end
+}
 
 terminal.paste -> ""
 terminal.paste -> "Таблица умножения:"
 
-for i in 1..11
+for i in 1..11 {
     terminal.paste -> "${number} x ${i} = ${number * i}"
-end
+}
 
 terminal.paste -> ""
 terminal.paste -> "=== Тест завершён ==="

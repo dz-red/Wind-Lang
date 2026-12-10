@@ -25,7 +25,13 @@ static void check_structure(int iterators) {
 static void trace_list(const void *data, WindGcVisit visit, void *context) {
     const _wl *l = data;
     visit(context, l->data);
-    if (l->strings) wind_str_trace_slots(l->data, (size_t)l->len, visit, context);
+    if (l->storage == WL_STRINGS) wind_str_trace_slots(l->data, (size_t)l->len, visit, context);
+    if (l->storage == WL_LISTS) _wl_trace_slots(l->data, (size_t)l->len, visit, context);
+    if (l->storage == WL_REFERENCES) {
+        void *const *items = l->data;
+        for (int i = 0; i < l->len; i++) visit(context, items[i]);
+    }
+    if (l->trace_elements && l->len) l->trace_elements(l->data, (size_t)l->len, visit, context);
 }
 
 void _wl_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit, void *context) {
@@ -34,9 +40,9 @@ void _wl_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit,
 }
 #endif
 
-_wl *_wl_new(int esz, int strings) {
+_wl *_wl_new(int esz, WindListStorage storage) {
     _wl *l = wind_str_alloc_traced(sizeof *l, trace_list);
-    *l = (_wl){.esz = esz, .strings = strings};
+    *l = (_wl){.esz = esz, .storage = storage};
     return l;
 }
 
@@ -59,6 +65,22 @@ static void check_index(const _wl *l, int i) {
     exit(EXIT_FAILURE);
 }
 
+void *_wl_at(_wl *l, int i) {
+    check_index(l, i);
+    return (unsigned char *)l->data + (size_t)i * l->esz;
+}
+
+void _wl_push_value(_wl *l, const void *value) {
+    check_structure(l->iterators);
+    grow_list(l);
+    memcpy((unsigned char *)l->data + (size_t)l->len * l->esz, value, (size_t)l->esz);
+    l->len++;
+}
+
+void _wl_set_value(_wl *l, int i, const void *value) {
+    memcpy(_wl_at(l, i), value, (size_t)l->esz);
+}
+
 #define LIST_ACCESSORS(suffix, type) \
     void _wl_push_##suffix(_wl *l, type v) { \
         check_structure(l->iterators); \
@@ -77,12 +99,18 @@ static void check_index(const _wl *l, int i) {
 LIST_ACCESSORS(int, int)
 LIST_ACCESSORS(frac, double)
 LIST_ACCESSORS(str, char *)
+LIST_ACCESSORS(list, _wl *)
+LIST_ACCESSORS(ref, void *)
 
 int _wl_len(const _wl *l) { return l->len; }
 void _wl_pop(_wl *l) {
     if (l->len) {
         check_structure(l->iterators);
         l->len--;
+        if (l->storage == WL_LISTS) ((_wl **)l->data)[l->len] = NULL;
+        if (l->storage == WL_REFERENCES) ((void **)l->data)[l->len] = NULL;
+        if (l->storage == WL_STRINGS) ((char **)l->data)[l->len] = NULL;
+        if (l->storage == WL_STRUCTS) memset((unsigned char *)l->data + (size_t)l->len * l->esz, 0, (size_t)l->esz);
     }
 }
 

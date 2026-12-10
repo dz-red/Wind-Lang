@@ -2,7 +2,7 @@
 
 [English](INSTALL.md)
 
-Wind 2.0.1 собирается нативно для Linux x86‑64, Windows x86‑64 и macOS
+Матрица Wind 3.0.0 рассчитана на Linux x86‑64, Windows x86‑64 и macOS
 на Intel и Apple Silicon. Пакет Nix предназначен для Linux x86‑64 и AArch64.
 Инструменты и ограничения — в [таблице платформ](RELEASE_NOTES.ru.md#платформы).
 
@@ -61,14 +61,14 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 После установки выполните `wind --version`. Для Debian и Ubuntu можно также
 скачать [отдельный `.deb` и его контрольную сумму](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
 
-**Arch Linux, локальная сборка.** Установите `base-devel` и запустите
-`makepkg -si` от обычного пользователя в `packaging/arch/wind-lang`.
-Рецепт проверяет контрольную сумму стабильного архива исходников.
-Для официального готового бинарника вместо этого используйте
-`packaging/arch/wind-lang-bin`. В AUR рецепты пока не опубликованы.
+**Arch Linux.** Установите один из проверенных пакетов `wind-lang` или
+`wind-lang-bin` командой `sudo pacman -U ./package.pkg.tar.zst`. Для локальной
+сборки сначала [подставьте проверенные контрольные суммы](packaging/README.md#building-candidate-recipes),
+затем запустите `makepkg -si` от обычного пользователя с `base-devel`.
+Публикация в AUR отложена.
 
 **Nix.** С включёнными flakes установите из стабильного тега командой
-`nix profile install 'github:dz-red/Wind-Lang/v2.0.1#wind'`, удалите командой
+`nix profile install 'github:dz-red/Wind-Lang/v3.0.0#wind'` после публикации тега, удалите командой
 `nix profile remove wind`. `flake.lock` фиксирует nixpkgs.
 Рецепт нацелен на Linux x86‑64 и AArch64, Hosted/WGC и GCC; Boehm и
 автоматический WindBind в нём не настроены.
@@ -113,10 +113,12 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 `PATH`; после установки откройте новую оболочку. Удалите Wind через список
 установленных приложений: удаляется добавленная установщиком запись, а
 существующая пользовательская запись сохраняется. MSYS2 ставится отдельно.
+В оболочке UCRT64 выполните `pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gc`.
+Графический установщик на русском и английском открывает соответствующее руководство.
 ZIP можно распаковать и удалить вручную. У установщика нет подписи
 издателя, поэтому SmartScreen может показать предупреждение. Проверьте
 источник и полный хеш из `SHA256SUMS` командой
-`Get-FileHash -Algorithm SHA256 .\wind-2.0.1-windows-x86_64-setup.exe`.
+`Get-FileHash -Algorithm SHA256 .\wind-3.0.0-windows-x86_64-setup.exe`.
 Не отключайте защиту системы ради непроверенного файла. Сборка установщика
 и уведомления описаны в [английской инструкции](INSTALL.md#windows-x86-64).
 
@@ -128,6 +130,13 @@ ZIP можно распаковать и удалить вручную. У ус�
 сохраняя выбор редактора. ZIP не регистрирует типы файлов.
 
 ## macOS Intel и Apple Silicon
+
+Проверьте `SHA256SUMS` и откройте PKG для своей архитектуры: `arm64` для
+Apple Silicon, `x86_64` для Intel. Пакет устанавливает Wind в `/usr/local`;
+команда — `/usr/local/bin/wind`. Для удаления выполните
+`sudo sh packaging/macos/uninstall.sh` из соответствующего архива исходников.
+Для ручной установки распакуйте архив в отдельный каталог и добавьте его
+`bin` в PATH. PKG и архивы не подписаны Developer ID и не нотарифицированы.
 
 Выполните `xcode-select --install`, затем `make CC=clang`. Установка и
 удаление через Makefile такие же, как на Linux (`CC=clang` можно указать
@@ -149,7 +158,7 @@ CLI нет пакета `.app`; добавлять его только ради 
 
 ## Состав поставки
 
-Публичный бинарный архив выходит вместе с `wind-2.0.1-source.tar.gz`
+Публичный бинарный архив выходит вместе с `wind-3.0.0-source.tar.gz`
 из той же сборки, `SHA256SUMS` и применимыми уведомлениями. Условия для
 генерируемого C и скомпилированных программ описаны в [LICENSE](LICENSE).
 При распространении независимой программы с кодом, покрытым исключением,
