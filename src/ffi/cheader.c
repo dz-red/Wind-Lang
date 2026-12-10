@@ -40,20 +40,27 @@ struct WindCHeader {
     ParsedRecord *records;
 };
 
+static void *load_clang_version(int version) {
+    char name[32];
+    snprintf(name, sizeof name, "libclang-%d.so.1", version);
+    void *lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    if (!lib) {
+        snprintf(name, sizeof name, "libclang.so.%d", version);
+        lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    }
+    return lib;
+}
+
 static int load_clang(void) {
     static int state;
     if (state) return state > 0;
     state = -1;
-    void *lib = dlopen("libclang.so", RTLD_NOW | RTLD_LOCAL);
-    for (int version = 32; !lib && version >= 14; version--) {
-        char name[32];
-        snprintf(name, sizeof name, "libclang-%d.so.1", version);
-        lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-        if (!lib) {
-            snprintf(name, sizeof name, "libclang.so.%d", version);
-            lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-        }
-    }
+    void *lib = NULL;
+#ifdef WIND_CLANG_MAJOR
+    lib = load_clang_version(WIND_CLANG_MAJOR);
+#endif
+    if (!lib) lib = dlopen("libclang.so", RTLD_NOW | RTLD_LOCAL);
+    for (int version = 32; !lib && version >= 14; version--) lib = load_clang_version(version);
     if (!lib) return 0;
 #define LOAD(name) \
     api.name = (__typeof__(api.name))dlsym(lib, "clang_" #name); \
