@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version, [string]$PreviousSetup)
+param([Parameter(Mandatory)][string]$Setup, [Parameter(Mandatory)][string]$Version, [string]$PreviousSetup, [string]$PreviousVersion = '2.0.0')
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -9,7 +9,7 @@ $pathKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
 $original = $registry.GetValue('Path', $null, $raw)
 if ($null -ne $original) { $originalKind = $registry.GetValueKind('Path') }
 $processPath = $env:Path
-$prefix = Join-Path $env:RUNNER_TEMP 'Wind installed'
+$prefix = Join-Path $env:RUNNER_TEMP 'Wind тест installed'
 $bin = Join-Path $prefix 'bin'
 $baseline = '%LOCALAPPDATA%\Wind test sentinel'
 $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
@@ -69,7 +69,7 @@ try {
         if (Test-Path "Registry::HKEY_CLASSES_ROOT\$ext") { throw "Test needs an unused extension: $ext" }
     }
     $registry.SetValue('Path', $baseline, $pathKind)
-    Invoke-Installer $Setup "$silent /TASKS=addtopath /DIR=`"$prefix`""
+    Invoke-Installer $Setup "$silent /LANG=russian /TASKS=addtopath /DIR=`"$prefix`""
     Assert-UserPath "$baseline;$bin"
     Assert-DocumentIcons
     foreach ($ext in $types.Keys) { Assert-ClassValue $ext '' $null }
@@ -110,7 +110,7 @@ try {
     Set-ExtensionValue '.windbind' 'PerceivedType' 'document'
     if ($PreviousSetup) {
         Invoke-Installer $PreviousSetup "$silent /TASKS=addtopath /DIR=`"$prefix`""
-        if ((& (Join-Path $bin 'wind.exe') --version) -ne 'Wind 2.0.0') { throw 'Unexpected previous version' }
+        if ((& (Join-Path $bin 'wind.exe') --version) -ne "Wind $PreviousVersion") { throw 'Unexpected previous version' }
         Assert-UserPath "$baseline;$bin"
     }
     foreach ($pass in 1..2) {

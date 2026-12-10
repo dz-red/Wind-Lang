@@ -12,10 +12,6 @@ static inline void wind_emit_output_notice(FILE *out) {
           " * This notice applies to Wind support code, not to the user's program. */\n", out);
 }
 
-static inline int wind_fixed_type(TokenKind type) {
-    return type == TK_TYPE_I32 || type == TK_TYPE_U32 || type == TK_TYPE_U8;
-}
-
 static inline int wind_integer_literal(const Expr *expr, const Expr **digits, int *negative) {
     *negative = 0;
     while (expr->kind == EX_GROUP || (expr->kind == EX_UNARY && expr->as.unary.op == TK_MINUS)) {
@@ -29,21 +25,21 @@ static inline int wind_integer_literal(const Expr *expr, const Expr **digits, in
     return expr->kind == EX_INT && !expr->integer.is_bool;
 }
 
-static inline int wind_integer_value(TokenKind type, const Expr *digits, int negative, int64_t *value) {
-    uint64_t max = type == TK_TYPE_U8 ? UINT8_MAX :
-                   type == TK_TYPE_U32 ? UINT32_MAX : (uint64_t)INT32_MAX + negative;
+static inline int wind_integer_value(TypeId type, const Expr *digits, int negative, int64_t *value) {
+    uint64_t max = type == WT_U8 ? UINT8_MAX :
+                   type == WT_U32 ? UINT32_MAX : (uint64_t)INT32_MAX + negative;
     uint64_t magnitude = digits->integer.magnitude;
-    if ((negative && (type == TK_TYPE_U8 || type == TK_TYPE_U32)) || digits->integer.overflow || magnitude > max)
+    if ((negative && (type == WT_U8 || type == WT_U32)) || digits->integer.overflow || magnitude > max)
         return 0;
     *value = negative ? -(int64_t)magnitude : (int64_t)magnitude;
     return 1;
 }
 
-static inline TokenKind wind_cast_literal_type(const Expr *expr) {
+static inline TypeId wind_cast_literal_type(const Expr *expr) {
     const Expr *digits;
     int negative;
-    if (!wind_integer_literal(expr, &digits, &negative)) return TK_BAD;
-    return !negative && digits->integer.magnitude > INT32_MAX ? TK_TYPE_U32 : TK_TYPE_I32;
+    if (!wind_integer_literal(expr, &digits, &negative)) return WT_UNKNOWN;
+    return !negative && digits->integer.magnitude > INT32_MAX ? WT_U32 : WT_I32;
 }
 
 static inline void wind_emit_signed32(FILE *out, const char *i32, const char *u32) {
@@ -66,6 +62,14 @@ static inline void wind_emit_checked_int(FILE *out, int hosted) {
               "        break;\n", out);
     fputs("    }\n", out);
     fputs(hosted ? "    fputs(\"Wind: integer overflow\\n\", stderr); exit(EXIT_FAILURE);\n"
+                 : "    __builtin_trap();\n", out);
+    fputs("}\n\n", out);
+}
+
+static inline void wind_emit_range_bound(FILE *out, int hosted) {
+    fputs("static inline __attribute__((unused)) int _wind_range_bound(long long x) {\n"
+          "    if (x >= (-__INT_MAX__ - 1LL) && x <= __INT_MAX__) return (int)x;\n", out);
+    fputs(hosted ? "    fputs(\"Wind: range bound does not fit in int\\n\", stderr); exit(EXIT_FAILURE);\n"
                  : "    __builtin_trap();\n", out);
     fputs("}\n\n", out);
 }

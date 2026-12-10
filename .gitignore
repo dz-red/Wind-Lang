@@ -1,0 +1,57 @@
+# артефакты сборки
+*.o
+*.d
+__pycache__/
+*.log
+*.core
+*.exe
+*.pkg
+*.msi
+*.tar.gz
+*.tar.zst
+*.zip
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+/artifacts/
+/dist/
+/stage/
+/wind
+/wind.exe
+/app
+/app.exe
+/app2
+/output.c
+/output_ast.c
+
+.agents/
+.codex/
+.claude/
+.opencode/
+.idea/
+.vscode/
+AGENTS.md
+CLAUDE.md
+CODEX.md
+*_PROMPT.md
+*_AUDIT.md
+/WIND_V2_AUDIT.md
+/WIND_V3_SPEC.md
+/TODO.md
+/wind-vscode
+/tests/
+/benchmarks/
+/promo/
+
+# Результаты локальных запусков примеров
+/wnd files/app
+/wnd files/app.exe
+/wnd files/output_ast.c
+/wnd files/world_report.json
+/examples/*/app
+/examples/*/app.exe
+/examples/*/output_ast.c
+/examples/*/world_report.json

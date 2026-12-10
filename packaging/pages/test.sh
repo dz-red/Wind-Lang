@@ -121,9 +121,11 @@ manage() {
 }
 
 if test -n "$previous"; then
+    if test -d /pins/previous-pins; then pins=/pins/previous-pins/$family/$suite; fi
     configure "$previous/$family/$suite"
     manage add
     test "$(wind --version)" = "Wind $WIND_PREVIOUS_VERSION"
+    pins=/pins/$family/$suite
     configure "$repo"
     manage update
 else

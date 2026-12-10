@@ -3,30 +3,30 @@
 
  // --- ECONOMIC FUNCTIONS //
 
-func calculate_tax(int.gdp, int.rate) -> int
+func.calculate_tax(int.gdp, int.rate) -> int {
     return int.gdp * int.rate / 100
-end
+}
 
-func calculate_growth(int.stability, int.trade) -> int
+func.calculate_growth(int.stability, int.trade) -> int {
     int.growth = 2 + int.stability / 20 + int.trade / 25
     return int.growth
-end
+}
 
-func military_cost(int.army) -> int
+func.military_cost(int.army) -> int {
     return int.army * 3
-end
+}
 
-func clamp(int.value, int.minimum, int.maximum) -> int
-    if int.value < int.minimum
+func.clamp(int.value, int.minimum, int.maximum) -> int {
+    if int.value < int.minimum {
         return int.minimum
-    end if
+    }
 
-    if int.value > int.maximum
+    if int.value > int.maximum {
         return int.maximum
-    end if
+    }
 
     return int.value
-end
+}
 
  // --- COUNTRIES //
 
@@ -89,7 +89,7 @@ terminal.paste -> ""
 
  // --- MAIN SIMULATION //
 
-for year in 1..13
+for year in 1..13 {
 
     world_year = world_year + 1
     total_gdp = 0
@@ -98,7 +98,7 @@ for year in 1..13
     terminal.paste -> "YEAR ${world_year}"
     terminal.paste -> "--------------------------------"
 
-    for i in 0..3
+    for i in 0..3 {
 
         // Economic growth //
         int.growth = calculate_growth(stability[i], trade[i])
@@ -113,49 +113,49 @@ for year in 1..13
         treasury[i] = treasury[i] - expenses
 
         // Trade development //
-        if trade[i] < 100
+        if trade[i] < 100 {
             trade[i] = trade[i] + 2
-        end if
+        }
 
         // Population development //
-        if stability[i] > 50
+        if stability[i] > 50 {
             population[i] = population[i] + 1
-        end if
+        }
 
         // Budget crisis //
-        if treasury[i] < 100
+        if treasury[i] < 100 {
             stability[i] = stability[i] - 8
             terminal.paste -> "WARNING: ${countries[i]} budget crisis!"
             total_events = total_events + 1
-        end if
+        }
 
         // Political stability //
-        if treasury[i] > 600
+        if treasury[i] > 600 {
             stability[i] = stability[i] + 2
-        end if
+        }
 
         stability[i] = clamp(stability[i], 0, 100)
 
         // Global economic crisis //
-        if year % 4 == 0
+        if year % 4 == 0 {
             gdp[i] = gdp[i] - gdp[i] / 20
             stability[i] = stability[i] - 3
 
             terminal.paste -> "ECONOMIC CRISIS: ${countries[i]}"
             total_events = total_events + 1
-        end if
+        }
 
         // Trade boom //
-        if year % 3 == 0
+        if year % 3 == 0 {
             trade[i] = trade[i] + 5
             terminal.paste -> "TRADE BOOM: ${countries[i]}"
             total_events = total_events + 1
-        end if
+        }
 
         // Military development //
-        if stability[i] > 80
+        if stability[i] > 80 {
             army[i] = army[i] + 2
-        end if
+        }
 
         total_gdp = total_gdp + gdp[i]
 
@@ -169,12 +169,12 @@ for year in 1..13
         terminal.paste -> "Treasury: ${treasury[i]}"
         terminal.paste -> "Trade: ${trade[i]}"
 
-    end for
+    }
 
     terminal.paste -> ""
     terminal.paste -> "WORLD GDP: ${total_gdp}"
 
-end for
+}
 
  // --- FINAL REPORT //
 
@@ -185,15 +185,15 @@ terminal.paste -> "================================"
 
 int.winner = 0
 
-for i in 0..3
+for i in 0..3 {
 
     terminal.paste -> "${countries[i]}: GDP ${gdp[i]}"
 
-    if gdp[i] > gdp[winner]
+    if gdp[i] > gdp[winner] {
         winner = i
-    end if
+    }
 
-end for
+}
 
 terminal.paste -> ""
 terminal.paste -> "Economic leader: ${countries[winner]}"

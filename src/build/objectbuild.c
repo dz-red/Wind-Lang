@@ -184,7 +184,7 @@ int wind_build_object(const Program *program, const WindTargetSpec *profile,
 
     char *args[] = {gcc, "-c", "-std=gnu11", "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-lto", "-fno-pic", "-fno-pie", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-        "-fno-ident", "-fno-merge-constants", "-fno-reorder-blocks-and-partition",
+        "-fno-ident", "-fno-merge-constants", "-fno-reorder-functions", "-fno-reorder-blocks-and-partition",
         "-m64", "-march=x86-64", "-mtune=generic", "-mno-red-zone", "-mcmodel=small",
         "-mgeneral-regs-only", "-fcf-protection=none", "-Wa,--noexecstack",
         "-x", "c", "-o", object, cfile, NULL};

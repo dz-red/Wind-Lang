@@ -63,8 +63,8 @@ arch:test)
     pacman-key --init
     pacman-key --populate archlinux
     pacman -Syu --noconfirm --needed clang gc
-    pacman -U --noconfirm "$input/previous/wind-lang-2.0.0-1-x86_64.pkg.tar.zst"
-    test "$(wind --version)" = 'Wind 2.0.0'
+    pacman -U --noconfirm "$input/previous/wind-lang-2.0.1-1-x86_64.pkg.tar.zst"
+    test "$(wind --version)" = 'Wind 2.0.1'
     pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
     installed_types
     sh "$recipes/ci/smoke-linux.sh" auto
@@ -79,8 +79,8 @@ arch:test)
     test "$(wind --version)" = "Wind $version"
     pacman -R --noconfirm wind-lang
     removed
-    pacman -U --noconfirm "$input/previous/wind-lang-bin-2.0.0-1-x86_64.pkg.tar.zst"
-    test "$(wind --version)" = 'Wind 2.0.0'
+    pacman -U --noconfirm "$input/previous/wind-lang-bin-2.0.1-1-x86_64.pkg.tar.zst"
+    test "$(wind --version)" = 'Wind 2.0.1'
     pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst
     installed_types
     if pacman -Qq | grep -Fx wind-lang; then exit 1; fi

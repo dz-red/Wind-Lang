@@ -48,9 +48,19 @@ terminal.paste -> file.read("данные file.txt")
     manifest = Path("Windtests")
     manifest.write_text("# no tests\n", encoding="utf-8")
     run("test", expected=1)
+    Path("objects.wnd").write_text('''interface.Measure { func.get() -> int }
+class.Box : Measure {
+    int.n
+    constructor(int.n) { self.n = n }
+    func.get() -> int { return self.n }
+}
+Measure.box = Box(42)
+terminal.paste -> box.get()
+''', encoding="utf-8")
     for gc in modes:
         Path("output_ast.c").unlink(missing_ok=True)
         assert run("run", f"--cc={cc}", gc, source).stdout.strip() == "Wind!"
+        assert run("run", f"--cc={cc}", gc, "objects.wnd").stdout.strip() == "42"
         assert not Path("output_ast.c").exists()
     manifest.write_text(f"# tests\n{source}\n", encoding="utf-8")
     assert "1 passed, 0 failed" in run("test").stderr

@@ -11,13 +11,16 @@ permissions:
 
 jobs:
   linux:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme gtk-update-icon-cache
+      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme libgtk-3-bin
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
       - run: |
           test "$(uname -m)" = x86_64
           make -j2
@@ -51,18 +54,21 @@ jobs:
         run: |
           deps=$(LC_ALL=C readelf -d "$RUNNER_TEMP/Wind stage/bin/wind" | awk '/NEEDED/ {print $NF}')
           test "$deps" = '[libc.so.6]'
+          required=$(LC_ALL=C readelf --version-info "$RUNNER_TEMP/Wind stage/bin/wind" | awk '/Name: GLIBC_/ {sub(/^GLIBC_/, "", $3); print $3}' | sort -V | tail -n 1)
+          test -n "$required"
+          test "$(printf '%s\n' "$required" 2.34 | sort -V | tail -n 1)" = 2.34
       - name: Test installed CLI, runtime and bindings
         run: |
           python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" gcc --wgc --boehm
           python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" clang --wgc --boehm
-      - name: WindFetch and Freestanding MVP
+      - name: WindFetch and audited Freestanding objects
         run: |
           root="$PWD"
           wind="$RUNNER_TEMP/Wind stage/bin/wind"
           work=$(mktemp -d)
           cd "$work"
           for gc in --wgc --boehm; do
-            timeout 60 "$wind" run "$gc" "$root/wnd files/windfetch.wnd" > fetch.out
+            timeout 60 "$wind" run "$gc" "$root/examples/WindFetch/windfetch.wnd" > fetch.out
             test -s fetch.out
           done
           demo="$root/examples/freestanding"
@@ -78,7 +84,8 @@ jobs:
       - name: Package verified prefix
         run: |
           mkdir artifacts
-          git archive --format=tar.gz --prefix=wind-source/ -o artifacts/wind-source.tar.gz HEAD
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct)
+          python3 packaging/ci/candidate-source.py artifacts/wind-source.tar.gz
           python3 packaging/archive.py "$RUNNER_TEMP/Wind stage" artifacts linux-x86_64
           (cd artifacts && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -88,6 +95,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    needs: linux
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +111,13 @@ jobs:
         with:
           persist-credentials: false
       - run: brew install bdw-gc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-linux-x86_64
+          path: candidate-source
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
       - run: |
           test "$(uname -m)" = '${{ matrix.arch }}'
           make -j2 CC=clang
@@ -119,9 +134,29 @@ jobs:
       - name: Package verified prefix
         run: |
           mkdir artifacts
-          git archive --format=tar.gz --prefix=wind-source/ -o artifacts/wind-source.tar.gz HEAD
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct)
+          (cd candidate-source && shasum -a 256 -c SHA256SUMS)
+          cp "candidate-source/wind-$(cat VERSION)-source.tar.gz" artifacts/wind-source.tar.gz
+          sh packaging/macos/build.sh "$RUNNER_TEMP/Wind stage" "$PWD/artifacts" '${{ matrix.arch }}'
           python3 packaging/archive.py "$RUNNER_TEMP/Wind stage" artifacts 'macos-${{ matrix.arch }}'
           (cd artifacts && shasum -a 256 -c SHA256SUMS)
+      - name: Install PKG, run the installed binary and remove the receipt
+        run: |
+          pkg="artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.pkg"
+          sudo installer -pkg "$pkg" -target /
+          gc=$(brew --prefix bdw-gc)
+          CPATH="$gc/include" LIBRARY_PATH="$gc/lib" python3 packaging/smoke.py /usr/local/bin/wind clang --wgc --boehm
+          sudo installer -pkg "$pkg" -target /
+          test "$(/usr/local/bin/wind --version)" = "Wind $(cat VERSION)"
+          sudo sh packaging/macos/uninstall.sh
+          test ! -e /usr/local/bin/wind
+          test ! -e /usr/local/share/wind/runtime/hosted.c
+          ! pkgutil --pkg-info io.github.dz-red.wind
+      - name: Test the macOS archive after extraction
+        run: |
+          dest=$(mktemp -d)
+          tar -xf "artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.tar.gz" -C "$dest"
+          python3 packaging/smoke.py "$dest/bin/wind" clang --wgc
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wind-macos-${{ matrix.arch }}
@@ -129,6 +164,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: linux
     runs-on: windows-2025
     timeout-minutes: 35
     steps:
@@ -144,6 +180,10 @@ jobs:
           msystem: UCRT64
           update: true
           install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-gc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-linux-x86_64
+          path: candidate-source
       - name: Build and stage Wind
         shell: msys2 {0}
         run: |
@@ -192,14 +232,25 @@ jobs:
           $stage = (Resolve-Path 'stage/Wind stage').Path
           $artifacts = Join-Path $PWD 'artifacts'
           New-Item -ItemType Directory $artifacts | Out-Null
-          & $compiler "/DWindVersion=$version" "/DStageDir=$stage" "/DArtifactDir=$artifacts" "/DInnoLicense=$innoLicense" packaging/windows/Wind.iss
+          python -m pip install Pillow==11.3.0
+          $brand = Join-Path $env:RUNNER_TEMP 'Wind branding'
+          python packaging/branding/render.py $brand
+          & $compiler "/DWindVersion=$version" "/DStageDir=$stage" "/DArtifactDir=$artifacts" "/DInnoLicense=$innoLicense" "/DBrandDir=$brand" packaging/windows/Wind.iss
           $setup = Join-Path $artifacts "wind-$version-windows-x86_64-setup.exe"
-          $previous = Join-Path $env:RUNNER_TEMP 'wind-2.0.0-setup.exe'
-          Invoke-WebRequest 'https://github.com/dz-red/Wind-Lang/releases/download/v2.0.0/wind-2.0.0-windows-x86_64-setup.exe' -OutFile $previous
-          if ((Get-FileHash $previous).Hash -ne '4bf211fa726a3d4275b1eaac82883e54311c65f095f48e330477810afca71d8e') { throw 'Unexpected v2.0.0 installer' }
-          packaging/windows/smoke-installer.ps1 -Setup $setup -Version $version -PreviousSetup $previous
-          git archive --format=tar.gz --prefix=wind-source/ -o artifacts/wind-source.tar.gz HEAD
+          $previous = Join-Path $env:RUNNER_TEMP 'wind-2.0.1-setup.exe'
+          Invoke-WebRequest 'https://github.com/dz-red/Wind-Lang/releases/download/v2.0.1/wind-2.0.1-windows-x86_64-setup.exe' -OutFile $previous
+          if ((Get-FileHash $previous).Hash -ne '3a87a5191415d1a42b46f0c38729b73d710f1684ad43dcae6b2a2b578b3b511a') { throw 'Unexpected v2.0.1 installer' }
+          packaging/windows/smoke-installer.ps1 -Setup $setup -Version $version -PreviousSetup $previous -PreviousVersion '2.0.1'
+          $env:SOURCE_DATE_EPOCH = git show -s --format=%ct
+          $source = "wind-$version-source.tar.gz"
+          $record = (Get-Content 'candidate-source/SHA256SUMS' | Where-Object { $_ -like "*  $source" }) -split '  '
+          if ($record.Count -ne 2 -or (Get-FileHash "candidate-source/$source").Hash -ne $record[0]) { throw 'Incorrect source checksum' }
+          Copy-Item "candidate-source/$source" artifacts/wind-source.tar.gz
           python packaging/archive.py 'stage/Wind stage' artifacts windows-x86_64
+          $portable = Join-Path $env:RUNNER_TEMP 'Wind portable Юникод'
+          Expand-Archive (Join-Path $artifacts "wind-$version-windows-x86_64.zip") $portable
+          $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
+          python packaging/smoke.py (Join-Path $portable 'bin/wind.exe') gcc --boehm
           Push-Location artifacts
           foreach ($line in Get-Content SHA256SUMS) {
             $hash, $file = $line -split '  ', 2
@@ -213,6 +264,7 @@ jobs:
           if-no-files-found: error
 
   nix:
+    needs: linux
     strategy:
       fail-fast: false
       matrix:
@@ -224,7 +276,20 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-linux-x86_64
+          path: ${{ runner.temp }}/candidate-source
       - run: |
+          upstream="$RUNNER_TEMP/candidate-source"
+          (cd "$upstream" && sha256sum --strict -c SHA256SUMS)
+          python3 packaging/ci/materialize.py "$upstream" "$RUNNER_TEMP/recipes"
+          nix-store --add-fixed sha256 "$upstream/wind-$(cat VERSION)-source.tar.gz"
+          candidate=$(nix build --impure --no-link --print-out-paths --expr "
+            let upstream = builtins.getFlake \"git+file://$PWD\";
+                pkgs = import upstream.inputs.nixpkgs { system = builtins.currentSystem; };
+            in pkgs.callPackage $RUNNER_TEMP/recipes/nix/package.nix {}")
+          test "$("$candidate/bin/wind" --version)" = "Wind $(cat VERSION)"
           nix flake check --no-update-lock-file
           nix build --no-update-lock-file .#wind
           sh packaging/ci/file-types.sh staged result/share
@@ -249,3 +314,56 @@ jobs:
           cd "$work"
           printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
           test "$(env PATH=/nonexistent "$wind" run --wgc smoke.wnd)" = 'Wind from Nix'
+
+  public-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [gcc, clang, sanitize]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev
+      - env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          if [[ $MODE == sanitize ]]; then
+            make -j2 CC=clang CFLAGS='-O1 -g -Wall -Isrc -MMD -MP -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer' LDFLAGS='-fsanitize=address,undefined'
+            backend="$RUNNER_TEMP/wind-sanitize-cc"
+            printf '%s\n' '#!/bin/sh' 'exec clang -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer "$@"' > "$backend"
+            chmod +x "$backend"
+            export WIND_TEST_SANITIZED_EMIT=1
+          else
+            backend=$MODE
+            make -j2 CC="$backend"
+          fi
+          WGC_STRESS=1 python3 packaging/smoke.py ./wind "$backend" --wgc --boehm
+          sh packaging/ci/smoke-freestanding.sh ./wind
+
+  native-packages:
+    needs: linux
+    uses: ./.github/workflows/linux-packaging.yml
+    permissions:
+      contents: read
+      actions: read
+
+  release-bundle:
+    needs: [linux, macos, windows, nix, public-smoke, native-packages]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: wind-*
+          path: candidate
+      - run: python3 packaging/ci/checksums.py candidate release && (cd release && sha256sum --strict -c SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wind-release-bundle
+          path: release/
+          if-no-files-found: error

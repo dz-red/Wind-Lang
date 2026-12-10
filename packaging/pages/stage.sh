@@ -25,14 +25,22 @@ if [[ $PUBLISH == true && -n $old_tag ]]; then
     mkdir -p "site/archive/$old_tag"
     if [[ -d previous/archive ]]; then cp -a previous/archive/. site/archive/; fi
     cp -a previous/{apt,rpm,apk,xbps,index.html,RELEASE.txt,BUILD-RUN.txt,SHA256SUMS} "site/archive/$old_tag/"
-else
-    previous=$(mktemp -d)
 fi
 previous_dir=$PWD/previous
-if [[ $PUBLISH != true ]]; then previous_dir=$previous; fi
+if [[ $PUBLISH != true ]]; then
+    previous_dir=$(mktemp -d)
+    if [[ -n $old_tag && $old_tag != "$TAG" ]]; then
+        printf 'previous=%s\n' "$old_tag" >> "$GITHUB_OUTPUT"
+        while read -r family suite; do
+            dir="site/previous-pins/$family/$suite"
+            mkdir -p "$dir"
+            cp "previous/$family/$suite/KEY-SHA256" "previous/$family/$suite/KEY-FINGERPRINT" "$dir/"
+        done < <(jq -r '.[] | [.family, .suite] | join(" ")' packaging/pages/targets.json)
+    fi
+fi
 
 keys=$(mktemp -d)
-trap 'rm -rf "$keys"' EXIT
+trap 'rm -rf "$keys"; if [[ $PUBLISH != true ]]; then rmdir "$previous_dir"; fi' EXIT
 umask 077
 if [[ $PUBLISH == true ]]; then
     if [[ -z $APT_KEY || -z $RPM_KEY || -z $APK_KEY || -z $XBPS_KEY ]]; then
@@ -71,6 +79,7 @@ while read -r target family suite; do
     input="$PWD/packages/wind-$target"
     if [[ -r $input/RELEASE-TAG.txt ]]; then
         test "$(<"$input/RELEASE-TAG.txt")" = "$TAG"
+        if [[ $TAG == v3.0.0 ]]; then test "$(<"$input/SOURCE-SHA256.txt")" = "$WIND_SOURCE_SHA256"; fi
     else
         test "$RUN_ID:$TAG" = 47404811056:v2.0.0
     fi

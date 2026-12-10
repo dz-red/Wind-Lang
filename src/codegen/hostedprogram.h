@@ -6,10 +6,10 @@
 #include "sema/hostedcheck.h"
 
 typedef struct {
-    const HostedAnalysis *analysis;
     int wgc;
     void (*signature)(FILE *, const Stmt *);
     void (*callbacks)(FILE *);
+    void (*objects)(FILE *);
     const char *(*ctype)(WType);
     void (*function)(FILE *, const Stmt *);
     void (*enter_main)(FILE *, const Block *);

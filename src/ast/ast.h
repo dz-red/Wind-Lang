@@ -7,6 +7,9 @@
 #include "lexer/lexer.h"
 #include "diagnostics/errors.h"
 #include "ffi/cimports.h"
+#include "common/types.h"
+
+typedef unsigned SymbolId;
 
 typedef enum {
     EX_INT,
@@ -20,24 +23,54 @@ typedef enum {
     EX_INDEX,
     EX_LIST,
     EX_DICT,
+    EX_STRUCT,
     EX_GROUP,
     EX_UNARY,
     EX_BINARY,
 } ExprKind;
 
 typedef struct Expr Expr;
-typedef enum { SCALAR_CALL, SCALAR_CAST, SCALAR_ADDR, SCALAR_DEREF } ScalarCallKind;
+typedef struct Stmt Stmt;
+typedef enum { WIND_CONVERT_NONE, WIND_CONVERT_BOOL, WIND_CONVERT_FRAC_TO_INT } WindConversion;
+typedef struct { TypeId type; WindConversion result_conversion; } WindStorePlan;
+typedef struct { TypeId owner; int slot; int reference; } WindFieldRef;
+
+typedef enum { WIND_PLACE_NONE, WIND_PLACE_SLOT, WIND_PLACE_FIELD, WIND_PLACE_ELEMENT, WIND_PLACE_INDIRECT } WindPlaceKind;
+typedef struct {
+    WindPlaceKind kind;
+    const Expr *root;
+    const Expr *list_slot;
+    int read_only;
+} WindPlace;
+
+typedef struct {
+    const Stmt *target;
+    const Expr *receiver;
+    const char *runtime;
+    int nargs;
+    SymbolId dispatch;
+    enum { WIND_CALL_DIRECT, WIND_CALL_LIST_ADD, WIND_CALL_DICT_HAS, WIND_CALL_JSON_ENCODE,
+           WIND_CALL_FIXED_CAST, WIND_CALL_ADDR, WIND_CALL_DEREF, WIND_CALL_OBJECT_NEW,
+           WIND_CALL_OBJECT, WIND_CALL_SUPER, WIND_CALL_DISPATCH, WIND_CALL_RELEASE } form;
+} WindCallPlan;
 
 struct Expr {
     ExprKind kind;
     int line, col;
+    SymbolId symbol;
+    WindCallPlan call_plan;
+    WindPlace place;
+    const Stmt *global_slot;
+    TypeId resolved_type;
+    WindConversion implicit_conversion;
+    VType resolved_view;
+    int sem_checked, record_field, null_literal;
+    int binding_const;
+    WindFieldRef field;
     struct { uint64_t magnitude; int overflow, is_bool; } integer;
     struct {
-        TokenKind type;
-        unsigned symbol;
-        int constant, global, place, place_depth, address_depth;
+        int constant, place_depth, address_depth, self;
         int64_t value;
-        ScalarCallKind call;
     } scalar;
     union {
         long   ival;
@@ -45,12 +78,13 @@ struct Expr {
         char  *sval;
         struct { char **lits; Expr **exprs; WindRange *ranges; int n; } interp;
         char  *ident;
-        struct { TokenKind type; char *name; } typed;
+        struct { TypeSyntax type; char *name; } typed;
         struct { Expr *obj; char *field; } dot;
         struct { Expr *callee; Expr **args; int nargs; } call;
         struct { Expr *coll; Expr *idx; } index;
         struct { Expr **items; int n; } list;
         struct { Expr **keys; Expr **vals; int n; } dict;
+        struct { char **names; Expr **values; int *slots; int n; } structure;
         struct { Expr *inner; } group;
         struct { TokenKind op; Expr *e; } unary;
         struct { TokenKind op; Expr *l, *r; } binary;
@@ -67,16 +101,20 @@ typedef enum {
 
 typedef struct {
     DeclKind  kind;
-    TokenKind base;
-    TokenKind key;
-    TokenKind val;
+    TypeSyntax base;
+    TypeSyntax key;
+    TypeSyntax val;
     Expr     *array_size;
+    unsigned list_depth;
+    TypeId nominal;
+    TypeId canonical;
 } DeclType;
 
-typedef struct Stmt Stmt;
-
-typedef struct { Stmt **items; int n; } Block;
-typedef struct { TokenKind type; char *name; WindRange range; } Param;
+typedef struct { Stmt **items; int n; WindRange range; } Block;
+typedef struct { TypeSyntax type; char *name; WindRange range; TypeId resolved; SymbolId symbol; } Param;
+typedef enum { WIND_NOMINAL_STRUCT, WIND_NOMINAL_CLASS, WIND_NOMINAL_INTERFACE } WindNominalKind;
+typedef enum { WIND_PUBLIC, WIND_PRIVATE, WIND_PROTECTED } WindAccess;
+typedef enum { WIND_STATIC = 1, WIND_VIRTUAL = 2, WIND_OVERRIDE = 4, WIND_ABSTRACT = 8 } WindMemberFlags;
 typedef enum { WIND_FUNC_INTERNAL, WIND_FUNC_EXTERN, WIND_FUNC_EXPORT } WindFuncLinkage;
 typedef struct { Expr *path; Expr *handler; } Route;
 typedef struct { Expr *cond; Block body; } IfClause;
@@ -104,12 +142,14 @@ struct Stmt {
     StmtKind kind;
     int line, col;
     const WindSource *source;
-    unsigned scalar_symbol;
-    TokenKind scalar_type;
+    SymbolId symbol;
+    unsigned module;
+    uint64_t visible;
+    TypeId scalar_type;
     uint64_t scalar_count;
     union {
-        struct { int is_global; DeclType dtype; char *name; Expr *init; } decl;
-        struct { Expr *target; TokenKind op; Expr *value; } assign;
+        struct { int is_global, is_const; DeclType dtype; char *name; Expr *init; VType view; } decl;
+        struct { Expr *target; TokenKind op; Expr *value; WindStorePlan plan; } assign;
         struct { IfClause *clauses; int nclauses; Block else_b; int has_else; } iff;
         struct { Expr *cond; Block body; } whilel;
         struct { Expr *count; Block body; } repeatl;
@@ -119,14 +159,25 @@ struct Stmt {
             char *name;
             Param *params;
             int nparams;
-            TokenKind ret;
+            TypeSyntax ret;
+            TypeId result_type;
             Block body;
-            WindRange type_range, name_range;
+            WindRange name_range;
             WindFuncLinkage linkage;
             unsigned hosted_module;
             uint64_t hosted_visible;
+            char *member_owner;
+            TypeId owner_type;
+            int constructor;
+            WindAccess access;
+            unsigned flags;
+            int object_receiver, no_body;
+            SymbolId virtual_slot;
+            SymbolId self_symbol;
+            uint64_t address_result;
+            uint64_t address_capture;
         } func;
-        struct { Expr *value; WindRange range; } ret;
+        struct { Expr *value; WindRange range; int constructor_result; } ret;
         struct { Block body; char *catch_var; Block catch_b; } tryc;
         struct { Expr *value; } throwc;
         struct { Expr *port; Route *routes; int nroutes; Block body; } serve;
@@ -140,7 +191,35 @@ typedef struct {
     char **names;
     int    nnames;
     WindRange range;
+    char *alias;
 } Import;
+
+typedef struct { char *name, *member; unsigned owner, target; } ModuleAlias;
+
+typedef struct {
+    Param *fields;
+    int nfields;
+    char *name;
+    const WindSource *source;
+    WindRange range;
+    TypeId id;
+    int order;
+    size_t leaves;
+    int equatable;
+    char c_name[48];
+    unsigned module;
+    uint64_t visible;
+    WindNominalKind kind;
+    int abstract;
+    TypeSyntax *parents;
+    int nparents;
+    TypeId base;
+    WindAccess *field_access;
+    Stmt **static_fields;
+    WindAccess *static_access;
+    int nstatic;
+    const Stmt **dispatch;
+} WindStruct;
 
 enum { WIND_MAX_LINKS = 32, WIND_MAX_C_IMPORTS = 16 };
 
@@ -163,6 +242,8 @@ typedef struct {
     WindRange range;
 } WindTargetDecl;
 
+enum { WIND_FS_ALLOC = 1, WIND_FS_FREE = 2 };
+
 typedef struct {
     WindTargetDecl target;
     Block body;
@@ -173,14 +254,25 @@ typedef struct {
     int nc_imports;
     Import imports[32];
     int nimports;
+    ModuleAlias *aliases;
+    int naliases;
+    WindStruct *structures;
+    int nstructures;
+    unsigned freestanding_services;
+    WindTypeTable type_table;
+    const WindSource *module_sources[64];
+    Stmt **globals;
+    int nglobals;
 } Program;
+
+int ast_qualified_name(const Expr *expr, char *out, size_t capacity);
 
 Expr *ast_int   (long v,   int line, int col);
 Expr *ast_frac  (double v, int line, int col);
 Expr *ast_str   (char *raw,int line, int col);
 Expr *ast_interp(char **lits, Expr **exprs, WindRange *ranges, int n, int line, int col);
 Expr *ast_ident (char *nm, int line, int col);
-Expr *ast_typed (TokenKind t, char *nm, int line, int col);
+Expr *ast_typed (TypeSyntax t, char *nm, int line, int col);
 Expr *ast_dot   (Expr *obj, char *field, int line, int col);
 Expr *ast_call  (Expr *callee, Expr **args, int nargs, int line, int col);
 Expr *ast_index (Expr *coll, Expr *idx, int line, int col);

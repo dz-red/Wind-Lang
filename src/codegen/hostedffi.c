@@ -3,10 +3,11 @@
 #include "codegen/hostedffi.h"
 
 static int scalar_callback(const Stmt *s) {
-    WType result = hosted_base_type(s->as.func.ret);
+    if (s->as.func.owner_type < 0) return 0;
+    WType result = s->as.func.result_type;
     if (result != WT_INT && result != WT_FRAC && result != WT_VOID) return 0;
     for (int i = 0; i < s->as.func.nparams; i++) {
-        WType arg = hosted_base_type(s->as.func.params[i].type);
+        WType arg = s->as.func.params[i].resolved;
         if (arg != WT_INT && arg != WT_FRAC) return 0;
     }
     return 1;
@@ -14,14 +15,14 @@ static int scalar_callback(const Stmt *s) {
 
 static void emit_callback(FILE *o, const HostedFfiEmitter *ffi, const Stmt *s, int id, int retained) {
     if (!scalar_callback(s)) return;
-    int returns = s->as.func.ret != TK_KW_VOID;
-    const char *type = ffi->ctype(hosted_base_type(s->as.func.ret));
+    int returns = s->as.func.result_type != WT_VOID;
+    const char *type = ffi->ctype(s->as.func.result_type);
     if (retained) fprintf(o, "static _Thread_local WindFfiSubscription *_wind_cb_saved_%d;\n", id);
     else fprintf(o, "static _Thread_local int _wind_cb_active_%d;\n", id);
     fprintf(o, "__attribute__((unused)) static %s _wind_cb_%s%d(", type, retained ? "retained_" : "", id);
     if (!s->as.func.nparams) fputs("void", o);
     for (int i = 0; i < s->as.func.nparams; i++)
-        fprintf(o, "%s%s _arg%d", i ? ", " : "", ffi->ctype(hosted_base_type(s->as.func.params[i].type)), i);
+        fprintf(o, "%s%s _arg%d", i ? ", " : "", ffi->ctype(s->as.func.params[i].resolved), i);
     fputs(") {\n", o);
     if (retained)
         fprintf(o, "    WindFfiSubscription *_sub = _wind_cb_saved_%d;\n    wind_ffi_callback_enter(_sub);\n", id);
@@ -29,7 +30,7 @@ static void emit_callback(FILE *o, const HostedFfiEmitter *ffi, const Stmt *s, i
         fprintf(o, "    if (!_wind_cb_active_%d) { fputs(\"Wind: C callback called outside its native call or on another thread\\n\", stderr); exit(EXIT_FAILURE); }\n", id);
     fputs("    int _old_floor = _wind_cb_floor;\n    _wind_cb_floor = _wt_depth;\n    ", o);
     if (returns) fprintf(o, "%s _result = ", type);
-    fprintf(o, "_wind$function%d(", id);
+    fprintf(o, "_wind$function%u(", s->symbol);
     for (int i = 0; i < s->as.func.nparams; i++) fprintf(o, "%s_arg%d", i ? ", " : "", i);
     fputs(");\n    _wt_depth = _wind_cb_floor;\n    _wind_cb_floor = _old_floor;\n", o);
     if (retained) fputs("    wind_ffi_callback_leave(_sub);\n", o);
@@ -92,18 +93,19 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
     int sub = binding->subscription ? subscriptions(ffi->program, binding->subscription, NULL) : -1;
     if (binding->subscription && sub < 0) return 0;
     int wrapped = plan->has_callback || plan->has_resources || sub >= 0;
-    if (wrapped) {
-        fputs("({ ", o);
+    fputs("({ ", o);
+    for (int a = 0; a < e->as.call.nargs; a++)
         for (int i = 0; i < binding->nargs; i++) {
-            if (arg_index[i] < 0 || callback[i] >= 0) continue;
-            fprintf(o, "__auto_type _wind_arg_%d = (", i);
-            ffi->expression(o, e->as.call.args[arg_index[i]]);
+            if (arg_index[i] != a || callback[i] >= 0) continue;
+            fprintf(o, "__auto_type wind$ffi%d = (", i);
+            ffi->expression(o, e->as.call.args[a]);
             fputs("); ", o);
         }
+    if (wrapped) {
         for (int i = 0; i < binding->nargs; i++) {
             if (!binding->arg_resources[i]) continue;
-            WType type = ffi->value_type(TK_C_RESOURCE, NULL, binding->arg_resources[i]);
-            fprintf(o, "void *_wind_ptr_%d = wind_ffi_%s(_wind_arg_%d, %u, \"%s\"); ",
+            WType type = plan->arg_types[i];
+            fprintf(o, "void *_wind_ptr_%d = wind_ffi_%s(wind$ffi%d, %u, \"%s\"); ",
                     i, binding->consumes_resource ? "take" : "pin", i, (unsigned)type, binding->symbol);
         }
         if (sub >= 0) {
@@ -134,13 +136,12 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
         } else {
             if (binding->args[i] == TK_C_UCHAR_BUFFER) fputs("(unsigned char *)", o);
             if (binding->args[i] == TK_C_CONST_UCHAR_BUFFER) fputs("(const unsigned char *)", o);
-            if (wrapped) fprintf(o, "_wind_arg_%d", i);
-            else ffi->expression(o, e->as.call.args[arg_index[i]]);
+            fprintf(o, "wind$ffi%d", i);
         }
     }
     fputc(')', o);
     if (binding->result_resource) {
-        WType type = ffi->value_type(TK_C_RESOURCE, NULL, binding->result_resource);
+        WType type = plan->result_type;
         fprintf(o, ", %u, \"%s\")", (unsigned)type, binding->symbol);
     }
     if (binding->copy_string) fprintf(o, ", \"%s\")", binding->symbol);
@@ -155,8 +156,8 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
         }
         for (int i = 0; i < binding->nargs; i++)
             if (binding->arg_resources[i])
-                fprintf(o, "wind_ffi_%s(_wind_arg_%d); ", binding->consumes_resource ? "retire" : "unpin", i);
+                fprintf(o, "wind_ffi_%s(wind$ffi%d); ", binding->consumes_resource ? "retire" : "unpin", i);
         fputs(binding->result == TK_KW_VOID ? " (void)0; })" : "_wind_cb_result; })", o);
-    }
+    } else fputs("; })", o);
     return 1;
 }

@@ -6,8 +6,7 @@
 #include "sema/hostedcheck.h"
 
 typedef enum {
-    HA_DECLARATION, HA_ASSIGNMENT, HA_ARRAY_SIZE, HA_CONVERSION, HA_BINDING, HA_FUNCTION,
-    HA_BINARY, HA_UNARY, HA_TRY
+    HA_CONVERSION, HA_BINDING, HA_TRY
 } HostedFact;
 
 HostedAnalysis *hosted_analysis_create(const Program *program);

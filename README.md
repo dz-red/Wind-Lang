@@ -1,16 +1,14 @@
 English | [Русский](README.ru.md)
 
-# Wind
+# Wind 3.0.0
 
-<img width="1743" height="1024" alt="wind_logo_update2" src="https://github.com/user-attachments/assets/08ac8bbd-d419-445b-be71-c2ee5b2b4262" />
+<img width="180" alt="Wind — DZ-RED" src="logos/wind_1024x1024.png" />
 
 Wind is a statically typed language with type inference for `var`. Its compiler translates `.wnd` files to C and invokes GCC. Hosted is the default target; on Linux it uses Wind’s garbage collector (WGC) by default.
 
-[Installation](INSTALL.md) · [Linux package status](packaging/README.md) · [2.0.1 release notes](RELEASE_NOTES.md) · [Language reference (Russian)](LANGUAGE.md) · [Examples](examples/)
+[Installation](INSTALL.md) · [Package status](packaging/README.md) · [3.0.0 release notes](RELEASE_NOTES.md) · [V2 migration](MIGRATION.md) · [Language reference (Russian)](LANGUAGE.md)
 
-Linux: [signed APT, RPM, APK and XBPS repositories](INSTALL.md#linux-package-managers),
-[standalone `.deb` files](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0)
-and a [stable Nix flake](INSTALL.md#nix).
+See [installation and verification](INSTALL.md) for native packages, Windows Setup and portable ZIP, macOS PKG and archives, and the Linux source build.
 
 ## Build and run
 
@@ -29,9 +27,9 @@ make
 Save as `hello.wnd`:
 
 ```wnd
-func square(int.n) -> int
+func.square(int.n) -> int {
     return n * n
-end
+}
 
 var n = 7
 terminal.paste -> "Wind: ${n} squared is ${square(n)}"
@@ -52,7 +50,13 @@ Wind: 7 squared is 49
 Use `./wind` before installation. Legacy flags such as `-s` and `--check`
 and the editor's `--check --stdin --diag-json` protocol still work.
 
-Blocks end with `end`. Fractional literals use a decimal point or exponent (`3.14`, `1.25e-2`); commas are separators. The remainder operator is `%`. Hosted prints `bool` values as `true` and `false`.
+V3 uses braces for blocks and `Type.name` for typed declarations. Conditions require `bool`, locals must be initialized before reading, and a declaration cannot be repeated in the same scope. Structure values copy by value; class and interface variables carry references.
+
+## Objects and targets
+
+Constructors, functions and methods can be overloaded by their parameters. Classes support single inheritance, multiple interfaces, default interface methods and explicit `virtual`, `override` and `abstract`. Ordinary methods use direct calls. See the [object examples](LANGUAGE.md#классы-наследование-и-интерфейсы-в-hosted).
+
+Hosted uses WGC or Boehm, depending on platform and options. Freestanding on Linux emits audited `x86_64-elf` objects without libc or GC. `Type(...)` uses the caller's `wind_fs_alloc(size, align)`; `release(ref)` uses `wind_fs_free(ptr, size, align)` with the dynamic type's size and alignment. The [Freestanding OOP example](examples/freestanding/README.md#объекты-и-пользовательский-аллокатор) links and runs with a user-supplied arena.
 
 ## C libraries
 
@@ -74,10 +78,10 @@ This prints `256`. See the [FFI reference](LANGUAGE.md#внешние-библи
 
 ## WindFetch
 
-[WindFetch](wnd%20files/windfetch.wnd) is a complete Linux example that displays system information in the terminal. Its three WindBind files ship alongside it. Install the libclang development headers before building Wind and keep the shared library available when compiling the example.
+[WindFetch](examples/WindFetch/windfetch.wnd) is a Linux example that displays system information in the terminal. Its WindBind files ship alongside it. Install the libclang development headers before building Wind and keep the shared library available when compiling the example.
 
 ```sh
-./wind -s "wnd files/windfetch.wnd"
+./wind run examples/WindFetch/windfetch.wnd
 ```
 
 Optional system utilities provide GPU, display, disk, and package information when available.
@@ -95,7 +99,7 @@ On Linux, the Freestanding target can build an audited `x86_64-elf` object with 
 ./wind --target=x86_64-elf -o demo.o examples/freestanding/demo.wnd
 ```
 
-The example declares `target freestanding`. It uses `extern func` and `export func` to exchange calls with C or assembly. [Linking and running without libc](examples/freestanding/README.md) is a separate step.
+The example declares `target freestanding`. It uses `extern func.name` and `export func.name` to exchange calls with C or assembly. [Linking and running without libc](examples/freestanding/README.md) is a separate step.
 
 ## Licensing
 

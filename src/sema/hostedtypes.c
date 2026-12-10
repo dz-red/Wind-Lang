@@ -6,10 +6,15 @@
 
 #include "common/fixedint.h"
 #include "sema/hostedtypes.h"
+#include "sema/hostedcheck.h"
+#include "sema/signature.h"
+#include "sema/nominal.h"
+#include "sema/expression.h"
 
 struct HostedTypes {
     const Program *program;
     const HostedNames *names;
+    WindTypeTable *table;
     int has_records, nrecords, nresources;
     const WindCRecord *records[WT_C_RESOURCE_BASE - WT_C_RECORD_BASE];
     const WindCResource *resources[256];
@@ -19,6 +24,7 @@ HostedTypes *hosted_types_create(const Program *program, const HostedNames *name
     HostedTypes *types = calloc(1, sizeof *types);
     if (!types) { perror("calloc"); exit(1); }
     types->program = program;
+    types->table = &((Program *)program)->type_table;
     types->names = names;
     for (int i = 0; i < program->nc_imports; i++)
         if (program->c_imports[i].binding->auto_header) types->has_records = 1;
@@ -27,6 +33,22 @@ HostedTypes *hosted_types_create(const Program *program, const HostedNames *name
 
 void hosted_types_destroy(HostedTypes *types) {
     free(types);
+}
+
+const Program *hosted_types_program(const HostedTypes *types) { return types->program; }
+
+TypeId hosted_type_id(HostedTypes *types, VType v) {
+    if (v.ck != CK_LIST && v.ck != CK_DICT) return v.elem;
+    return wind_intern_type(types->table, (WindTypeShape){
+        .kind = v.ck == CK_LIST ? WIND_TYPE_LIST : WIND_TYPE_DICT, .element = v.elem,
+        .key = v.ck == CK_LIST ? WT_UNKNOWN : v.key});
+}
+
+VType hosted_type_view(const HostedTypes *types, TypeId id) {
+    const WindTypeShape *shape = wind_type_shape(types->table, id);
+    if (!shape || shape->declaration) return vt_scalar(id);
+    if (shape->kind == WIND_TYPE_ARRAY) return (VType){CK_ARRAY, shape->element, WT_UNKNOWN};
+    return (VType){shape->kind == WIND_TYPE_LIST ? CK_LIST : CK_DICT, shape->element, shape->key};
 }
 
 static WType type_error(const HostedTypeQuery *q, const char *fmt, ...) {
@@ -47,6 +69,9 @@ const WindCRecord *hosted_record_type(const HostedTypes *types, WType type) {
 }
 
 const char *hosted_type_name(const HostedTypes *types, WType type) {
+    const WindStruct *s = wind_nominal_by_id(types->program, type);
+    if (s) return s->name;
+    if (type == WT_NULL) return "null";
     if (type >= WT_C_RESOURCE_BASE && type < (WType)(WT_C_RESOURCE_BASE + types->nresources))
         return wind_c_resource_name(types->resources[type - WT_C_RESOURCE_BASE]);
     const WindCRecord *record = hosted_record_type(types, type);
@@ -63,6 +88,30 @@ const char *hosted_type_name(const HostedTypes *types, WType type) {
         case WT_VOID: return "void";
         default: return "unknown";
     }
+}
+
+const WindStruct *hosted_structure(const HostedTypes *types, TypeId id) {
+    return wind_struct_by_id(types->program, id);
+}
+
+int hosted_structure_field(const HostedTypeQuery *q, const Expr *e, TypeId *type, int *slot, TypeId *owner) {
+    *owner = hosted_expr_type(q, e->as.dot.obj, WT_UNKNOWN);
+    if (*owner == WT_ERROR) return -1;
+    const WindStruct *s = wind_nominal_by_id(q->types->program, *owner);
+    if (!s) return 0;
+    int status = wind_resolve_field(q->types->program, (Expr *)e, *owner, type);
+    if (status < 0) {
+        type_error(q, "%s '%s' has no field '%s'", s->kind == WIND_NOMINAL_STRUCT ? "structure" : "type", s->name, e->as.dot.field);
+        return -1;
+    }
+    const WindStruct *decl = wind_nominal_by_id(q->types->program, e->field.owner);
+    if (!wind_member_access(q->types->program, hosted_names_current_function(q->types->names), decl->id, *owner,
+                            decl->field_access[e->field.slot])) {
+        type_error(q, "field '%s' is not accessible", e->as.dot.field);
+        return -1;
+    }
+    *slot = e->field.slot;
+    return 1;
 }
 
 WType hosted_native_return_type(const char *name) {
@@ -103,14 +152,13 @@ int hosted_binding_function(const HostedTypeQuery *q, const Expr *callee, const 
     *result = NULL;
     const Expr *receiver = callee->as.dot.obj;
     if (receiver->kind != EX_IDENT) return 1;
-    const Program *program = q->types->program;
-    const WindCModule *module = NULL;
-    for (int i = 0; i < program->nc_imports; i++)
-        if ((program->c_imports[i].hosted_visible & hosted_names_module_bit(q->types->names)) &&
-            !strcmp(program->c_imports[i].name, receiver->as.ident)) {
-            module = program->c_imports[i].binding;
-            break;
-        }
+    HostedReceiver owner = hosted_resolve_receiver(q->types->names, q->types->program, receiver->as.ident);
+    if (owner.value && owner.binding) {
+        type_error(q, "ambiguous receiver '%s': both a value and a C binding", receiver->as.ident);
+        return 0;
+    }
+    if (owner.kind != HR_FFI) return 1;
+    const WindCModule *module = owner.binding->binding;
     if (!module) return 1;
     WindRange range = q->interpolation.line ? q->interpolation :
         (WindRange){.line = callee->line, .col = callee->col};
@@ -143,13 +191,45 @@ VType hosted_typed_ref(const HostedTypeQuery *q, const char *name, WType prefix)
                                 hosted_type_name(q->types, value.elem)));
 }
 
+static int has_value(const void *ctx, const char *name) { return hosted_names_symbol(ctx, name) != NULL; }
+
+const Stmt *hosted_global_reference(const HostedTypeQuery *q, const Expr *e) {
+    if (e->global_slot) return e->global_slot;
+    const HostedNames *names = q->types->names;
+    const char *name = e->kind == EX_IDENT ? e->as.ident : e->kind == EX_TYPED ? e->as.typed.name : NULL;
+    if (name) return hosted_names_local(names, name) ? NULL : hosted_names_global_slot(names, name);
+    if (e->kind != EX_DOT) return NULL;
+    if (wind_resolve_static(q->types->program, q->source, hosted_names_current_function(names), (Expr *)e, has_value, names) > 0)
+        return e->global_slot;
+    if (hosted_is_fixed(hosted_names_fixed_prefix(names, e))) {
+        name = e->as.dot.field;
+        return hosted_names_local(names, name) ? NULL : hosted_names_global_slot(names, name);
+    }
+    char path[1024];
+    return ast_qualified_name(e, path, sizeof path) ? hosted_names_global_slot(names, path) : NULL;
+}
+
 VType hosted_collection_type(const HostedTypeQuery *q, const Expr *expr) {
+    if (expr->sem_checked) return expr->resolved_view;
     while (expr->kind == EX_GROUP) expr = expr->as.group.inner;
     if (expr->kind == EX_IDENT) return hosted_names_value(q->types->names, expr->as.ident);
     if (expr->kind == EX_TYPED) return hosted_typed_ref(q, expr->as.typed.name,
-                                                        hosted_base_type(expr->as.typed.type));
+                                                        wind_builtin_type(expr->as.typed.type));
+    if (expr->kind == EX_CALL) return hosted_type_view(q->types, hosted_expr_type(q, expr, WT_UNKNOWN));
+    if (expr->kind == EX_INDEX) {
+        VType receiver = hosted_collection_type(q, expr->as.index.coll);
+        return hosted_type_view(q->types, receiver.elem);
+    }
     WType prefix = hosted_names_fixed_prefix(q->types->names, expr);
     if (hosted_is_fixed(prefix)) return hosted_typed_ref(q, expr->as.dot.field, prefix);
+    if (expr->kind == EX_DOT) {
+        HostedSymbol *binding = hosted_names_global((HostedNames *)q->types->names, hosted_global_reference(q, expr));
+        if (binding) return binding->value;
+        TypeId type, owner;
+        int slot;
+        int field = hosted_structure_field(q, expr, &type, &slot, &owner);
+        if (field) return field > 0 ? hosted_type_view(q->types, type) : vt_scalar(WT_ERROR);
+    }
     return vt_scalar(WT_UNKNOWN);
 }
 
@@ -169,72 +249,29 @@ int hosted_record_field(const HostedTypeQuery *q, const Expr *expr, WType *type)
     return -1;
 }
 
-static HostedLiteral contextual_literal(const HostedTypeQuery *q, const Expr *expr, WType expected) {
-    const Expr *digits;
-    int negative;
-    if (!hosted_is_fixed(expected) || !wind_integer_literal(expr, &digits, &negative))
-        return (HostedLiteral){HOSTED_LITERAL_NONE, 0};
-    TokenKind token = expected == WT_I32 ? TK_TYPE_I32 : expected == WT_U32 ? TK_TYPE_U32 : TK_TYPE_U8;
-    int64_t value;
-    if (wind_integer_value(token, digits, negative, &value))
-        return (HostedLiteral){HOSTED_LITERAL_FIXED, value};
-    type_error(q, "integer literal does not fit in `%s`", hosted_type_name(q->types, expected));
-    return (HostedLiteral){HOSTED_LITERAL_ERROR, 0};
-}
-
 HostedLiteral hosted_integer_literal(const HostedTypeQuery *q, const Expr *expr, WType expected) {
-    HostedLiteral literal = contextual_literal(q, expr, expected);
-    if (literal.kind != HOSTED_LITERAL_NONE) return literal;
-    int negative = expr->kind == EX_UNARY && expr->as.unary.op == TK_MINUS;
-    if (negative) {
-        expr = expr->as.unary.e;
-        while (expr->kind == EX_GROUP) expr = expr->as.group.inner;
-    }
-    if (expr->kind != EX_INT) return (HostedLiteral){HOSTED_LITERAL_NONE, 0};
-    if (expr->integer.is_bool)
-        return (HostedLiteral){HOSTED_LITERAL_INT, negative ? -expr->as.ival : expr->as.ival};
+    TypeId type;
     int64_t value;
-    if (wind_integer_value(TK_KW_INT, expr, negative, &value))
-        return (HostedLiteral){HOSTED_LITERAL_INT, value};
-    type_error(q, "integer literal does not fit in `int`");
+    switch (wind_scalar_literal(expr, expected, &type, &value)) {
+        case WIND_LITERAL_NONE: return (HostedLiteral){HOSTED_LITERAL_NONE, 0};
+        case WIND_LITERAL_VALUE: return (HostedLiteral){wind_is_fixed_integer(type) ? HOSTED_LITERAL_FIXED : HOSTED_LITERAL_INT, value};
+        case WIND_LITERAL_RANGE: break;
+    }
+    type_error(q, "integer literal does not fit in `%s`", hosted_type_name(q->types, type));
     return (HostedLiteral){HOSTED_LITERAL_ERROR, 0};
 }
 
-static int is_integer_literal(const Expr *expr) {
-    const Expr *digits;
-    int negative;
-    return wind_integer_literal(expr, &digits, &negative);
-}
-
-static WType binary_result(TokenKind op, WType left, WType right) {
-    if (hosted_wrap_operator(op) && hosted_is_fixed(left)) return left;
-    switch (op) {
-        case TK_EQ: case TK_NEQ: case TK_LT: case TK_GT: case TK_LE: case TK_GE:
-        case TK_AND: case TK_OR: return WT_BOOL;
-        default: break;
-    }
-    if (op == TK_PLUS && (left == WT_STR || right == WT_STR)) return WT_STR;
-    return left == WT_FRAC || right == WT_FRAC ? WT_FRAC : WT_INT;
+static TypeId infer_operand(void *context, const Expr *e, TypeId expected) {
+    return hosted_expr_type(context, e, expected);
 }
 
 HostedBinaryType hosted_binary_type(const HostedTypeQuery *q, const Expr *expr, WType expected) {
     TokenKind op = expr->as.binary.op;
-    const Expr *left = expr->as.binary.l, *right = expr->as.binary.r;
-    int logical = op == TK_AND || op == TK_OR;
-    WType context = hosted_wrap_operator(op) ? expected : WT_UNKNOWN;
     HostedBinaryType result = {WT_ERROR, WT_UNKNOWN, WT_UNKNOWN};
-    if (!logical && is_integer_literal(left) && !is_integer_literal(right)) {
-        result.right = hosted_expr_type(q, right, context);
-        if (result.right == WT_ERROR) return result;
-        result.left = hosted_expr_type(q, left, result.right);
-        if (result.left == WT_ERROR) return result;
-    } else {
-        result.left = hosted_expr_type(q, left, context);
-        if (result.left == WT_ERROR) return result;
-        result.right = hosted_expr_type(q, right, logical ? WT_UNKNOWN : result.left);
-        if (result.right == WT_ERROR) return result;
-    }
-    result.type = binary_result(op, result.left, result.right);
+    HostedTypeQuery query = *q;
+    if (!wind_binary_operands(expr, expected, 0, infer_operand,
+                              &query, &result.left, &result.right)) return result;
+    result.type = wind_binary_type(result.left, result.right, op);
     return result;
 }
 
@@ -245,7 +282,12 @@ static WType scalar_part(VType value) {
 static WType member_type(const HostedTypeQuery *q, const Expr *expr) {
     WType prefix = hosted_names_fixed_prefix(q->types->names, expr);
     if (hosted_is_fixed(prefix)) return scalar_part(hosted_typed_ref(q, expr->as.dot.field, prefix));
-    WType field;
+    HostedSymbol *binding = hosted_names_global((HostedNames *)q->types->names, hosted_global_reference(q, expr));
+    if (binding) return scalar_part(binding->value);
+    WType field, owner;
+    int slot;
+    int structure = hosted_structure_field(q, expr, &field, &slot, &owner);
+    if (structure) return structure > 0 ? field : WT_ERROR;
     int record = hosted_record_field(q, expr, &field);
     if (record < 0) return WT_ERROR;
     if (record) return field;
@@ -265,14 +307,98 @@ WType hosted_scalar_conversion(const char *name) {
     return WT_UNKNOWN;
 }
 
-static WType identifier_call_type(const HostedTypeQuery *q, const char *name) {
+static TypeId infer_overload_leaf(void *context, const Expr *arg, int *null_literal) {
+    const HostedTypeQuery *q = context;
+    VType view = hosted_collection_type(q, arg);
+    if (view.ck == CK_LIST || view.ck == CK_DICT) return hosted_type_id(q->types, view);
+    TypeId type = hosted_expr_type(context, arg, WT_UNKNOWN);
+    *null_literal = type == WT_NULL;
+    return type;
+}
+
+static int resolve_call(const HostedTypeQuery *q, const Expr *call, WindCallableName name, const Stmt **result) {
+    HostedTypeQuery context = *q;
+    WindCallStatus status = wind_choose_call(q->types->program, hosted_names_module(q->types->names),
+        hosted_names_current_function(q->types->names), name, call, infer_overload_leaf, &context, result);
+    if (status == WIND_CALL_BAD_ARGUMENT) return 0;
+    if (status == WIND_CALL_AMBIGUOUS || status == WIND_CALL_NO_MATCH) {
+        type_error(q, status == WIND_CALL_AMBIGUOUS ? "ambiguous overload for '%s'" : "no matching overload for '%s'",
+                   name.name ? name.name : hosted_type_name(q->types, name.owner));
+        return 0;
+    }
+    return 1;
+}
+
+int hosted_resolve_call(const HostedTypeQuery *q, const Expr *call, const char *name, const Stmt **result) {
+    return resolve_call(q, call, (WindCallableName){WT_UNKNOWN, name}, result);
+}
+
+int hosted_resolve_qualified_call(const HostedTypeQuery *q, const Expr *call, const Stmt **result) {
+    char name[1024];
+    *result = NULL;
+    if (!ast_qualified_name(call->as.call.callee, name, sizeof name)) return 1;
+    const char *dot = strchr(name, '.');
+    if (!dot) return 1;
+    const ModuleAlias *alias = hosted_names_alias(q->types->names, name, (size_t)(dot - name));
+    if (!hosted_resolve_call(q, call, name, result)) return 0;
+    if (!alias && !*result) return 1;
+    char owner[1024];
+    memcpy(owner, name, (size_t)(dot - name));
+    owner[dot - name] = '\0';
+    HostedReceiver receiver = hosted_resolve_receiver(q->types->names, q->types->program, owner);
+    if (receiver.value || receiver.binding || !strcmp(owner, "json") || !strcmp(owner, "file") ||
+        !strcmp(owner, "http") || !strcmp(owner, "time") || !strcmp(owner, "terminal")) {
+        type_error(q, "ambiguous qualifier '%s'", owner);
+        return 0;
+    }
+    if (!*result && !wind_find_struct(q->types->program, name, q->source)) {
+        type_error(q, "unknown qualified function '%s'", name); return 0;
+    }
+    return 1;
+}
+
+static int member_prefix_value(void *context, const char *name) {
+    HostedTypeQuery *q = context;
+    HostedReceiver r = hosted_resolve_receiver(q->types->names, q->types->program, name);
+    return r.value || r.binding;
+}
+
+static TypeId member_receiver_type(void *context, const Expr *e) {
+    return hosted_expr_type(context, e, WT_UNKNOWN);
+}
+
+int hosted_resolve_member_call(const HostedTypeQuery *q, const Expr *call, const Stmt **result, WindMemberCall *out) {
+    *result = NULL;
+    HostedTypeQuery context = *q;
+    WindMemberCall member;
+    const Stmt *scope = hosted_names_current_function(q->types->names);
+    unsigned module = hosted_names_module(q->types->names);
+    WindMemberStatus status = wind_member_call(q->types->program, q->source, module, scope, call->as.call.callee,
+                                              member_prefix_value, member_receiver_type, &context, &member);
+    if (status == WIND_MEMBER_NONE) return 1;
+    if (status == WIND_MEMBER_AMBIGUOUS) {
+        type_error(q, member.name.owner != WT_UNKNOWN ? "ambiguous constructor qualifier" : "ambiguous qualifier");
+        return 0;
+    }
+    if (status == WIND_MEMBER_ERROR) return 0;
+    if (member.super_call && member.name.owner == WT_UNKNOWN) { type_error(q, "super requires a base class"); return 0; }
+    if (!resolve_call(q, call, member.name, result)) return 0;
+    if (!*result) { type_error(q, member.receiver ? "unknown structure method '%s'" : "structure '%s' has no constructor",
+                               member.receiver ? member.name.name : hosted_type_name(q->types, member.name.owner)); return 0; }
+    if (out) *out = member;
+    return 1;
+}
+
+static WType identifier_call_type(const HostedTypeQuery *q, const Expr *call, const char *name) {
     const HostedTypes *types = q->types;
+    if (hosted_names_symbol(types->names, name)) return type_error(q, "a variable cannot be called as a function");
     WType conversion = hosted_scalar_conversion(name);
     if (conversion != WT_UNKNOWN) return conversion;
     if (!strcmp(name, "len")) return WT_INT;
     if (!strcmp(name, "to_str")) return WT_STR;
-    const Stmt *func = hosted_names_function(types->names, name);
-    WType result = func ? hosted_base_type(func->as.func.ret) : WT_UNKNOWN;
+    const Stmt *func = call->call_plan.target;
+    if (!func && !hosted_resolve_call(q, call, name, &func)) return WT_ERROR;
+    WType result = func ? func->as.func.result_type : WT_UNKNOWN;
     if (result != WT_UNKNOWN) return result;
     if (hosted_names_value(types->names, name).elem == WT_UNKNOWN) {
         WType cast = hosted_base_type(wind_fixed_integer_type(name));
@@ -330,28 +456,46 @@ static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
 
 WType hosted_expr_type(const HostedTypeQuery *q, const Expr *expr, WType expected) {
     if (!expr) return WT_UNKNOWN;
-    HostedLiteral literal = contextual_literal(q, expr, expected);
-    if (literal.kind == HOSTED_LITERAL_ERROR) return WT_ERROR;
-    if (literal.kind == HOSTED_LITERAL_FIXED) return expected;
+    if (expr->sem_checked) return expr->resolved_type;
+    TypeId literal_type;
+    int64_t ignored;
+    switch (wind_scalar_literal(expr, expected, &literal_type, &ignored)) {
+        case WIND_LITERAL_VALUE: return literal_type;
+        case WIND_LITERAL_RANGE: return type_error(q, "integer literal does not fit in `%s`", hosted_type_name(q->types, literal_type));
+        case WIND_LITERAL_NONE: break;
+    }
     switch (expr->kind) {
         case EX_INT: return expr->integer.is_bool ? WT_BOOL : WT_INT;
         case EX_FRAC: return WT_FRAC;
         case EX_STR: case EX_INTERP: return WT_STR;
         case EX_IDENT: case EX_TYPED:
-            return scalar_part(hosted_collection_type(q, expr));
+            if (expr->kind == EX_IDENT && !strcmp(expr->as.ident, "null") &&
+                !hosted_names_symbol(q->types->names, "null")) return WT_NULL;
+            return hosted_type_id(q->types, hosted_collection_type(q, expr));
         case EX_GROUP: return hosted_expr_type(q, expr->as.group.inner, expected);
         case EX_LIST: return type_error(q, "expected a scalar value, found a list literal");
+        case EX_STRUCT:
+            if (hosted_structure(q->types, expected)) return expected;
+            return type_error(q, "structure literal requires an expected structure type");
         case EX_UNARY: {
             WType type = hosted_expr_type(q, expr->as.unary.e, expected);
-            return type == WT_BOOL ? WT_INT : type;
+            return wind_unary_type(type);
         }
         case EX_BINARY: return hosted_binary_type(q, expr, expected).type;
         case EX_INDEX: return hosted_collection_type(q, expr->as.index.coll).elem;
         case EX_DOT: return member_type(q, expr);
         case EX_CALL: {
             const Expr *callee = expr->as.call.callee;
-            if (callee->kind == EX_DOT) return method_type(q, callee);
-            if (callee->kind == EX_IDENT) return identifier_call_type(q, callee->as.ident);
+            if (expr->call_plan.target) return expr->call_plan.target->as.func.result_type;
+            const Stmt *member;
+            if (!hosted_resolve_member_call(q, expr, &member, NULL)) return WT_ERROR;
+            if (member) return member->as.func.result_type;
+            if (callee->kind == EX_DOT) {
+                const Stmt *function;
+                if (!hosted_resolve_qualified_call(q, expr, &function)) return WT_ERROR;
+                return function ? function->as.func.result_type : method_type(q, callee);
+            }
+            if (callee->kind == EX_IDENT) return identifier_call_type(q, expr, callee->as.ident);
             return WT_UNKNOWN;
         }
         default: return WT_UNKNOWN;

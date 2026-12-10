@@ -33,19 +33,13 @@ int wind_emit_hosted_conversion(FILE *o, const HostedOperandEmitter *ops, const 
     WType target = plan->target, at = plan->operand;
     const Expr *callee = call->as.call.callee;
     const Expr *arg = callee->kind == EX_DOT ? callee->as.dot.obj : call->as.call.args[0];
-    if (hosted_is_fixed(target)) {
-        wind_emit_narrow_start(o, ops, target);
-        ops->emit(o, arg, plan->expected);
-        fputs("))", o);
-        return 1;
-    }
     const char *prefix;
     switch (target) {
         case WT_STR:
-            if (at == WT_STR) { ops->emit(o, arg, WT_UNKNOWN); return 1; }
+            if (at == WT_STR) { ops->emit(o, arg); return 1; }
             if (hosted_is_fixed(at)) {
                 fprintf(o, "wstr_build(\"%s\", (%s long long)(", wind_c_interp_spec(at), at == WT_I32 ? "signed" : "unsigned");
-                ops->emit(o, arg, WT_UNKNOWN);
+                ops->emit(o, arg);
                 fputs("))", o);
                 return 1;
             }
@@ -60,7 +54,7 @@ int wind_emit_hosted_conversion(FILE *o, const HostedOperandEmitter *ops, const 
         default: return 0;
     }
     fputs(prefix, o);
-    ops->emit(o, arg, WT_UNKNOWN);
+    ops->emit(o, arg);
     fputs(target == WT_BOOL ? ")!=0)" : ")", o);
     return 1;
 }
@@ -69,12 +63,12 @@ void wind_emit_hosted_unary(FILE *o, const HostedOperandEmitter *ops, const Expr
     if (hosted_is_fixed(type)) {
         wind_emit_narrow_start(o, ops, type);
         fputs("0U - (uint32_t)(", o);
-        ops->emit(o, operand, type);
+        ops->emit(o, operand);
         fputs(")))", o);
         return;
     }
     fputs(hosted_is_legacy_int(type) ? "_wind_int('-', 0, " : "(-", o);
-    ops->emit(o, operand, WT_UNKNOWN);
+    ops->emit(o, operand);
     fputc(')', o);
 }
 
@@ -84,29 +78,33 @@ void wind_emit_hosted_binary(FILE *o, const HostedOperandEmitter *ops, const Exp
     const Expr *l = e->as.binary.l, *r = e->as.binary.r;
     if ((hosted_is_fixed(type.left) || hosted_is_fixed(type.right)) && op != TK_AND && op != TK_OR) {
         fprintf(o, "({ %s _wind_l = ", ops->ctype(type.left));
-        ops->emit(o, l, type.left);
+        ops->emit(o, l);
         fprintf(o, "; %s _wind_r = ", ops->ctype(type.right));
-        ops->emit(o, r, type.right);
+        ops->emit(o, r);
         fputs("; ", o);
         if (hosted_is_fixed(type.type)) {
             wind_emit_narrow_start(o, ops, type.type);
             fprintf(o, "(uint32_t)_wind_l %s (uint32_t)_wind_r)); })", c);
         } else fprintf(o, "_wind_l %s _wind_r; })", c);
     } else if (op == TK_PLUS && type.type == WT_STR) {
-        fputs("wstr_cat(", o);
-        ops->emit(o, l, WT_UNKNOWN); fputs(", ", o); ops->emit(o, r, WT_UNKNOWN);
-        fputc(')', o);
+        fputs("({ char *wind$l = ", o); ops->emit(o, l);
+        fputs("; char *wind$r = ", o); ops->emit(o, r);
+        fputs("; wstr_cat(wind$l, wind$r); })", o);
     } else if ((op == TK_EQ || op == TK_NEQ) && type.left == WT_STR && type.right == WT_STR) {
-        fputs("(strcmp(", o);
-        ops->emit(o, l, WT_UNKNOWN); fputs(", ", o); ops->emit(o, r, WT_UNKNOWN);
-        fprintf(o, ") %s 0)", c);
+        fputs("({ char *wind$l = ", o); ops->emit(o, l);
+        fputs("; char *wind$r = ", o); ops->emit(o, r);
+        fprintf(o, "; strcmp(wind$l, wind$r) %s 0; })", c);
     } else if ((hosted_wrap_operator(op) || op == TK_SLASH || op == TK_MOD) &&
                hosted_is_legacy_int(type.left) && hosted_is_legacy_int(type.right)) {
-        fputs("({ int _wind_l = ", o); ops->emit(o, l, WT_UNKNOWN);
-        fputs("; int _wind_r = ", o); ops->emit(o, r, WT_UNKNOWN);
+        fputs("({ int _wind_l = ", o); ops->emit(o, l);
+        fputs("; int _wind_r = ", o); ops->emit(o, r);
         fprintf(o, "; _wind_int('%c', _wind_l, _wind_r); })", *c);
+    } else if (op == TK_AND || op == TK_OR) {
+        fputc('(', o); ops->emit(o, l);
+        fprintf(o, " %s ", c); ops->emit(o, r); fputc(')', o);
     } else {
-        fputc('(', o); ops->emit(o, l, WT_UNKNOWN);
-        fprintf(o, " %s ", c); ops->emit(o, r, WT_UNKNOWN); fputc(')', o);
+        fputs("({ __auto_type wind$l = ", o); ops->emit(o, l);
+        fputs("; __auto_type wind$r = ", o); ops->emit(o, r);
+        fprintf(o, "; wind$l %s wind$r; })", c);
     }
 }

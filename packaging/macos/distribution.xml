@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Wind __VERSION__ — DZ-RED</title>
+  <welcome file="welcome.html" mime-type="text/html"/>
+  <license file="LICENSE.txt" mime-type="text/plain"/>
+  <options customize="never" require-scripts="false" hostArchitectures="__ARCH__"/>
+  <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+  <choices-outline><line choice="wind"/></choices-outline>
+  <choice id="wind" title="Wind compiler and runtime" visible="false">
+    <pkg-ref id="io.github.dz-red.wind"/>
+  </choice>
+  <pkg-ref id="io.github.dz-red.wind" version="__VERSION__">wind-core.pkg</pkg-ref>
+</installer-gui-script>
