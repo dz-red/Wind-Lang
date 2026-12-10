@@ -61,16 +61,12 @@ jobs:
         run: |
           python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" gcc --wgc --boehm
           python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" clang --wgc --boehm
-      - name: WindFetch and audited Freestanding objects
+      - name: Audit and run the Freestanding ELF example
         run: |
           root="$PWD"
           wind="$RUNNER_TEMP/Wind stage/bin/wind"
           work=$(mktemp -d)
           cd "$work"
-          for gc in --wgc --boehm; do
-            timeout 60 "$wind" run "$gc" "$root/examples/WindFetch/windfetch.wnd" > fetch.out
-            test -s fetch.out
-          done
           demo="$root/examples/freestanding"
           "$wind" check "$demo/demo.wnd"
           "$wind" --freestanding --emit-c "$demo/demo.wnd" > demo.c
@@ -342,6 +338,16 @@ jobs:
           fi
           WGC_STRESS=1 python3 packaging/smoke.py ./wind "$backend" --wgc --boehm
           sh packaging/ci/smoke-freestanding.sh ./wind
+      - name: Test WindFetch with automatic WindBind
+        if: matrix.mode == 'gcc'
+        run: |
+          root="$PWD"
+          work=$(mktemp -d)
+          cd "$work"
+          for gc in --wgc --boehm; do
+            timeout 60 "$root/wind" run "$gc" "$root/examples/WindFetch/windfetch.wnd" > fetch.out
+            test -s fetch.out
+          done
 
   native-packages:
     needs: linux

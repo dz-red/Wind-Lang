@@ -36,6 +36,11 @@ src/build/cli.o: CPPFLAGS += -DWIND_VERSION='"$(WIND_VERSION)"'
 ifneq ($(strip $(WIND_CLANG_INCLUDE)),)
 src/ffi/cheader.o: CPPFLAGS += -I"$(WIND_CLANG_INCLUDE)"
 endif
+WIND_CLANG_MAJOR := $(patsubst /usr/lib/llvm-%/include,%,$(filter /usr/lib/llvm-%/include,$(WIND_CLANG_INCLUDE)))
+ifneq ($(strip $(WIND_CLANG_MAJOR)),)
+src/ffi/cheader.o: CPPFLAGS += -DWIND_CLANG_MAJOR=$(WIND_CLANG_MAJOR)
+endif
+src/ffi/cheader.o: Makefile
 
 debug: CFLAGS = -g -O0 -Wall -Isrc -MMD -MP
 debug: $(TARGET)
