@@ -80,13 +80,6 @@ jobs:
           docker run "${args[@]}" -e WIND_VERSION -v "$RUNNER_TEMP/recipes:/recipes:ro" \
             -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out" \
             "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" build
-      - name: Install, exercise runtime and WindBind, reinstall and remove
-        env:
-          FAMILY: ${{ matrix.family }}
-        run: |
-          docker run --rm -e WIND_VERSION -v "$RUNNER_TEMP/recipes:/recipes:ro" \
-            -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out:ro" \
-            "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" test
       - name: Record inputs and checksums
         run: |
           cp "$RUNNER_TEMP/image" "$RUNNER_TEMP/packages/BUILD-IMAGE.txt"
@@ -94,6 +87,13 @@ jobs:
           printf '%s\n' "$SOURCE_TAG" > RELEASE-TAG.txt
           sha256sum "$RUNNER_TEMP/upstream/wind-$WIND_VERSION-source.tar.gz" | cut -d ' ' -f1 > SOURCE-SHA256.txt
           sha256sum -- * > SHA256SUMS
+      - name: Install, exercise runtime and WindBind, reinstall and remove
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          docker run --rm -e WIND_VERSION -v "$RUNNER_TEMP/recipes:/recipes:ro" \
+            -v "$RUNNER_TEMP/upstream:/input:ro" -v "$RUNNER_TEMP/packages:/out:ro" \
+            "$(cat "$RUNNER_TEMP/image")" sh /recipes/ci/native.sh "$FAMILY" test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: wind-${{ matrix.target }}
