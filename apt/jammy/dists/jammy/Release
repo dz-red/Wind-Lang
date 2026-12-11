@@ -1,27 +1,27 @@
 Architectures: amd64
 Codename: jammy
 Components: main
-Date: Sat, 05 Dec 2026 19:16:12 +0000
+Date: Fri, 11 Dec 2026 16:21:04 +0000
 Label: Wind
 Origin: Wind
 Suite: jammy
 MD5Sum:
- 7b8abe2624f248e9928d1abb8b3a20a1             1950 main/binary-amd64/Packages
- 9e40677b6ea986a22e10f41f18e35827              873 main/binary-amd64/Packages.gz
- 22c47f4b6001fd8851e24dbf85eb0bf5             3510 main/source/Sources
- b8a29d83432135165abf944b9cac14c0             1449 main/source/Sources.gz
+ a268aa99ff480683b46558b4a55a2e06             2944 main/binary-amd64/Packages
+ 6ed39a04e27709c6d735a2282f84a4ca             1072 main/binary-amd64/Packages.gz
+ cc1b3e38b097a40dfd43a3e38ddcacd7             5265 main/source/Sources
+ 77becd0000e4f06a8c6b3475c27e513f             1998 main/source/Sources.gz
 SHA1:
- ca7f6142505570a5f60369a2165520bc5480e73a             1950 main/binary-amd64/Packages
- e9c5fb2e52737acd3c8a6fb382f8de0eeec2448b              873 main/binary-amd64/Packages.gz
- 27a3bb39e3ad5569a7822634485dc143e1a11f4a             3510 main/source/Sources
- 9600617dd857a346681c4aa5d67da3cb9af558f3             1449 main/source/Sources.gz
+ 8a27f1c15ee63cc1c10c1a7877b2ea8dba3991a1             2944 main/binary-amd64/Packages
+ 53e9eadc4a970330bc4da5891b94fa3de8fb727f             1072 main/binary-amd64/Packages.gz
+ a111e597cf6d87c2a72fbb7447c6de6cbda13256             5265 main/source/Sources
+ 14e8941d6f549b46136f0b2defc7ef9f1e2460ae             1998 main/source/Sources.gz
 SHA256:
- d0b4d6961292614d6fd48d72327756d8eec8db9db37f9b70f69d3e7eda0dcb19             1950 main/binary-amd64/Packages
- 642a7b1045c221c1ceabdf16c6365facb02b1b16abdb7f5d1a67403f8857e67f              873 main/binary-amd64/Packages.gz
- 793f76430eb4b4ef882f3b5cbd3234e302ab040ae3059e9981392391561f2c23             3510 main/source/Sources
- cebbcc0dd5e30ed5282a65a5b7853b9f5029478f6d72c3e508eb01dd391ebaa9             1449 main/source/Sources.gz
+ e652be32bac881c4b9afc1713d0158e272b769ce74614acfadf3bd2f4e101a11             2944 main/binary-amd64/Packages
+ 901576884b8c0d1a8b5108124eebe7cc5ccff15624a2178adfd5c169dda59c1d             1072 main/binary-amd64/Packages.gz
+ 8f54d95f13339cb2b368a6e4a6b8c2e0ce32f2a3b75531c81037cb12651ecf8d             5265 main/source/Sources
+ f81ec2b459c55305ad5a1187c899efa7a870febc8142a59114279b375fb22613             1998 main/source/Sources.gz
 SHA512:
- 6d1453eb2834419a95903b5fe06e37becffac41bdb839b2bb5e72da4435ac12cbb1e0e72c5c116dc54b5e59460c7c0659139281e22e4c6042bc5886eff1cc83f             1950 main/binary-amd64/Packages
- a2cd51d6b7cf98c1fb4f369e6512c82a28dc849ba3079a8a137af5861190377e19159958b310207a4bcb680658d6329ba64fd1b45c6f5a2adf52143e6115db77              873 main/binary-amd64/Packages.gz
- 3501ccb2c873862d034f6be71a88f90cc6b579508bccc4c27e4f289c32e949bbf5033168655800be2f904b25724f719a45294b139fe1b0d0aab84af6ab456f1d             3510 main/source/Sources
- a408b726bbfad93fbd3c3e666f4db9d550b93c61d6d9aa6446fc2ad19f6a10688f9960492c310613ba6b92d434447afcd07ba0d65fd6802e1abdc9253b24e524             1449 main/source/Sources.gz
+ fd699add532423572b55ffa842254bb1f93d43dd48d092dca04967bb63b2c2ae10dcb2bc482949aaeffb4b5fd5bbed5eb42ee8002c097c97d39fce70cdc32d30             2944 main/binary-amd64/Packages
+ 68eb9efc390e9a01aa630ad178ec0463ce733a186f4f2644a2275bd5e67885806e0fa4cb6b0c69ab4731c3a79d6b661960bfcd8af06c8c79595e62951efb60e9             1072 main/binary-amd64/Packages.gz
+ 95e4f31d4742481b9f64ba47c28e5e6a857bc4b1f0d73ac9dd47e3008f0d3ead686064085a3a925479bb857d180f54d56f0de0c28a7a327a8697e9dce48f955b             5265 main/source/Sources
+ a42946b3cc9ae411bc005cb619debcbd2a035184173a470f47b0deb0e5f984a2907634551a789b795a74bd9a383a5bdd097262ddc9887054bb7d1783942833fd             1998 main/source/Sources.gz

@@ -40,3 +40,24 @@ Description: compiler for the Wind programming language
  translates them to C and uses a system C compiler to build native programs.
  The package includes the Hosted runtime, WGC and example C bindings.
 
+Package: wind-lang
+Architecture: amd64
+Version: 3.0.0-1
+Priority: optional
+Section: devel
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Installed-Size: 611
+Depends: libc6 (>= 2.34), gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
+Suggests: clang, libclang-dev, libgc-dev, zlib1g-dev
+Filename: pool/main/w/wind-lang/wind-lang_3.0.0-1_amd64.deb
+Size: 284806
+MD5sum: 31c27860a4d79e56e0765b64a6569bc0
+SHA1: fd5ae9b3d37fafaa7cf6709c504f0ab8f49c6a7b
+SHA256: 95bbc089cbc97e536d2e85dcefa8c78933502e7934c5c61475341a5073378652
+SHA512: 00a2ff3e011013ac1ef422b8225a271a7c80d7e4eda02d2e7005da5d57e9036159856e239f9081a7f9da9ea363e38b5a8986c64a3342edef23edca8ee091feb7
+Homepage: https://github.com/dz-red/Wind-Lang
+Description: compiler for the Wind programming language
+ Wind is a statically typed language. The compiler checks Wind sources,
+ translates them to C and uses a system C compiler to build native programs.
+ The package includes the Hosted runtime, WGC and example C bindings.
+

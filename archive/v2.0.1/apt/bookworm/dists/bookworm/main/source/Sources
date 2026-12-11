@@ -1,0 +1,62 @@
+Package: wind-lang
+Format: 3.0 (quilt)
+Binary: wind-lang
+Architecture: amd64
+Version: 2.0.0-1
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Standards-Version: 4.7.2
+Build-Depends: debhelper-compat (= 13), libclang-dev
+Homepage: https://github.com/dz-red/Wind-Lang
+Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
+Vcs-Git: https://github.com/dz-red/Wind-Lang.git
+Directory: pool/main/w/wind-lang
+Package-List:
+ wind-lang deb devel optional arch=amd64
+Files:
+ 131ef4bfbdf3e73053b99251f12c62a1 994 wind-lang_2.0.0-1.dsc
+ 70d16efdd9a17b9b57c4f2bc2e02ea2a 202542 wind-lang_2.0.0.orig.tar.gz
+ 3fb0740698f7c0d455192bd11378ec8f 2012 wind-lang_2.0.0-1.debian.tar.xz
+Checksums-Sha1:
+ ea5fcc359a1b7437e75d6596fdcda7aca4196117 994 wind-lang_2.0.0-1.dsc
+ 0fe807ad42431e3fa28b08becc87db261b738646 202542 wind-lang_2.0.0.orig.tar.gz
+ 8b6df18fc2293862936245a73a232dd106c1b6a8 2012 wind-lang_2.0.0-1.debian.tar.xz
+Checksums-Sha256:
+ 65f7f05992a547ad88d041a84f7244d23711c526b64e7b1a4c223ceb3b3c0057 994 wind-lang_2.0.0-1.dsc
+ f48291ada6169bbac5e27b901e79da1c6a00c9649edb20d29cd68b0555bb109f 202542 wind-lang_2.0.0.orig.tar.gz
+ 448480ff8152d9c72367b20a724c0d3b53d7d4b2a92bd81451c15330c31cbf23 2012 wind-lang_2.0.0-1.debian.tar.xz
+Checksums-Sha512:
+ 9eb2c7883f9db629a71fd3062fbf9cdd49955f9bfd817bdc62ff9ff06e4f6949f4b207d6a81002750239585b4e17b7948f9ee6b9e11a1fcb3ca3177886a3aca5 994 wind-lang_2.0.0-1.dsc
+ ababa0d47b114fac641ca7ac4924c7aaff649d705cfa2fbfc78661ab548038bdbd091b060fb3d9184d975bfadd02970a69ed5418a20173cc252572f9206edbc6 202542 wind-lang_2.0.0.orig.tar.gz
+ 39252979df3fc94312f95c23eeba74128f22e0a5ee02a300492b0f6264a6a7f79165893e955f9532c1993f669c9a4b18b4d901de3dac59194d8ac5a78e5fb6db 2012 wind-lang_2.0.0-1.debian.tar.xz
+
+Package: wind-lang
+Format: 3.0 (quilt)
+Binary: wind-lang
+Architecture: amd64
+Version: 2.0.1-1
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Standards-Version: 4.7.2
+Build-Depends: debhelper-compat (= 13), libclang-dev
+Homepage: https://github.com/dz-red/Wind-Lang
+Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
+Vcs-Git: https://github.com/dz-red/Wind-Lang.git
+Directory: pool/main/w/wind-lang
+Package-List:
+ wind-lang deb devel optional arch=amd64
+Files:
+ 4788e785ccca76d6a8d2004ca57624c0 994 wind-lang_2.0.1-1.dsc
+ 95ac3c9877334bf362b2da325d17344b 318564 wind-lang_2.0.1.orig.tar.gz
+ b65e152c0ce273b54960bbd789d5ab6e 2092 wind-lang_2.0.1-1.debian.tar.xz
+Checksums-Sha1:
+ f575e96b0b072d4f45c21f55893d9770c940582e 994 wind-lang_2.0.1-1.dsc
+ 5ac21ca221d0057be8333f187ddb2b5fa7496251 318564 wind-lang_2.0.1.orig.tar.gz
+ c205bac4a9210f41a481d40f6c4788402b68b56c 2092 wind-lang_2.0.1-1.debian.tar.xz
+Checksums-Sha256:
+ c910886ba91cac834cdb70683fdcecb4c2297fcb0a652181360d45295468a563 994 wind-lang_2.0.1-1.dsc
+ 46bf26b83537b2f7f320521ea640722573024da516b82311f5c8736129e1c5ea 318564 wind-lang_2.0.1.orig.tar.gz
+ 3fbc102832b39c325d39be69a74d3753343a586b5f4a9eee82c5af0306c66b27 2092 wind-lang_2.0.1-1.debian.tar.xz
+Checksums-Sha512:
+ 6caac1dac850283610125c19eae9685ba2968b2ad02746f503dd643d2832ba7adcd2da0d0a80f4194473d8359d3d8c9aae5425902766fb001f8db0b9c4a46124 994 wind-lang_2.0.1-1.dsc
+ c59ffe60e1f1a7bb0eac5c9f083112943c95df31dbf644f85a418c404a8decc2dbe4e5c37a5139c601b6b11a4c0c1a7155bcad4d5e94c6bd8a5391e95f8b3a01 318564 wind-lang_2.0.1.orig.tar.gz
+ fd3e2e9c6a5c0192bd955335c21312358caf75df06a8dd0f4e9e2b6856eee75431adcb597d2f40ab7d930c63b9084e2fb700e878cec2094e3bdd44c06f5c05cc 2092 wind-lang_2.0.1-1.debian.tar.xz
+

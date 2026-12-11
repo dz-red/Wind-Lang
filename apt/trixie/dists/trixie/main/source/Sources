@@ -60,3 +60,34 @@ Checksums-Sha512:
  c59ffe60e1f1a7bb0eac5c9f083112943c95df31dbf644f85a418c404a8decc2dbe4e5c37a5139c601b6b11a4c0c1a7155bcad4d5e94c6bd8a5391e95f8b3a01 318564 wind-lang_2.0.1.orig.tar.gz
  9a1c1beb5de04b7fa2889ac75179acb8c5ea43db855850704a512c80b247872f93a3c8a6e2c5a37ca6d11aa03dfb275cef855e50c0a1ff6874928b0da065c18d 2088 wind-lang_2.0.1-1.debian.tar.xz
 
+Package: wind-lang
+Format: 3.0 (quilt)
+Binary: wind-lang
+Architecture: amd64
+Version: 3.0.0-1
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Standards-Version: 4.7.2
+Build-Depends: debhelper-compat (= 13), libclang-dev
+Homepage: https://github.com/dz-red/Wind-Lang
+Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
+Vcs-Git: https://github.com/dz-red/Wind-Lang.git
+Directory: pool/main/w/wind-lang
+Package-List:
+ wind-lang deb devel optional arch=amd64
+Files:
+ 8277ed97abcfd2c112410bf04cfa9553 994 wind-lang_3.0.0-1.dsc
+ 7ddecf45eb1b7d4bff2bed0cac29ee74 367315 wind-lang_3.0.0.orig.tar.gz
+ 5072ac332757986897a9c9a28b6bf48a 2140 wind-lang_3.0.0-1.debian.tar.xz
+Checksums-Sha1:
+ f2522529b9cbd0e345f5a671b1bb84c9a0d7e828 994 wind-lang_3.0.0-1.dsc
+ 23a9e14b2ba3856956364e789ed87e9f87f82217 367315 wind-lang_3.0.0.orig.tar.gz
+ e585c09e779c69c98dea155798858969d8f539b8 2140 wind-lang_3.0.0-1.debian.tar.xz
+Checksums-Sha256:
+ b4507de2f4a3ea0d6e2ceb237269c8f73ea390e348eaf98b1da02b4a856c75d0 994 wind-lang_3.0.0-1.dsc
+ 4f5936e57b4db97e6bb57317bf09a76640b615d35d06d07d0c288c2a7cf091c4 367315 wind-lang_3.0.0.orig.tar.gz
+ 7d9ae29248fbaa97929e524e2f9e5f9881d53cb327bb1d370f626f37a1cea40d 2140 wind-lang_3.0.0-1.debian.tar.xz
+Checksums-Sha512:
+ 8011ebf3cf8670a57e2f6111c86e624b66c5768a23bbbf78ea383c934a30ff5ff83987151f67358c297ac0f6b5cee7aba320c58f161dbf396eb7cb70b0fa1606 994 wind-lang_3.0.0-1.dsc
+ 04da656a5e70600e4f2207426ca1d2368316e4cbe32bb954560e5bbdac08f17acc1111e883bfddf1e16bba8e41834902eace903c3966bd8d064792893cb2d1c7 367315 wind-lang_3.0.0.orig.tar.gz
+ c35148fee2091abdce0b179d6ae2bc317acfbfac8782cf4f44e25020db066d28a5ca12455e184f7f832d1d526cf5e98d615ad68a9919b13c7d94a292339662a7 2140 wind-lang_3.0.0-1.debian.tar.xz
+
