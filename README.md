@@ -6,7 +6,7 @@ English | [Русский](README.ru.md)
 
 Wind is a statically typed language with type inference for `var`. Its compiler translates `.wnd` files to C and invokes GCC. Hosted is the default target; on Linux it uses Wind’s garbage collector (WGC) by default.
 
-[Installation](INSTALL.md) · [Package status](packaging/README.md) · [3.0.0 release notes](RELEASE_NOTES.md) · [V2 migration](MIGRATION.md) · [Language reference (Russian)](LANGUAGE.md)
+[Installation](INSTALL.md) · [Package status](packaging/README.md) · [3.0.0 release notes](RELEASE_NOTES.md) · [V2 migration](MIGRATION.md) · [Language reference (Russian)](LANGUAGE.md) · [Contributing](CONTRIBUTING.md)
 
 See [installation and verification](INSTALL.md) for native packages, Windows Setup and portable ZIP, macOS PKG and archives, and the Linux source build.
 
