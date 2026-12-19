@@ -42,7 +42,7 @@ def source_file(name):
     if name in {*DOCS, *LINUX_FILE_TYPES.values(), *WINDOWS_ICONS,
                 f"{FILE_TYPES}/linux/Makefile", f"{FILE_TYPES}/make-icons.sh", f"{FILE_TYPES}/native-archive.sh",
                 "LICENSE", *(f"LICENSES/{file}" for file in LICENSE_FILES),
-                ".gitignore", "CONTRIBUTING.md", "Makefile", "VERSION", "flake.nix", "flake.lock",
+                "CONTRIBUTING.md", "Makefile", "VERSION", "flake.nix", "flake.lock",
                 ".github/workflows/distribution.yml",
                 "packaging/archive.py", "packaging/smoke.py", "packaging/arch/PKGBUILD",
                 ".github/workflows/linux-packaging.yml", ".github/workflows/linux-pages.yml",
