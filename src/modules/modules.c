@@ -27,7 +27,7 @@ const ModuleAlias *wind_module_alias(const Program *p, unsigned owner, const cha
 int wind_expand_alias(const Program *p, unsigned owner, const char *name, char *out, size_t size, unsigned *target) {
     const char *dot = strchr(name, '.');
     const ModuleAlias *a = wind_module_alias(p, owner, name, dot ? (size_t)(dot - name) : strlen(name));
-    if (!a || (!a->member && !dot)) return 0;
+    if (!a || a->native_member || (!a->member && !dot)) return 0;
     int n = a->member ? snprintf(out, size, "%s%s", a->member, dot ? dot : "") : snprintf(out, size, "%s", dot + 1);
     if (n < 0 || (size_t)n >= size) return -1;
     *target = a->target;
@@ -182,6 +182,15 @@ static WpkStatus package_import(HostedModules *m, unsigned scope, const char *na
         snprintf(error->text, sizeof error->text, "Selected package '%s' requires Wind %s", name, package->wind);
         return WPK_ERROR;
     }
+    if (*package->binding && !m->validating_plan && m->target != WIND_TARGET_HOSTED) {
+        snprintf(error->text, sizeof error->text, "Package '%s' requires the Hosted target", name);
+        return WPK_ERROR;
+    }
+    if (package->nartifacts && !wpk_native_artifact(package)) {
+        snprintf(error->text, sizeof error->text,
+                 "Package '%s' has no compatible native archive; run wndpkg install for this target", name);
+        return WPK_ERROR;
+    }
     *found = package;
     unsigned loaded = m->package_ids[package - m->packages.items];
     if (loaded) {
@@ -189,7 +198,8 @@ static WpkStatus package_import(HostedModules *m, unsigned scope, const char *na
         return WPK_OK;
     }
     if (wpk_package_root(&m->packages, package, root, error) != WPK_OK) return WPK_ERROR;
-    WpkStatus status = wpk_source_open(root, package->entry, path, input, error);
+    WpkStatus status = *package->entry ? wpk_source_open(root, package->entry, path, input, error) :
+                                       wpk_binding_open(root, package->binding, path, input, error);
     if (status == WPK_MISSING) {
         snprintf(error->text, sizeof error->text, "Selected package '%s' has no entry file; run wndpkg install with the original snapshot", name);
         return WPK_ERROR;
@@ -202,6 +212,75 @@ static int pure_source(const Program *program, const WindSource *source, WindDia
     wind_diag_emit(diags, &(WindDiagnostic){.code = WD_MODULE, .source = source,
         .message = "Local Pure Wind packages cannot declare C imports or link libraries"});
     return 0;
+}
+
+static int packaged_c_imports(HostedModules *m, unsigned id) {
+    HostedModule *module = &m->modules[id], *scope = &m->modules[module->package_scope];
+    const WpkPackage *package = scope->package;
+    Program *program = module->program;
+    if (!package || !*package->binding) return pure_source(program, module->source, m->diags);
+    if (program->nlinks) {
+        wind_diag_emit(m->diags, &(WindDiagnostic){.code = WD_MODULE, .source = module->source,
+            .message = "Packaged Wind code must declare native libraries through its binding"});
+        return 0;
+    }
+    const char *leaf = strrchr(package->binding, '/');
+    leaf = leaf ? leaf + 1 : package->binding;
+    size_t stem = strlen(leaf) - (sizeof ".windbind" - 1);
+    for (int i = 0; i < program->nc_imports; ++i) {
+        const CImport *import = &program->c_imports[i];
+        if (!strcmp(import->name, package->name) ||
+            (strlen(import->name) == stem && !strncmp(import->name, leaf, stem))) continue;
+        wind_diag_emit(m->diags, &(WindDiagnostic){.code = WD_MODULE, .source = import->source,
+            .primary = import->range, .message = "Packaged C import must name its own binding; use package dependencies explicitly"});
+        return 0;
+    }
+    for (int i = 0; i < program->nc_imports; ++i) free(program->c_imports[i].name);
+    program->nc_imports = 0;
+    if (scope != module) return 1;
+
+    const WindSource *source = module->source;
+    if (*package->entry) {
+        char path[WPK_PATH];
+        WpkError error;
+        FILE *stream;
+        WpkStatus status = wpk_binding_open(scope->package_root, package->binding, path, &stream, &error);
+        if (status != WPK_OK) {
+            wind_diag_emit(m->diags, &(WindDiagnostic){.code = WD_MODULE, .source = source,
+                .message = status == WPK_MISSING ? "Installed package binding is missing" : error.text});
+            return 0;
+        }
+        source = wind_source_read(m->diags, path, stream);
+        fclose(stream);
+        if (!source) return 0;
+    }
+    if (!ast_add_c_import(program, package->name, source, (WindRange){0})) return 0;
+    CImport *import = &program->c_imports[0];
+    import->package_module = id;
+    import->package_local_name = malloc(stem + 1);
+    if (!import->package_local_name) { perror("allocate binding name"); exit(1); }
+    memcpy(import->package_local_name, leaf, stem);
+    import->package_local_name[stem] = '\0';
+    import->binding = wind_c_parse_binding(import->name, source, m->diags);
+    if (!import->binding) return 0;
+    const WpkArtifact *artifact = wpk_native_artifact(package);
+    if (!artifact) return 1;
+    char archive[WPK_PATH], header[WPK_PATH];
+    FILE *stream;
+    WpkError error;
+    WpkStatus status = wpk_artifact_open(scope->package_root, artifact, archive, &stream, &error);
+    if (status == WPK_OK) {
+        fclose(stream);
+        status = wpk_native_header_open(scope->package_root, import->binding->header, header, &stream, &error);
+        if (status == WPK_OK) fclose(stream);
+    }
+    if (status != WPK_OK || strpbrk(header, "\"\\\n\r")) {
+        wind_diag_emit(m->diags, &(WindDiagnostic){.code = WD_MODULE, .source = source,
+            .message = status == WPK_ERROR ? error.text : "Missing archive or unsafe header for native package"});
+        return 0;
+    }
+    wind_c_package_files(import->binding, header, archive);
+    return 1;
 }
 
 /* DFS with stable numeric IDs, preserving the previous postorder and cycle handling. */
@@ -285,12 +364,14 @@ static int hosted_discover(HostedModules *m) {
             .package = package});
         if (package) m->package_ids[package - m->packages.items] = id;
         index_module(m, id);
-        int ntok;
-        Token *tokens = wind_lex(src->text, &ntok);
-        int ok = wind_parse(tokens, ntok, sub, m->diags, src, m->target);
-        wind_tokens_free(tokens, ntok);
-        if (!ok) return 0;
-        if ((private_root || package_root) && !pure_source(sub, src, m->diags)) return 0;
+        if (!package || *package->entry) {
+            int ntok;
+            Token *tokens = wind_lex(src->text, &ntok);
+            int ok = wind_parse(tokens, ntok, sub, m->diags, src, m->target);
+            wind_tokens_free(tokens, ntok);
+            if (!ok) return 0;
+        }
+        if ((private_root || package_root) && !packaged_c_imports(m, id)) return 0;
         if (sub->target.mode != WIND_TARGET_UNSPECIFIED) {
             wind_diag_emit(m->diags, &(WindDiagnostic){
                 .code = WD_TARGET_MODE, .source = src, .primary = sub->target.range,
@@ -302,6 +383,23 @@ static int hosted_discover(HostedModules *m) {
             !wind_check_freestanding_unit(sub, src, m->diags, 1) :
             !wind_check_hosted_imported_unit(sub, m->diags))) return 0;
     }
+}
+
+static int add_module_alias(Program *entry, unsigned owner, unsigned target, const char *name,
+                            const char *member, int native_member) {
+    const ModuleAlias *previous = wind_module_alias(entry, owner, name, strlen(name));
+    if (previous)
+        return previous->target == target && previous->native_member == native_member &&
+               (!!previous->member == !!member) && (!member || !strcmp(previous->member, member));
+    int index = entry->naliases;
+    ModuleAlias *items = realloc(entry->aliases, (size_t)(index + 1) * sizeof *items);
+    char *copy = malloc(strlen(name) + 1);
+    char *member_copy = member ? malloc(strlen(member) + 1) : NULL;
+    if (!items || !copy || (member && !member_copy)) { perror("allocate module alias"); exit(1); }
+    entry->aliases = items;
+    if (member) strcpy(member_copy, member);
+    entry->aliases[entry->naliases++] = (ModuleAlias){strcpy(copy, name), member_copy, owner, target, native_member};
+    return 1;
 }
 
 static int hosted_bind_imports(HostedModules *m) {
@@ -327,10 +425,17 @@ static int hosted_bind_imports(HostedModules *m) {
     for (unsigned id = 0; id < m->count; id++) {
         HostedModule *owner = &m->modules[id];
         uint64_t caller = UINT64_C(1) << id;
+        Program *scope = m->modules[owner->package_scope].program;
+        for (int i = 0; i < scope->nc_imports; ++i)
+            if (scope->c_imports[i].package_module) {
+                scope->c_imports[i].hosted_visible |= caller;
+                scope->c_imports[i].package_visible |= caller;
+            }
         for (int i = 0; i < owner->program->nimports; i++) {
             const Import *im = &owner->program->imports[i];
             unsigned target = owner->imports[i];
             Program *dep = m->modules[target].program;
+            int native_alias = 0;
             for (int j = 0; j < im->nnames; j++) {
                 int found = 0;
                 for (int k = 0; k < dep->body.n; k++) {
@@ -341,30 +446,27 @@ static int hosted_bind_imports(HostedModules *m) {
                 for (int k = 0; k < dep->nstructures; k++)
                     if (namespace_member(im->names[j], dep->structures[k].name)) found = 1;
                 if (found) continue;
+                if (dep->nc_imports && dep->c_imports[0].package_module) {
+                    unsigned before = m->diags->count;
+                    const WindCFunction *function = wind_c_resolve(dep->c_imports[0].binding, im->names[j],
+                                                                  m->diags, owner->source, im->range);
+                    if (function) {
+                        const char *name = im->alias ? im->alias : im->names[j];
+                        if (!add_module_alias(entry, id, target, name, im->names[j], 1))
+                            return hosted_import_error(m, owner, im, "conflicting module alias");
+                        native_alias = im->alias != NULL;
+                        continue;
+                    }
+                    if (m->diags->count != before) return 0;
+                }
                 char error[256];
                 snprintf(error, sizeof error, "module '%.80s' has no function '%.120s'", im->module, im->names[j]);
                 return hosted_import_error(m, owner, im, error);
             }
             if (im->alias) {
                 const char *member = im->nnames ? im->names[0] : NULL;
-                int j = 0;
-                for (; j < entry->naliases; j++) {
-                    const ModuleAlias *alias = &entry->aliases[j];
-                    if (alias->owner != id || strcmp(alias->name, im->alias)) continue;
-                    if (alias->target != target || (!!alias->member != !!member) ||
-                        (member && strcmp(alias->member, member)))
-                        return hosted_import_error(m, owner, im, "conflicting module alias");
-                    break;
-                }
-                if (j == entry->naliases) {
-                    ModuleAlias *items = realloc(entry->aliases, (size_t)(j + 1) * sizeof *items);
-                    char *name = malloc(strlen(im->alias) + 1);
-                    char *copy = member ? malloc(strlen(member) + 1) : NULL;
-                    if (!items || !name || (member && !copy)) { perror("allocate module alias"); exit(1); }
-                    entry->aliases = items;
-                    if (copy) strcpy(copy, member);
-                    entry->aliases[entry->naliases++] = (ModuleAlias){strcpy(name, im->alias), copy, id, target};
-                }
+                if (!native_alias && !add_module_alias(entry, id, target, im->alias, member, 0))
+                    return hosted_import_error(m, owner, im, "conflicting module alias");
                 continue;
             }
             for (int j = 0; j < dep->body.n; j++) {
@@ -396,8 +498,13 @@ static int hosted_merge(HostedModules *m) {
             sub->nstructures = 0;
         }
         for (int i = 0; i < sub->nc_imports; i++) {
-            const CImport *im = &sub->c_imports[i];
-            if (!ast_add_c_import(prog, im->name, im->source, im->range)) {
+            CImport *im = &sub->c_imports[i];
+            if (im->package_module && prog->nc_imports < WIND_MAX_C_IMPORTS) {
+                prog->c_imports[prog->nc_imports++] = *im;
+                *im = (CImport){0};
+                continue;
+            }
+            if (im->package_module || !ast_add_c_import(prog, im->name, im->source, im->range)) {
                 wind_diag_emit(m->diags, &(WindDiagnostic){
                     .code = WD_MODULE, .source = im->source, .primary = im->range,
                     .message = "too many C imports across Hosted modules"
@@ -405,7 +512,7 @@ static int hosted_merge(HostedModules *m) {
                 return 0;
             }
             for (int j = 0; j < prog->nc_imports; j++)
-                if (!strcmp(prog->c_imports[j].name, im->name))
+                if (!prog->c_imports[j].package_module && !strcmp(prog->c_imports[j].name, im->name))
                     prog->c_imports[j].hosted_visible |= im->hosted_visible;
         }
         for (int i = 0; i < sub->nlinks; i++) {
@@ -543,6 +650,25 @@ int wind_validate_package(const char *root, const char *entry, int check_imports
         fprintf(stderr, "wind: %s\n", error.text);
         ok = 0;
     }
+    return !ok;
+}
+
+int wind_binding_requirements(const char *root, const char *entry) {
+    char path[WPK_PATH];
+    WpkError error;
+    FILE *stream;
+    WpkStatus status = wpk_binding_open(root, entry, path, &stream, &error);
+    if (status != WPK_OK) {
+        fprintf(stderr, "wind: %s\n", status == WPK_MISSING ? "Package binding is missing" : error.text);
+        return 1;
+    }
+    WindDiagnostics diags = {0};
+    WindSource *source = wind_source_read(&diags, path, stream);
+    fclose(stream);
+    const WindCModule *binding = source ? wind_c_parse_binding("package", source, &diags) : NULL;
+    int ok = binding && printf("%s\n%s\n", binding->header, binding->library) > 0;
+    wind_c_free(binding);
+    wind_diag_free(&diags);
     return !ok;
 }
 

@@ -65,6 +65,7 @@ typedef struct {
 
 typedef struct {
     const char *name, *header, *library;
+    const char *package_header, *package_archive;
     const char *runtime_header, *runtime_source;
     const WindCFunction *functions;
     const WindSource *source;
@@ -84,7 +85,9 @@ const char *wind_c_resource_name(const WindCResource *resource);
 const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
                                    WindDiagnostics *diags, const WindSource *source, WindRange range);
 const WindCModule *wind_c_load(const char *name, const WindSource *entry,
-                               const WindSource *source, WindRange range, WindDiagnostics *diags);
+                                const WindSource *source, WindRange range, WindDiagnostics *diags);
+const WindCModule *wind_c_parse_binding(const char *name, const WindSource *source, WindDiagnostics *diags);
+void wind_c_package_files(const WindCModule *module, const char *header, const char *archive);
 void wind_c_free(const WindCModule *module);
 void wind_c_emit_header(FILE *out, const WindCModule *module, int import_index);
 void wind_c_emit_checks(FILE *out, const WindCModule *module, int import_index);

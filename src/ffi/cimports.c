@@ -77,7 +77,9 @@ static const char *c_type(TokenKind type) {
 }
 
 void wind_c_emit_header(FILE *out, const WindCModule *module, int import_index) {
-    fprintf(out, "#line 1 \"wind-ffi-header-%d\"\n#include <%s>\n", import_index, module->header);
+    fprintf(out, "#line 1 \"wind-ffi-header-%d\"\n", import_index);
+    if (module->package_header) fprintf(out, "#include \"%s\"\n", module->package_header);
+    else fprintf(out, "#include <%s>\n", module->header);
     if (module->runtime_header) fprintf(out, "#include \"%s\"\n", module->runtime_header);
     fputs("#line 1 \"output_ast.c\"\n", out);
 }
@@ -243,7 +245,9 @@ const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
     WindCModule *loaded = (WindCModule *)module;
     char message[384], suggestion[256], detail[384] = {0};
     if (!loaded->parsed_header) {
-        WindCHeaderStatus status = wind_cheader_open(module->header, &loaded->parsed_header, detail, sizeof detail);
+        const char *header = module->package_header ? module->package_header : module->header;
+        WindCHeaderStatus status = wind_cheader_open(header, module->package_header != NULL,
+                                                     &loaded->parsed_header, detail, sizeof detail);
         if (status != C_HEADER_OK) {
             const char *reason = status == C_HEADER_UNAVAILABLE ? "automatic bindings require libclang" :
                 status == C_HEADER_NOT_FOUND ? "C header not found" : "cannot read C declarations";
@@ -409,7 +413,15 @@ void wind_c_free(const WindCModule *module) {
     free((void *)module->functions);
     free((void *)module->header);
     free((void *)module->library);
+    free((void *)module->package_header);
+    free((void *)module->package_archive);
     free((void *)module);
+}
+
+void wind_c_package_files(const WindCModule *module, const char *header, const char *archive) {
+    WindCModule *binding = (WindCModule *)module;
+    binding->package_header = copy_n(header, strlen(header));
+    binding->package_archive = copy_n(archive, strlen(archive));
 }
 
 typedef struct {
@@ -626,7 +638,7 @@ static int parse_ownership(BindingParser *p, WindCModule *module, OwnershipKind 
     return 1;
 }
 
-static const WindCModule *parse_binding(const char *name, const WindSource *source, WindDiagnostics *diags) {
+const WindCModule *wind_c_parse_binding(const char *name, const WindSource *source, WindDiagnostics *diags) {
     WindCModule *m = checked(calloc(1, sizeof *m));
     m->name = name;
     m->source = source;
@@ -719,7 +731,7 @@ const WindCModule *wind_c_load(const char *name, const WindSource *entry,
         found = 1;
         WindSource *binding = f ? wind_source_read(diags, paths[i], f) : NULL;
         if (f) fclose(f);
-        if (binding) module = parse_binding(name, binding, diags);
+        if (binding) module = wind_c_parse_binding(name, binding, diags);
         else wind_diag_emit(diags, &(WindDiagnostic){
             .code = WD_C_BINDING, .source = source, .primary = range,
             .message = "cannot read C binding", .note = paths[i]

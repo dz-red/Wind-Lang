@@ -139,28 +139,72 @@ static int index_deps(const cJSON *item, WpkPackage *package, const char *id) {
     return 1;
 }
 
+static int index_artifacts(const cJSON *item, WpkPackage *package) {
+    const cJSON *array = cJSON_GetObjectItemCaseSensitive(item, "artifact");
+    if (!array) return 1;
+    int count = cJSON_GetArraySize(array);
+    if (!*package->binding || !cJSON_IsArray(array) || count < 1 || count > WPK_MAX_ARTIFACTS) return 0;
+    const char *const fields[] = {"target", "path", "sha256"};
+    const cJSON *value;
+    cJSON_ArrayForEach(value, array) {
+        WpkArtifact *artifact = &package->artifacts[package->nartifacts++];
+        const char *target = limited_string(value, "target", sizeof artifact->target);
+        const char *path = limited_string(value, "path", sizeof artifact->path);
+        const char *digest = limited_string(value, "sha256", sizeof artifact->digest);
+        if (!KEYS(value, fields) || !target || !path || !digest) return 0;
+        strcpy(artifact->target, target);
+        strcpy(artifact->path, path);
+        strcpy(artifact->digest, digest);
+        if (!wpk_artifact_valid(artifact) || !strncmp(artifact->path, "lib/wndpkg-", sizeof "lib/wndpkg-" - 1)) return 0;
+    }
+    qsort(package->artifacts, package->nartifacts, sizeof package->artifacts[0], wpk_artifact_compare);
+    for (size_t i = 1; i < package->nartifacts; ++i)
+        if (!wpk_artifact_compare(&package->artifacts[i - 1], &package->artifacts[i])) return 0;
+    return 1;
+}
+
+static int index_build(const cJSON *item, WpkPackage *package) {
+    const cJSON *build = cJSON_GetObjectItemCaseSensitive(item, "build");
+    if (!build) return 1;
+    const char *const fields[] = {"system", "output"};
+    const char *system = limited_string(build, "system", sizeof package->build.system);
+    const char *output = limited_string(build, "output", sizeof package->build.output);
+    if (!*package->binding || !KEYS(build, fields) || !system || !output) return 0;
+    strcpy(package->build.system, system);
+    strcpy(package->build.output, output);
+    return wpk_build_valid(&package->build);
+}
+
 static int parse_remote(const cJSON *item, const Registry *registry, WpkRemote *remote) {
-    const char *const allowed[] = {"name", "version", "entry", "wind", "dependencies", "archive", "sha256", "snapshot", "target"};
+    const char *const allowed[] = {"name", "version", "entry", "wind", "dependencies", "archive", "sha256", "snapshot", "target",
+                                   "binding", "artifact", "build"};
     if (!KEYS(item, allowed)) return 0;
     const char *name = limited_string(item, "name", WPK_NAME), *version = limited_string(item, "version", WPK_VERSION);
     const char *entry = limited_string(item, "entry", WPK_PATH), *target = string(item, "target");
+    const char *binding = limited_string(item, "binding", WPK_PATH);
     const char *archive = limited_string(item, "archive", WPK_REMOTE_URL), *sha = string(item, "sha256");
     const char *snapshot = string(item, "snapshot"), *wind = limited_string(item, "wind", WPK_RANGE);
     if (!name || !wpk_package_name(name) || !version || !wpk_semver_valid(version) ||
-        !entry || !wpk_entry_path(entry) || !target || strcmp(target, "any") ||
+        (!entry && (!binding || cJSON_GetObjectItemCaseSensitive(item, "entry"))) ||
+        (entry && !wpk_entry_path(entry)) ||
+        (binding ? !wpk_binding_path(binding) : cJSON_GetObjectItemCaseSensitive(item, "binding") != NULL) ||
+        !target ||
         !archive || !wpk_https_url(archive) || !sha || !wpk_digest_valid(sha) || !snapshot || !wpk_digest_valid(snapshot) ||
         (cJSON_GetObjectItemCaseSensitive(item, "wind") && (!wind || strchr(wind, ':') || !wpk_requirement_valid(wind))))
         return 0;
     WpkPackage *p = &remote->package;
     strcpy(p->name, name);
     strcpy(p->version, version);
-    strcpy(p->entry, entry);
+    if (entry) strcpy(p->entry, entry);
+    if (binding) strcpy(p->binding, binding);
     strcpy(p->digest, snapshot);
     if (wind) strcpy(p->wind, wind);
     strcpy(remote->archive_url, archive);
     strcpy(remote->archive_digest, sha);
     snprintf(p->source, sizeof p->source, "registry:%s:sha256:%s", registry->id, sha);
-    return index_deps(item, p, registry->id);
+    return index_artifacts(item, p) && index_build(item, p) &&
+           !strcmp(target, p->nartifacts || *p->build.system ? "native" : binding ? "system" : "any") &&
+           index_deps(item, p, registry->id);
 }
 
 static int json_profile(const unsigned char *data, size_t size) {
@@ -398,8 +442,13 @@ WpkStatus wpk_remote_collect(const char *store, const WpkNames *sources, WpkRemo
 }
 
 const WpkRemote *wpk_remote_find(const WpkRemotes *remotes, const WpkPackage *package) {
-    for (size_t i = 0; i < remotes->count; ++i)
-        if (!wpk_identity_compare(&remotes->items[i].package, package)) return &remotes->items[i];
+    for (size_t i = 0; i < remotes->count; ++i) {
+        const WpkPackage *candidate = &remotes->items[i].package;
+        if (!wpk_identity_compare(candidate, package) ||
+            (*package->build.source && !strcmp(candidate->digest, package->build.source) &&
+             !strcmp(candidate->source, package->source) && !strcmp(candidate->name, package->name) &&
+             !strcmp(candidate->version, package->version))) return &remotes->items[i];
+    }
     return NULL;
 }
 

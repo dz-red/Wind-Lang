@@ -21,9 +21,25 @@ from tempfile import TemporaryDirectory
 
 def snapshot(files):
     digest = hashlib.sha256(b"wndpkg-local-snapshot-v1\0")
-    for name, body in sorted(files.items()):
-        key = name.encode("ascii")
-        digest.update(b"F" + len(key).to_bytes(2, "big") + key + hashlib.sha256(body).digest())
+    tree = {}
+    for name, body in files.items():
+        parts = name.split("/")
+        directory = tree
+        for part in parts[:-1]:
+            directory = directory.setdefault(part, {})
+        directory[parts[-1]] = body
+
+    def visit(directory, prefix=""):
+        for name, body in sorted(directory.items()):
+            path = prefix + name
+            key = path.encode("ascii")
+            if isinstance(body, dict):
+                digest.update(b"D" + len(key).to_bytes(2, "big") + key)
+                visit(body, path + "/")
+            else:
+                digest.update(b"F" + len(key).to_bytes(2, "big") + key + hashlib.sha256(body).digest())
+
+    visit(tree)
     return digest.hexdigest()
 
 
@@ -55,6 +71,7 @@ def main():
     parser.add_argument("wndpkg", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--cc", default="gcc")
     parser.add_argument("--isolate-offline", action="store_true", help="Run offline CLI commands in a network namespace")
+    parser.add_argument("--native-build", action="store_true", help="Build a signed native source fixture using bubblewrap")
     options = parser.parse_args()
     with TemporaryDirectory(prefix="wndpkg stage3 ") as tmp:
         work = Path(tmp).resolve()
@@ -203,6 +220,29 @@ def main():
                           snapshot=snapshot({"sample.wnd": body, "wind.toml": manifest}))
 
             items = [app, dep, traversal, symlink, collision, bad_hash, bad_snapshot, unavailable, forged]
+            native = None
+            if options.native_build:
+                name = "signed_native"
+                archive = public / (name + ".tar.gz")
+                files = {
+                    "wind.toml": (
+                        f'schema = 1\n[package]\nname = "{name}"\nversion = "1.0.0"\ntype = "native"\n'
+                        '[build]\nsystem = "make"\noutput = "libscaled.a"\n'
+                    ).encode(),
+                    name + ".windbind": b'header <scaled.h>\nlink "scaled"\nfunc scale(int.value) -> int = scale\n',
+                    "include/scaled.h": b"int scale(int value);\n",
+                    "scaled.c": b"int scale(int value) { return value * 2; }\n",
+                    "Makefile": b"all:\n\t$(CC) -c /source/scaled.c -o scaled.o\n\tar rcs libscaled.a scaled.o\n",
+                }
+                with tarfile.open(archive, "w:gz") as tar:
+                    for file, body in files.items():
+                        member = tarfile.TarInfo(file)
+                        member.size = len(body)
+                        tar.addfile(member, io.BytesIO(body))
+                native = dict(name=name, version="1.0.0", target="native", binding=name + ".windbind",
+                              build=dict(system="make", output="libscaled.a"), archive=base + "/" + archive.name,
+                              sha256=hashlib.sha256(archive.read_bytes()).hexdigest(), snapshot=snapshot(files))
+                items.append(native)
             index = public / "fixture/index.json"
             original = sign(index, items, 4)
             pkg("registry", "add", "fixture", base + "/fixture", key, "4")
@@ -218,6 +258,21 @@ def main():
             pkg("sync", "fixture")
             assert "fixture/answer@1.0.0" in pkg("search", "ans", "--registry", "fixture").stdout
             assert app["snapshot"] in pkg("info", "answer", "--registry", "fixture").stdout
+            if native:
+                compiled = project("compiled-native")
+                pkg("install", "--local", "--registry", "fixture", native["name"], cwd=compiled)
+                lock_content = (compiled / "wind.lock").read_bytes()
+                installed = tomllib.loads(lock_content.decode())["package"][0]
+                assert installed["build"]["source"] == native["snapshot"]
+                assert installed["sha256"] != native["snapshot"]
+                (compiled / "main.wnd").write_text(
+                    "use signed_native\nterminal.paste -> signed_native.scale(21)\n", encoding="utf-8")
+                run(compiled, "42")
+                shutil.rmtree(store / "objects" / "sha256" / installed["sha256"])
+                seen = len(requests)
+                pkg("install", "--local", "--offline", "--registry", "fixture", native["name"], cwd=compiled)
+                assert len(requests) == seen and (compiled / "wind.lock").read_bytes() == lock_content
+                run(compiled, "42")
 
             signed_state = (store / "registries/fixture/trust").read_bytes()
             sign(index, items, 5)

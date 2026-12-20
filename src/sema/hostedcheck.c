@@ -68,7 +68,8 @@ int hosted_check_binding_call(const HostedTypeQuery *q, const HostedNames *names
                               const Expr *call, const WindCFunction *binding, int in_try, HostedBindingPlan *plan) {
     const Expr *callee = call->as.call.callee;
     char name[160], message[256];
-    snprintf(name, sizeof name, "%.70s.%.70s", callee->as.dot.obj->as.ident, binding->name);
+    if (callee->kind == EX_DOT) snprintf(name, sizeof name, "%.70s.%.70s", callee->as.dot.obj->as.ident, binding->name);
+    else snprintf(name, sizeof name, "%.150s", callee->as.ident);
     *plan = (HostedBindingPlan){0};
     plan->result_type = hosted_c_value_type(q, binding->result, binding->result_record, binding->result_resource);
     if (plan->result_type == WT_ERROR) return 0;

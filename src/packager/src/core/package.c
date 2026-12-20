@@ -18,9 +18,10 @@ int wpk_package_name(const char *name) {
     return 1;
 }
 
-int wpk_entry_path(const char *path) {
-    size_t n = strlen(path);
-    if (n <= 4 || n >= WPK_PATH || strcmp(path + n - 4, ".wnd")) return 0;
+static int member_path(const char *path, const char *suffix) {
+    size_t n = strlen(path), length = strlen(suffix);
+    if (n <= length || n >= WPK_PATH || strcmp(path + n - length, suffix)) return 0;
+    if (path[n - 1] == '/') return 0;
     while (*path) {
         size_t length = strcspn(path, "/");
         char component[256];
@@ -34,6 +35,10 @@ int wpk_entry_path(const char *path) {
     }
     return 1;
 }
+
+int wpk_entry_path(const char *path) { return member_path(path, ".wnd"); }
+
+int wpk_binding_path(const char *path) { return member_path(path, ".windbind"); }
 
 static int copy_path(char out[WPK_PATH], const char *value) {
     if (!value || strlen(value) >= WPK_PATH) return 0;
@@ -172,15 +177,34 @@ static WpkStatus source_member(const WpkDir *dir, const char *entry, FILE **stre
     return wpk_error(error, "Unsafe Wind package path: %s", name);
 }
 
-WpkStatus wpk_source_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error) {
+static WpkStatus open_member(const char *root, const char *entry, char path[WPK_PATH], FILE **stream,
+                             int valid, WpkError *error) {
     *stream = NULL;
-    if (!wpk_entry_path(entry) || !wpk_join(path, root, entry))
+    if (!valid || !wpk_join(path, root, entry))
         return wpk_error(error, "Invalid Wind package entry: %s", entry);
     WpkDir dir;
     if (wpk_dir_open(root, &dir, error) != WPK_OK) return WPK_ERROR;
     WpkStatus status = source_member(&dir, entry, stream, error, 0);
     wpk_dir_close(&dir);
     return status;
+}
+
+WpkStatus wpk_source_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error) {
+    return open_member(root, entry, path, stream, wpk_entry_path(entry), error);
+}
+
+WpkStatus wpk_binding_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error) {
+    return open_member(root, entry, path, stream, wpk_binding_path(entry), error);
+}
+
+WpkStatus wpk_native_header_open(const char *root, const char *header, char path[WPK_PATH], FILE **stream, WpkError *error) {
+    char entry[WPK_PATH];
+    int joined = wpk_join(entry, "include", header);
+    return open_member(root, joined ? entry : header, path, stream, joined && member_path(entry, ""), error);
+}
+
+WpkStatus wpk_artifact_member_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error) {
+    return open_member(root, entry, path, stream, member_path(entry, ".a"), error);
 }
 
 WpkStatus wpk_source_path(const char *root, const char *entry, char path[WPK_PATH], WpkError *error) {

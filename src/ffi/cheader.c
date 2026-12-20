@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "ffi/cheader.h"
+#include "build/platform.h"
 
 #if defined(__linux__) && __has_include(<clang-c/Index.h>) && !defined(WIND_NO_CLANG)
 #include <clang-c/Index.h>
@@ -117,13 +118,17 @@ static int resource_dir(char *out, size_t cap) {
     return 0;
 }
 
-WindCHeaderStatus wind_cheader_open(const char *header, WindCHeader **out, char *detail, size_t cap) {
+WindCHeaderStatus wind_cheader_open(const char *header, int local, WindCHeader **out, char *detail, size_t cap) {
     if (!load_clang()) return C_HEADER_UNAVAILABLE;
     WindCHeader *parsed = calloc(1, sizeof *parsed);
     if (!parsed) return C_HEADER_INVALID;
     parsed->index = api.createIndex(1, 0);
-    char text[272];
-    int len = snprintf(text, sizeof text, "#include <%s>\n", header);
+    char text[WIND_PATH_CAP + 16];
+    int len = snprintf(text, sizeof text, local ? "#include \"%s\"\n" : "#include <%s>\n", header);
+    if (len < 0 || (size_t)len >= sizeof text) {
+        wind_cheader_free(parsed);
+        return C_HEADER_INVALID;
+    }
     char resources[512];
     const char *args[] = {"-x", "c", "-std=gnu11", "-resource-dir", resources};
     int nargs = resource_dir(resources, sizeof resources) ? 5 : 3;
@@ -360,7 +365,8 @@ WindCHeaderStatus wind_cheader_function(WindCHeader *header, const char *name, W
     return lookup.status;
 }
 #else
-WindCHeaderStatus wind_cheader_open(const char *header, WindCHeader **out, char *detail, size_t cap) {
+WindCHeaderStatus wind_cheader_open(const char *header, int local, WindCHeader **out, char *detail, size_t cap) {
+    (void)local;
     (void)header; (void)out;
     snprintf(detail, cap, "This Wind build does not include header discovery.");
     return C_HEADER_UNAVAILABLE;

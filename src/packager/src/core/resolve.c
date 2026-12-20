@@ -112,10 +112,11 @@ static int solve(Search *search, size_t depth) {
         return 1;
     }
     const char *name = search->candidates[next].package->name;
-    report(search, depth * 2, "No local candidate for '%s' is compatible with this Wind version", name);
+    report(search, depth * 2, "No local candidate for '%s' is compatible with this Wind version and native target", name);
     for (size_t i = next; i < search->count && !strcmp(name, search->candidates[i].package->name); ++i) {
         const WpkPackage *candidate = search->candidates[i].package;
         if (*candidate->wind && !wpk_requirement_matches(candidate->wind, search->wind_version, NULL)) continue;
+        if (candidate->nartifacts && !wpk_native_artifact(candidate) && !*candidate->build.system) continue;
         search->chosen[next] = candidate;
         if (solve(search, depth + 1)) return 1;
         search->chosen[next] = NULL;

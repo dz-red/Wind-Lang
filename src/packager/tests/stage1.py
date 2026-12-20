@@ -189,7 +189,8 @@ def main():
             (bad / "hardlink.wnd").unlink()
             assert lock.read_bytes() == unchanged
         write(bad / "bad.windbind", 'header <stdlib.h>\nlink "m"\n')
-        assert "Native and Hybrid" in install(bad, cwd=project, status=1).stderr
+        write(bad / "wind.toml", 'schema = 1\n[package]\nname = "bad"\ntype = "pure"\n')
+        assert "Pure Wind snapshots cannot contain WindBind" in install(bad, cwd=project, status=1).stderr
         assert lock.read_bytes() == unchanged
 
         rejected = work / "rejected"

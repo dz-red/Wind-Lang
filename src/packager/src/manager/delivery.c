@@ -276,13 +276,17 @@ WpkStatus wpk_remote_cached(const char *store, const WpkRemote *remote, WpkError
 }
 
 WpkStatus wpk_remote_materialize(const char *store, const char *objects, const WpkRemote *remote,
-                                 int offline, WpkError *error) {
+                                  WpkPackage *installed, int offline, WpkError *error) {
     char archive[WPK_PATH], staging[WPK_PATH], stage[WPK_PATH] = "";
+    char pinned[WPK_SHA256] = {0};
+    if (*installed->build.source) strcpy(pinned, installed->digest);
     WpkStatus status = archive_cache(store, remote, offline, archive, error);
     if (status != WPK_OK || (status = wpk_stage_directory(objects, staging, error)) != WPK_OK) return status;
     status = wpk_unpack(archive, staging, error);
-    if (status == WPK_OK) status = wpk_stage_registry(staging, objects, stage, &remote->package, error);
-    if (status == WPK_OK) status = wpk_publish_source(store, objects, stage, &remote->package, error);
+    if (status == WPK_OK) status = wpk_stage_registry(staging, objects, stage, &remote->package, installed, error);
+    if (status == WPK_OK && *pinned && strcmp(pinned, installed->digest))
+        status = wpk_error(error, "Source build does not reproduce the pinned native snapshot");
+    if (status == WPK_OK) status = wpk_publish_source(store, objects, stage, installed, error);
     if (*stage && wpk_kind(stage) == WPK_DIR) wpk_discard_tree(stage);
     wpk_discard_tree(staging);
     return status;

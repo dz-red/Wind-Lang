@@ -5,6 +5,7 @@ WPK_CORE = $(WPK_BUILD)/libwndpkg-core.a
 WPK_MANAGER = $(WPK_BUILD)/libwndpkg-manager.a
 WPK_BIN = wndpkg$(if $(WIND_WINDOWS),.exe)
 WPK_CORE_SOURCES = src/core/package.c src/core/semver.c src/core/lockfile.c src/core/managed.c src/core/resolve.c src/core/origin.c \
+	src/core/native.c \
 	src/platform/platform.c vendor/tomlc99/toml.c
 WPK_MANAGER_SOURCES = src/manager/install.c src/manager/environment.c src/manager/gc.c \
 	src/manager/registry.c src/manager/delivery.c src/manager/git.c src/manager/buildenv.c
@@ -15,6 +16,10 @@ WPK_CRYPTO_CPPFLAGS ?=
 WPK_CRYPTO_LIBS ?= -lcrypto
 WPK_DELIVERY_CPPFLAGS ?=
 WPK_DELIVERY_LIBS ?= -lcurl -larchive -lcjson
+
+ifneq ($(findstring musl,$(WIND_MACHINE)),)
+$(WPK_BUILD)/src/core/native.o: WPK_CPPFLAGS += -DWPK_TARGET_MUSL
+endif
 
 .PHONY: wndpkg-core wndpkg-manager
 wndpkg-core: $(WPK_CORE)

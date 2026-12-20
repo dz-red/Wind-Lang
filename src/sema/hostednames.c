@@ -152,12 +152,15 @@ WType hosted_names_fixed_prefix(const HostedNames *names, const Expr *expr) {
 
 HostedReceiver hosted_resolve_receiver(const HostedNames *names, const Program *program, const char *name) {
     HostedReceiver result = {.type = WT_UNKNOWN, .value = hosted_names_symbol(names, name)};
+    uint64_t scope = hosted_names_module_bit(names);
     if (program)
         for (int i = 0; i < program->nc_imports; i++) {
             const CImport *im = &program->c_imports[i];
-            if ((im->hosted_visible & hosted_names_module_bit(names)) && !strcmp(im->name, name)) {
+            if ((((im->hosted_visible & scope) && !strcmp(im->name, name)) ||
+                 ((im->package_visible & scope) && !strcmp(im->package_local_name, name))) &&
+                (!result.binding || !im->package_module)) {
                 result.binding = im;
-                break;
+                if (!im->package_module) break;
             }
         }
     if (result.value) result.kind = HR_VALUE;

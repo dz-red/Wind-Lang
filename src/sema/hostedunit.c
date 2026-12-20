@@ -101,25 +101,27 @@ static int conversion(HostedUnit *u, const HostedTypeQuery *q, const Expr *call,
     return 1;
 }
 
+static int binding_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *call, const WindCFunction *binding) {
+    /* Разрешение вложенного вызова может расширить таблицу привязки. */
+    HostedBindingCall resolved = {.function = *binding};
+    HostedBindingPlan *plan = &resolved.plan;
+    if (!hosted_check_binding_call(q, u->names, call, &resolved.function, u->has_try, plan)) return 0;
+    hosted_analysis_record(u->analysis, HA_BINDING, call, &resolved, sizeof resolved);
+    for (int i = 0; i < resolved.function.nargs; i++) {
+        if (plan->arg_index[i] < 0) continue;
+        Expr *arg = call->as.call.args[plan->arg_index[i]];
+        if (plan->callback[i] < 0 && !expr(u, q, arg, WT_UNKNOWN)) return 0;
+    }
+    return 1;
+}
+
 static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
     const Expr *callee = call->as.call.callee;
     const Expr *obj = callee->as.dot.obj;
     const char *name = callee->as.dot.field;
     const WindCFunction *binding;
     if (!hosted_binding_function(q, callee, &binding)) return 0;
-    if (binding) {
-        /* Разрешение вложенного вызова может расширить таблицу привязки. */
-        HostedBindingCall resolved = {.function = *binding};
-        HostedBindingPlan *plan = &resolved.plan;
-        if (!hosted_check_binding_call(q, u->names, call, &resolved.function, u->has_try, plan)) return 0;
-        hosted_analysis_record(u->analysis, HA_BINDING, call, &resolved, sizeof resolved);
-        for (int i = 0; i < resolved.function.nargs; i++) {
-            if (plan->arg_index[i] < 0) continue;
-            Expr *arg = call->as.call.args[plan->arg_index[i]];
-            if (plan->callback[i] < 0 && !expr(u, q, arg, WT_UNKNOWN)) return 0;
-        }
-        return 1;
-    }
+    if (binding) return binding_call(u, q, call, binding);
     if (strcmp(name, "add") || hosted_collection_type(q, obj).ck != CK_LIST)
         for (int i = 0; i < call->as.call.nargs; i++)
             if (!plain(q, call->as.call.args[i], "as arguments to non-binding functions", "as arguments to methods"))
@@ -266,6 +268,9 @@ static int check_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *call)
     const Stmt *function;
     if (!hosted_resolve_call(q, call, name, &function)) return 0;
     if (function) return user_call(u, q, call, function, NULL);
+    const WindCFunction *foreign;
+    if (!hosted_binding_function(q, callee, &foreign)) return 0;
+    if (foreign) return binding_call(u, q, call, foreign);
     cast = hosted_base_type(wind_fixed_integer_type(name));
     if (hosted_is_fixed(cast)) return conversion(u, q, call, cast);
     if (hosted_native_return_type(name) == WT_UNKNOWN)

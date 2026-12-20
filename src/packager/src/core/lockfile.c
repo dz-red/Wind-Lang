@@ -42,7 +42,7 @@ static int allowed(const toml_table_t *table, const char *const *keys, size_t co
 
 static int schema(const toml_table_t *table) {
     toml_datum_t value = toml_int_in(table, "schema");
-    return value.ok && (value.u.i == 1 || value.u.i == 2) ? (int)value.u.i : 0;
+    return value.ok && value.u.i >= 1 && value.u.i <= 3 ? (int)value.u.i : 0;
 }
 
 static int string(const toml_table_t *table, const char *key, char *out, size_t cap, int required) {
@@ -99,11 +99,56 @@ static int parse_deps(const toml_table_t *table, WpkPackage *p) {
         requirements(deps, p->deps, WPK_MAX_DEPS, &p->ndeps);
 }
 
+static int parse_artifacts(const toml_table_t *table, WpkPackage *package, int in_lock) {
+    if (!toml_key_exists(table, "artifact")) return 1;
+    const toml_array_t *items = toml_array_in(table, "artifact");
+    int count = items ? toml_array_nelem(items) : 0;
+    if (!*package->binding || count < 1 || count > WPK_MAX_ARTIFACTS) return 0;
+    for (int i = 0; i < count; ++i) {
+        const char *const keys[] = {"target", "path", "sha256"};
+        const toml_table_t *item = toml_table_at(items, i);
+        WpkArtifact *artifact = &package->artifacts[i];
+        if (!item || !KEYS(item, keys) ||
+            !string(item, "target", artifact->target, sizeof artifact->target, 1) ||
+            !string(item, "path", artifact->path, sizeof artifact->path, 1) ||
+            !string(item, "sha256", artifact->digest, sizeof artifact->digest, 1) ||
+            !wpk_artifact_valid(artifact) ||
+            (!in_lock && !strncmp(artifact->path, "lib/wndpkg-", sizeof "lib/wndpkg-" - 1))) return 0;
+    }
+    package->nartifacts = (size_t)count;
+    qsort(package->artifacts, package->nartifacts, sizeof package->artifacts[0], wpk_artifact_compare);
+    for (int i = 1; i < count; ++i)
+        if (!wpk_artifact_compare(&package->artifacts[i - 1], &package->artifacts[i])) return 0;
+    return 1;
+}
+
+static int parse_build(const toml_table_t *table, WpkPackage *package, int in_lock) {
+    if (!toml_key_exists(table, "build")) return 1;
+    const toml_table_t *build = toml_table_in(table, "build");
+    const char *const keys[] = {"system", "output"};
+    const char *const lock_keys[] = {"system", "output", "source", "target"};
+    WpkSourceBuild *info = &package->build;
+    if (!*package->binding || !build || !(in_lock ? KEYS(build, lock_keys) : KEYS(build, keys)) ||
+        !string(build, "system", info->system, sizeof info->system, 1) ||
+        !string(build, "output", info->output, sizeof info->output, 1) || !wpk_build_valid(info)) return 0;
+    if (!in_lock) return 1;
+    if (!string(build, "source", info->source, sizeof info->source, 0) ||
+        !string(build, "target", info->target, sizeof info->target, 0) || !package->nartifacts) return 0;
+    if (!*info->source) return !*info->target;
+    if (!wpk_digest_valid(info->source) || !*info->target) return 0;
+    char generated[WPK_ARTIFACT_PATH];
+    snprintf(generated, sizeof generated, "lib/wndpkg-%s.a", info->target);
+    for (size_t i = 0; i < package->nartifacts; ++i)
+        if (!strcmp(info->target, package->artifacts[i].target) && !strcmp(generated, package->artifacts[i].path)) return 1;
+    return 0;
+}
+
 static int parse_package(const toml_table_t *table, WpkPackage *p, int version) {
     const char *const v1[] = {"name", "version", "sha256", "source", "entry", "target"};
     const char *const v2[] = {"name", "version", "sha256", "source", "entry", "target", "dependencies", "wind"};
-    char source[WPK_SOURCE] = {0}, target[8] = {0};
-    return (version == 1 ? KEYS(table, v1) : KEYS(table, v2)) &&
+    const char *const v3[] = {"name", "version", "sha256", "source", "entry", "target", "dependencies", "wind", "binding", "artifact", "build"};
+    char source[WPK_SOURCE] = {0}, target[16] = {0};
+    return (version == 1 ? KEYS(table, v1) : version == 2 ? KEYS(table, v2) : KEYS(table, v3)) &&
         string(table, "name", p->name, sizeof p->name, 1) && wpk_package_name(p->name) &&
         string(table, "version", p->version, sizeof p->version, 0) &&
         (!*p->version || wpk_semver_valid(p->version)) &&
@@ -111,9 +156,14 @@ static int parse_package(const toml_table_t *table, WpkPackage *p, int version) 
         wpk_digest_valid(p->digest) &&
         string(table, "source", source, sizeof source, 1) &&
         (!strncmp(source, "local:sha256:", 13) ? !strcmp(source + 13, p->digest) :
-            (version == 2 && wpk_source_valid(source) && strcpy(p->source, source))) &&
-        string(table, "target", target, sizeof target, 1) && !strcmp(target, "any") &&
-        string(table, "entry", p->entry, sizeof p->entry, 1) && wpk_entry_path(p->entry) &&
+             (version >= 2 && wpk_source_valid(source) && strcpy(p->source, source))) &&
+        (version < 3 || (string(table, "binding", p->binding, sizeof p->binding, 0) &&
+            (!*p->binding || wpk_binding_path(p->binding)) && parse_artifacts(table, p, 1) &&
+            parse_build(table, p, 1))) &&
+        string(table, "target", target, sizeof target, 1) &&
+        !strcmp(target, p->nartifacts ? "native" : *p->binding ? "system" : "any") &&
+        string(table, "entry", p->entry, sizeof p->entry, !*p->binding) &&
+        (!*p->entry || wpk_entry_path(p->entry)) &&
         (version == 1 || (parse_deps(table, p) && string(table, "wind", p->wind, sizeof p->wind, 0) &&
             (!*p->wind || (!strchr(p->wind, ':') && wpk_requirement_valid(p->wind)))));
 }
@@ -165,7 +215,7 @@ static WpkStatus load(WpkSelection *selection, const WpkEnvironment *env, int ca
     const toml_array_t *array = toml_array_in(table, "package");
     int count = array ? toml_array_nelem(array) : 0;
     selection->schema = schema(table);
-    if (!selection->schema || (catalog && selection->schema != 2) ||
+    if (!selection->schema || (catalog && selection->schema == 1) ||
         !(catalog || selection->schema == 1 ? KEYS(table, flat) : KEYS(table, graph)) ||
         (!array && toml_key_exists(table, "package")) || count < 0 || count > WPK_MAX_PACKAGES) goto invalid;
     if (count) {
@@ -221,9 +271,11 @@ void wpk_selection_free(WpkSelection *selection) {
 static WpkStatus write_selection(FILE *out, const WpkSelection *selection, int catalog, WpkError *error) {
     if (selection->count > WPK_MAX_PACKAGES) return wpk_error(error, "Too many selected packages");
     int version = catalog ? 2 : selection->schema;
+    for (size_t i = 0; i < selection->count; ++i)
+        if (*selection->items[i].binding) version = 3;
     fprintf(out, "schema = %d\n", version);
-    if (version == 2 && !catalog && *selection->managed) fprintf(out, "managed = \"%s\"\n", selection->managed);
-    if (version == 2 && !catalog) {
+    if (version >= 2 && !catalog && *selection->managed) fprintf(out, "managed = \"%s\"\n", selection->managed);
+    if (version >= 2 && !catalog) {
         fputs("\n[roots]\n", out);
         for (size_t i = 0; i < selection->nroots; ++i)
             fprintf(out, "%s = \"%s\"\n", selection->roots[i].name, selection->roots[i].range);
@@ -234,9 +286,27 @@ static WpkStatus write_selection(FILE *out, const WpkSelection *selection, int c
         if (*p->version) fprintf(out, "version = \"%s\"\n", p->version);
         if (*p->source) fprintf(out, "source = \"%s\"\n", p->source);
         else fprintf(out, "source = \"local:sha256:%s\"\n", p->digest);
-        fprintf(out, "sha256 = \"%s\"\nentry = \"%s\"\ntarget = \"any\"\n", p->digest, p->entry);
-        if (version == 2 && *p->wind) fprintf(out, "wind = \"%s\"\n", p->wind);
-        if (version == 2 && p->ndeps) {
+        fprintf(out, "sha256 = \"%s\"\ntarget = \"%s\"\n", p->digest,
+                p->nartifacts ? "native" : *p->binding ? "system" : "any");
+        if (*p->entry) fprintf(out, "entry = \"%s\"\n", p->entry);
+        if (*p->binding) fprintf(out, "binding = \"%s\"\n", p->binding);
+        if (p->nartifacts) {
+            fputs("artifact = [", out);
+            for (size_t j = 0; j < p->nartifacts; ++j) {
+                const WpkArtifact *artifact = &p->artifacts[j];
+                fprintf(out, "%s{ target = \"%s\", path = \"%s\", sha256 = \"%s\" }",
+                        j ? ", " : "", artifact->target, artifact->path, artifact->digest);
+            }
+            fputs("]\n", out);
+        }
+        if (*p->build.system) {
+            fprintf(out, "build = { system = \"%s\", output = \"%s\"", p->build.system, p->build.output);
+            if (*p->build.source)
+                fprintf(out, ", source = \"%s\", target = \"%s\"", p->build.source, p->build.target);
+            fputs(" }\n", out);
+        }
+        if (version >= 2 && *p->wind) fprintf(out, "wind = \"%s\"\n", p->wind);
+        if (version >= 2 && p->ndeps) {
             fputs("dependencies = { ", out);
             for (size_t j = 0; j < p->ndeps; ++j)
                 fprintf(out, "%s%s = \"%s\"", j ? ", " : "", p->deps[j].name, p->deps[j].range);
@@ -268,28 +338,59 @@ WpkStatus wpk_manifest_open(const WpkDir *dir, const char *root, const char *def
     WpkStatus status = kind == WPK_ABSENT ? WPK_MISSING : parse_toml(input, path, &table, error);
     *package = (WpkPackage){0};
     if (status == WPK_ERROR) return status;
+    char type[16] = {0};
     if (status == WPK_MISSING) {
         if (!wpk_package_name(default_name)) return wpk_error(error, "Invalid local package name: %s", default_name);
         strcpy(package->name, default_name);
     } else {
-        const char *const root_keys[] = {"schema", "package", "dependencies"};
-        const char *const package_keys[] = {"name", "version", "type", "entry", "wind"};
+        const char *const root_keys[] = {"schema", "package", "dependencies", "artifact", "build"};
+        const char *const package_keys[] = {"name", "version", "type", "entry", "wind", "binding"};
         const toml_table_t *p = toml_table_in(table, "package");
-        char type[16] = {0};
         int ok = schema(table) == 1 && KEYS(table, root_keys) && p && KEYS(p, package_keys) &&
             parse_deps(table, package) &&
             string(p, "name", package->name, sizeof package->name, 1) && wpk_package_name(package->name) &&
             string(p, "version", package->version, sizeof package->version, 0) &&
             (!*package->version || wpk_semver_valid(package->version)) &&
             string(p, "entry", package->entry, sizeof package->entry, 0) &&
+            string(p, "binding", package->binding, sizeof package->binding, 0) &&
             string(p, "wind", package->wind, sizeof package->wind, 0) &&
             (!*package->wind || (!strchr(package->wind, ':') && wpk_requirement_valid(package->wind))) &&
-            string(p, "type", type, sizeof type, 1) && !strcmp(type, "pure");
-        toml_free(table);
-        if (!ok) return wpk_error(error, "Invalid manifest or unsupported non-Pure package: %s", path);
+            string(p, "type", type, sizeof type, 1) &&
+            (!strcmp(type, "pure") || !strcmp(type, "native") || !strcmp(type, "hybrid"));
+        if (!ok) {
+            toml_free(table);
+            return wpk_error(error, "Invalid package manifest: %s", path);
+        }
     }
-    if (!*package->entry) snprintf(package->entry, sizeof package->entry, "%s.wnd", package->name);
-    return wpk_entry_path(package->entry) ? WPK_OK : wpk_error(error, "Invalid package entry: %s", package->entry);
+    int native_only = !strcmp(type, "native");
+    int pure = !strcmp(type, "pure");
+    if ((native_only && *package->entry) || (pure && *package->binding)) {
+        toml_free(table);
+        return wpk_error(error, "Package entries do not match the declared type: %s", path);
+    }
+    if (!native_only && !*package->entry)
+        snprintf(package->entry, sizeof package->entry, "%s.wnd", package->name);
+    if (!pure && !*package->binding) {
+        char candidate[WPK_NAME + sizeof ".windbind"];
+        snprintf(candidate, sizeof candidate, "%s.windbind", package->name);
+        WpkDir child;
+        WpkFileKind kind = wpk_dir_entry(dir, candidate, &child, &input);
+        if (kind == WPK_DIR) wpk_dir_close(&child);
+        if (kind == WPK_FILE) fclose(input);
+        if (kind == WPK_FILE || *type) strcpy(package->binding, candidate);
+        if (!*type && kind == WPK_FILE) {
+            kind = wpk_dir_entry(dir, package->entry, &child, &input);
+            if (kind == WPK_DIR) wpk_dir_close(&child);
+            if (kind == WPK_FILE) fclose(input);
+            if (kind == WPK_ABSENT) *package->entry = '\0';
+        }
+    }
+    int artifacts_ok = !table || (parse_artifacts(table, package, 0) && parse_build(table, package, 0));
+    toml_free(table);
+    if (!artifacts_ok || (*package->entry && !wpk_entry_path(package->entry)) ||
+        (*package->binding && !wpk_binding_path(package->binding)))
+        return wpk_error(error, "Invalid package entry: %s", path);
+    return WPK_OK;
 }
 
 WpkStatus wpk_manifest(const char *root, const char *default_name, WpkPackage *package, WpkError *error) {

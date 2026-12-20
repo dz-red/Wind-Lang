@@ -29,7 +29,7 @@ WpkStatus wpk_remote_collect(const char *store, const WpkNames *sources, WpkRemo
 WpkStatus wpk_clean_downloads(const WpkEnvironment *env, int dry_run, WpkError *error);
 const WpkRemote *wpk_remote_find(const WpkRemotes *remotes, const WpkPackage *package);
 WpkStatus wpk_remote_materialize(const char *store, const char *objects, const WpkRemote *remote,
-                                 int offline, WpkError *error);
+                                  WpkPackage *installed, int offline, WpkError *error);
 WpkStatus wpk_remote_cached(const char *store, const WpkRemote *remote, WpkError *error);
 WpkStatus wpk_http_bytes(const char *url, size_t limit, WpkBytes *bytes, WpkError *error);
 WpkStatus wpk_http_file(const char *url, FILE *file, size_t limit, WpkError *error);
@@ -39,7 +39,7 @@ WpkStatus wpk_sha256_file(const char *path, size_t limit, char digest[WPK_SHA256
 WpkStatus wpk_unpack(const char *archive, const char *directory, WpkError *error);
 int wpk_archive_member(const char *path, int directory, char out[WPK_PATH]);
 WpkStatus wpk_stage_registry(const char *source, const char *objects, char stage[WPK_PATH],
-                             const WpkPackage *expected, WpkError *error);
+                              const WpkPackage *expected, WpkPackage *installed, WpkError *error);
 WpkStatus wpk_verify_registry_manifest(const char *root, const WpkPackage *expected, WpkError *error);
 WpkStatus wpk_stage_git(const char *tree, const char *url, const char *objects, char stage[WPK_PATH],
                         WpkPackage *package, WpkError *error);

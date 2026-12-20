@@ -55,6 +55,8 @@ int wpk_package_matches(const char *range, const WpkPackage *package) {
     const char *version = wpk_registry_requirement(range, id);
     if (version)
         return wpk_origin_registry(package->source, actual) && !strcmp(id, actual) &&
-            wpk_requirement_matches(version, package->version, package->digest);
-    return !*package->source && wpk_requirement_matches(range, package->version, package->digest);
+            (wpk_requirement_matches(version, package->version, package->digest) ||
+             (*package->build.source && wpk_requirement_matches(version, package->version, package->build.source)));
+    return !*package->source && (wpk_requirement_matches(range, package->version, package->digest) ||
+        (*package->build.source && wpk_requirement_matches(range, package->version, package->build.source)));
 }

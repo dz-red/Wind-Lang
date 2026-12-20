@@ -15,6 +15,7 @@ typedef struct {
     WpkError *error;
     uint64_t bytes;
     size_t entries;
+    int bindings;
 } Snapshot;
 
 static int names_order(const void *a, const void *b) {
@@ -82,8 +83,8 @@ static WpkStatus walk(Snapshot *s, const WpkDir *source, const WpkDir *destinati
             break;
         }
         size_t n = strlen(name);
-        if (n >= 9 && !wpk_case_order(name + n - 9, ".windbind")) {
-            status = wpk_error(s->error, "Native and Hybrid packages are not supported by this installer");
+        if (!s->bindings && n >= 9 && !wpk_case_order(name + n - 9, ".windbind")) {
+            status = wpk_error(s->error, "Pure Wind snapshots cannot contain WindBind files");
             break;
         }
         WpkDir from, to;
@@ -113,10 +114,11 @@ static WpkStatus walk(Snapshot *s, const WpkDir *source, const WpkDir *destinati
     return status;
 }
 
-static WpkStatus snapshot(const WpkDir *source, const char *destination, char digest[WPK_SHA256], WpkError *error) {
+static WpkStatus snapshot(const WpkDir *source, const char *destination, char digest[WPK_SHA256],
+                          int bindings, WpkError *error) {
     WpkDir dir;
     if (destination && wpk_dir_open(destination, &dir, error) != WPK_OK) return WPK_ERROR;
-    Snapshot s = {.tree = EVP_MD_CTX_new(), .error = error};
+    Snapshot s = {.tree = EVP_MD_CTX_new(), .error = error, .bindings = bindings};
     const char domain[] = "wndpkg-local-snapshot-v1";
     WpkStatus status;
     if (!s.tree || !EVP_DigestInit_ex(s.tree, EVP_sha256(), NULL) ||
@@ -131,6 +133,61 @@ static WpkStatus snapshot(const WpkDir *source, const char *destination, char di
     if (status == WPK_OK) {
         for (size_t i = 0; i < sizeof bytes; ++i) snprintf(digest + i * 2, 3, "%02x", bytes[i]);
     }
+    return status;
+}
+
+static WpkStatus stage_build(const char *root, const char *objects, WpkPackage *package,
+                             char digest[WPK_SHA256], WpkError *error) {
+    const char *target = wpk_native_target();
+    if (!target || package->nartifacts == WPK_MAX_ARTIFACTS)
+        return wpk_error(error, "No room for a compatible archive or unsupported ABI for native source build");
+    WpkDir dir, lib;
+    if (wpk_dir_open(root, &dir, error) != WPK_OK) return WPK_ERROR;
+    char scratch[WPK_PATH] = "", output[WPK_PATH] = "";
+    FILE *archive = NULL;
+    WpkStatus status = wpk_stage_directory(objects, scratch, error);
+    if (status == WPK_OK) {
+        if (!wpk_join(output, scratch, "archive") || !(archive = wpk_open_new(output)))
+            status = wpk_error(error, "Cannot create temporary native archive");
+        else {
+            status = wpk_run_source_build(root, &package->build, archive, error);
+            if (fclose(archive) && status == WPK_OK)
+                status = wpk_error(error, "Cannot close temporary native archive");
+            archive = NULL;
+        }
+    }
+    if (status == WPK_OK && !(archive = wpk_open_read(output)))
+        status = wpk_error(error, "Cannot read temporary native archive");
+    if (status == WPK_OK) {
+        FILE *existing;
+        WpkFileKind kind = wpk_dir_entry(&dir, "lib", &lib, &existing);
+        if (kind == WPK_FILE) fclose(existing);
+        if (kind != WPK_DIR && (kind != WPK_ABSENT || !wpk_dir_create(&dir, "lib", &lib))) {
+            status = wpk_error(error, "Cannot create the staged native archive directory");
+        } else {
+            char name[WPK_TARGET + sizeof "wndpkg-.a"];
+            snprintf(name, sizeof name, "wndpkg-%s.a", target);
+            Snapshot copy = {.error = error};
+            unsigned char bytes[32];
+            status = file_digest(&copy, archive, &lib, name, bytes);
+            archive = NULL;
+            if (status == WPK_OK && !wpk_dir_sync(&lib)) status = wpk_error(error, "Cannot synchronize native archives");
+            wpk_dir_close(&lib);
+            if (status == WPK_OK) {
+                WpkArtifact *artifact = &package->artifacts[package->nartifacts++];
+                strcpy(artifact->target, target);
+                snprintf(artifact->path, sizeof artifact->path, "lib/%s", name);
+                for (size_t i = 0; i < sizeof bytes; ++i) snprintf(artifact->digest + i * 2, 3, "%02x", bytes[i]);
+                qsort(package->artifacts, package->nartifacts, sizeof *artifact, wpk_artifact_compare);
+                strcpy(package->build.source, digest);
+                strcpy(package->build.target, target);
+                status = snapshot(&dir, NULL, digest, 1, error);
+            }
+        }
+    }
+    if (archive) fclose(archive);
+    if (*scratch) wpk_discard_tree(scratch);
+    wpk_dir_close(&dir);
     return status;
 }
 
@@ -221,7 +278,7 @@ WpkStatus wpk_verify_snapshot(const char *path, const char *expected, WpkError *
     char digest[WPK_SHA256];
     WpkDir dir;
     if (wpk_dir_open(path, &dir, error) != WPK_OK) return WPK_ERROR;
-    WpkStatus status = snapshot(&dir, NULL, digest, error);
+    WpkStatus status = snapshot(&dir, NULL, digest, 1, error);
     wpk_dir_close(&dir);
     if (status != WPK_OK) return status;
     if (strcmp(digest, expected)) return wpk_error(error, "Stored snapshot has different contents: %s", path);
@@ -247,7 +304,7 @@ static WpkStatus validate(char *mode, char *first, char *second, WpkError *error
     if (wpk_wind_path(wind, error) != WPK_OK) return WPK_ERROR;
     char *args[] = {wind, mode, first, second, NULL};
     if (wind_spawn(args, NULL, 0) != 0)
-        return wpk_error(error, "Wind rejected the staged Pure Wind package");
+        return wpk_error(error, "Wind rejected the staged package");
     return WPK_OK;
 }
 
@@ -264,6 +321,41 @@ WpkStatus wpk_prepare_source(const char *path, const char *store, char source[WP
     }
     wpk_dir_close(&dir);
     return status;
+}
+
+WpkStatus wpk_check_package_entries(const char *root, const WpkPackage *package, WpkError *error) {
+    char path[WPK_PATH];
+    if (*package->entry) {
+        WpkStatus status = wpk_source_path(root, package->entry, path, error);
+        if (status != WPK_OK)
+            return status == WPK_MISSING ? wpk_error(error, "Package entry does not exist: %s", package->entry) : status;
+    }
+    if (*package->binding) {
+        FILE *stream;
+        WpkStatus status = wpk_binding_open(root, package->binding, path, &stream, error);
+        if (status != WPK_OK)
+            return status == WPK_MISSING ? wpk_error(error, "Binding entry does not exist: %s", package->binding) : status;
+        fclose(stream);
+        if (!package->nartifacts && !*package->build.system) {
+            if (!wpk_join(path, root, "lib")) return wpk_error(error, "Native package path is too long");
+            if (wpk_kind(path) != WPK_ABSENT)
+                return wpk_error(error, "Native package 'lib' directory requires artifact metadata or a build recipe");
+        }
+    }
+    for (size_t i = 0; i < package->nartifacts; ++i) {
+        const WpkArtifact *artifact = &package->artifacts[i];
+        FILE *stream;
+        WpkStatus status = wpk_artifact_open(root, artifact, path, &stream, error);
+        if (status != WPK_OK)
+            return status == WPK_MISSING ? wpk_error(error, "Native archive does not exist: %s", artifact->path) : status;
+        Snapshot snapshot = {.error = error};
+        unsigned char bytes[32];
+        char digest[WPK_SHA256];
+        if (file_digest(&snapshot, stream, NULL, artifact->path, bytes) != WPK_OK) return WPK_ERROR;
+        for (size_t j = 0; j < sizeof bytes; ++j) snprintf(digest + j * 2, 3, "%02x", bytes[j]);
+        if (strcmp(digest, artifact->digest)) return wpk_error(error, "Native archive SHA-256 mismatch: %s", artifact->path);
+    }
+    return WPK_OK;
 }
 
 static WpkStatus stage_local(const char *source, const char *objects, char stage[WPK_PATH],
@@ -284,18 +376,24 @@ static WpkStatus stage_local(const char *source, const char *objects, char stage
         status = wpk_error(error, "Package store must be outside the source directory");
     if (status == WPK_OK && !dry_run) status = wpk_stage_directory(objects, stage, error);
     const char *root = dry_run ? source : stage;
-    char digest[WPK_SHA256], entry[WPK_PATH];
-    if (status == WPK_OK) status = snapshot(&input, dry_run ? NULL : stage, digest, error);
-    if (status == WPK_OK && dry_run)
+    char digest[WPK_SHA256];
+    if (status == WPK_OK)
         status = wpk_manifest_open(&input, root, name ? name : wpk_leaf(physical), package, error);
+    int bindings = status == WPK_OK && *package->binding;
+    if (status == WPK_OK) status = snapshot(&input, dry_run ? NULL : stage, digest, bindings, error);
     wpk_dir_close(&input);
     if (status == WPK_OK && !dry_run) status = wpk_manifest(root, name ? name : wpk_leaf(physical), package, error);
     if (status == WPK_OK) {
-        strcpy(package->digest, digest);
-        status = wpk_source_path(root, package->entry, entry, error);
-        if (status == WPK_MISSING) status = wpk_error(error, "Package entry does not exist: %s", package->entry);
+        if (bindings != (*package->binding != '\0'))
+            return wpk_error(error, "Package type changed while preparing the snapshot");
+        status = wpk_check_package_entries(root, package, error);
+        if (status == WPK_OK && !dry_run && *package->build.system && !wpk_native_artifact(package)) {
+            status = stage_build(root, objects, package, digest, error);
+            if (status == WPK_OK) status = wpk_check_package_entries(root, package, error);
+        }
     }
-    if (status == WPK_OK && !dry_run)
+    if (status == WPK_OK) strcpy(package->digest, digest);
+    if (status == WPK_OK && !dry_run && !bindings)
         status = validate(package->ndeps ? "--internal-wndpkg-validate-sources-v2" : "--internal-wndpkg-validate-v1",
                           stage, package->entry, error);
     return status;
@@ -319,8 +417,20 @@ WpkStatus wpk_stage_git(const char *tree, const char *url, const char *objects, 
 static int same_manifest(const WpkPackage *manifest, const WpkPackage *expected) {
     if (strcmp(manifest->name, expected->name) ||
         (*manifest->version && strcmp(manifest->version, expected->version)) ||
-        strcmp(manifest->entry, expected->entry) || strcmp(manifest->wind, expected->wind) ||
-        manifest->ndeps != expected->ndeps) return 0;
+        strcmp(manifest->entry, expected->entry) || strcmp(manifest->binding, expected->binding) ||
+        strcmp(manifest->wind, expected->wind) ||
+        strcmp(manifest->build.system, expected->build.system) || strcmp(manifest->build.output, expected->build.output) ||
+        manifest->ndeps != expected->ndeps ||
+        manifest->nartifacts + (*expected->build.source != '\0') != expected->nartifacts) return 0;
+    size_t i = 0;
+    for (size_t j = 0; j < expected->nartifacts; ++j) {
+        const WpkArtifact *b = &expected->artifacts[j];
+        if (!strcmp(b->target, expected->build.target)) continue;
+        if (i >= manifest->nartifacts) return 0;
+        const WpkArtifact *a = &manifest->artifacts[i++];
+        if (strcmp(a->target, b->target) || strcmp(a->path, b->path) || strcmp(a->digest, b->digest)) return 0;
+    }
+    if (i != manifest->nartifacts) return 0;
     for (size_t i = 0; i < manifest->ndeps; ++i) {
         const WpkRequirement *a = &manifest->deps[i], *b = &expected->deps[i];
         char id[WPK_NAME];
@@ -341,18 +451,26 @@ WpkStatus wpk_verify_registry_manifest(const char *root, const WpkPackage *expec
 }
 
 WpkStatus wpk_stage_registry(const char *source, const char *objects, char stage[WPK_PATH],
-                             const WpkPackage *expected, WpkError *error) {
+                              const WpkPackage *expected, WpkPackage *installed, WpkError *error) {
     WpkDir input;
     if (wpk_dir_open(source, &input, error) != WPK_OK) return WPK_ERROR;
     WpkStatus status = wpk_stage_directory(objects, stage, error);
-    char digest[WPK_SHA256], path[WPK_PATH], entry[WPK_PATH];
-    if (status == WPK_OK) status = snapshot(&input, stage, digest, error);
+    char digest[WPK_SHA256], entry[WPK_PATH];
+    if (status == WPK_OK) status = snapshot(&input, stage, digest, *expected->binding != 0, error);
     wpk_dir_close(&input);
     if (status != WPK_OK) return status;
     if (strcmp(digest, expected->digest)) return wpk_error(error, "Registry snapshot SHA-256 mismatch");
     if (wpk_verify_registry_manifest(stage, expected, error) != WPK_OK) return WPK_ERROR;
-    status = wpk_source_path(stage, expected->entry, path, error);
-    if (status != WPK_OK) return status == WPK_ERROR ? status : wpk_error(error, "Registry package entry is missing");
+    *installed = *expected;
+    status = wpk_check_package_entries(stage, installed, error);
+    if (status != WPK_OK) return status;
+    if (*installed->build.system && !wpk_native_artifact(installed)) {
+        status = stage_build(stage, objects, installed, digest, error);
+        if (status != WPK_OK) return status;
+        strcpy(installed->digest, digest);
+        status = wpk_check_package_entries(stage, installed, error);
+    }
+    if (status != WPK_OK || *expected->binding) return status;
     strcpy(entry, expected->entry);
     return validate(expected->ndeps ? "--internal-wndpkg-validate-sources-v2" : "--internal-wndpkg-validate-v1",
                     stage, entry, error);
@@ -372,6 +490,13 @@ WpkStatus wpk_validate_plan(const WpkSelection *selection, WpkError *error) {
             status = wpk_selection_write(out, selection, error);
             if (fclose(out) && status == WPK_OK) status = wpk_error(error, "Cannot write validation plan");
             if (status == WPK_OK) status = validate("--internal-wndpkg-validate-plan-v2", store, path, error);
+            for (size_t i = 0; i < selection->count && status == WPK_OK; ++i) {
+                const WpkPackage *package = &selection->items[i];
+                if (!*package->binding || package->nartifacts) continue;
+                char root[WPK_PATH];
+                status = wpk_package_root(selection, package, root, error);
+                if (status == WPK_OK) status = wpk_check_system_binding(root, package, stage, error);
+            }
         }
         wpk_remove(path, 0);
     }

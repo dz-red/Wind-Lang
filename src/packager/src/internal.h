@@ -90,9 +90,13 @@ WpkStatus wpk_stage_source(const char *source, const char *objects, char stage[W
 WpkStatus wpk_publish_source(const char *store, const char *objects, const char *stage,
                              const WpkPackage *package, WpkError *error);
 WpkStatus wpk_verify_snapshot(const char *path, const char *digest, WpkError *error);
+WpkStatus wpk_check_package_entries(const char *root, const WpkPackage *package, WpkError *error);
 WpkStatus wpk_wind_path(char out[WPK_PATH], WpkError *error);
 void wpk_build_doctor(void);
+WpkStatus wpk_run_source_build(const char *root, const WpkSourceBuild *build, FILE *archive, WpkError *error);
+WpkStatus wpk_check_system_binding(const char *root, const WpkPackage *package, const char *stage, WpkError *error);
 WpkStatus wpk_validate_plan(const WpkSelection *selection, WpkError *error);
+WpkStatus wpk_artifact_member_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error);
 void wpk_discard_tree(const char *root);
 WpkStatus wpk_write_lock(FILE *file, const void *value, WpkError *error);
 WpkStatus wpk_write_catalog(FILE *file, const void *value, WpkError *error);

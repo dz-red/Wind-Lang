@@ -207,8 +207,8 @@ void ast_free_block(Block *b) {
 }
 
 void ast_free_program(Program *p) {
-    free(p->globals);
     if (!p) return;
+    free(p->globals);
     ast_free_block(&p->body);
     for (int i = 0; i < p->nlinks; i++) free(p->links[i]);
     for (int i = 0; i < p->nimports; i++) {
@@ -220,6 +220,7 @@ void ast_free_program(Program *p) {
     for (int i = 0; i < p->nc_imports; i++) {
         wind_c_free(p->c_imports[i].binding);
         free(p->c_imports[i].name);
+        free(p->c_imports[i].package_local_name);
     }
     for (int i = 0; i < p->nimports; i++) free(p->imports[i].alias);
     for (int i = 0; i < p->naliases; i++) {
@@ -276,7 +277,7 @@ int ast_has_link(const Program *p, const char *name) {
 
 int ast_add_c_import(Program *p, const char *name, const WindSource *source, WindRange range) {
     for (int i = 0; i < p->nc_imports; i++)
-        if (!strcmp(p->c_imports[i].name, name)) return 1;
+        if (!p->c_imports[i].package_module && !strcmp(p->c_imports[i].name, name)) return 1;
     if (p->nc_imports == WIND_MAX_C_IMPORTS) return 0;
     char *copy = malloc(strlen(name) + 1);
     if (!copy) { perror("malloc"); exit(1); }
@@ -289,7 +290,7 @@ int ast_resolve_c_imports(Program *p, const WindSource *entry, WindDiagnostics *
     int ok = 1;
     for (int i = 0; i < p->nc_imports; i++) {
         CImport *im = &p->c_imports[i];
-        im->binding = wind_c_load(im->name, entry, im->source, im->range, diags);
+        if (!im->binding) im->binding = wind_c_load(im->name, entry, im->source, im->range, diags);
         if (!im->binding) ok = 0;
     }
     return ok;

@@ -9,6 +9,7 @@ enum { WPK_PATH = 4096, WPK_NAME = 64, WPK_VERSION = 128, WPK_SHA256 = 65 };
 enum { WPK_RANGE = 384, WPK_MAX_DEPS = 32, WPK_MAX_PACKAGES = 1024 };
 enum { WPK_STORE_ID = 33 };
 enum { WPK_SOURCE = 384, WPK_REMOTE_URL = 256 };
+enum { WPK_TARGET = 48, WPK_ARTIFACT_PATH = 512, WPK_MAX_ARTIFACTS = 8 };
 
 typedef enum { WPK_ERROR = -1, WPK_MISSING, WPK_OK } WpkStatus;
 typedef struct { char text[512]; } WpkError;
@@ -19,12 +20,29 @@ typedef struct {
 } WpkRequirement;
 
 typedef struct {
+    char target[WPK_TARGET];
+    char path[WPK_ARTIFACT_PATH];
+    char digest[WPK_SHA256];
+} WpkArtifact;
+
+typedef struct {
+    char system[8];
+    char output[WPK_ARTIFACT_PATH];
+    char source[WPK_SHA256];
+    char target[WPK_TARGET];
+} WpkSourceBuild;
+
+typedef struct {
     char name[WPK_NAME];
     char version[WPK_VERSION];
     char digest[WPK_SHA256];
     char entry[WPK_PATH];
+    char binding[WPK_PATH];
     char source[WPK_SOURCE];
     char wind[WPK_RANGE];
+    WpkArtifact artifacts[WPK_MAX_ARTIFACTS];
+    size_t nartifacts;
+    WpkSourceBuild build;
     WpkRequirement deps[WPK_MAX_DEPS];
     size_t ndeps;
 } WpkPackage;
@@ -57,6 +75,12 @@ int wpk_requirement_matches(const char *range, const char *version, const char *
 int wpk_package_matches(const char *range, const WpkPackage *package);
 int wpk_package_name(const char *name);
 int wpk_entry_path(const char *entry);
+int wpk_binding_path(const char *entry);
+int wpk_artifact_valid(const WpkArtifact *artifact);
+int wpk_artifact_compare(const void *left, const void *right);
+int wpk_build_valid(const WpkSourceBuild *build);
+const char *wpk_native_target(void);
+const WpkArtifact *wpk_native_artifact(const WpkPackage *package);
 
 WpkStatus wpk_environment(WpkEnvironment *env, const char *directory, WpkScope scope,
                           const char *store, WpkError *error);
@@ -69,6 +93,9 @@ WpkStatus wpk_package_root(const WpkSelection *selection, const WpkPackage *pack
                            char root[WPK_PATH], WpkError *error);
 WpkStatus wpk_source_path(const char *root, const char *entry, char path[WPK_PATH], WpkError *error);
 WpkStatus wpk_source_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error);
+WpkStatus wpk_binding_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error);
+WpkStatus wpk_native_header_open(const char *root, const char *header, char path[WPK_PATH], FILE **stream, WpkError *error);
+WpkStatus wpk_artifact_open(const char *root, const WpkArtifact *artifact, char path[WPK_PATH], FILE **stream, WpkError *error);
 int wpk_path_absent(const char *path);
 typedef int (*WpkSourceVisitor)(const char *path, FILE *stream, void *context);
 WpkStatus wpk_visit_sources(const char *root, WpkSourceVisitor visit, void *context, WpkError *error);

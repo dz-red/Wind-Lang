@@ -12,6 +12,7 @@
 #include "build/cli.h"
 #include "build/platform.h"
 #include "wind_path.h"
+#include "wndpkg/package.h"
 
 enum { MAX_BUILD_LINKS = WIND_MAX_LINKS + WIND_MAX_C_IMPORTS, LINK_FLAG_SIZE = 256 };
 
@@ -19,6 +20,7 @@ static int build_links(const Program *p, const char **links) {
     int n = p->nlinks;
     for (int i = 0; i < n; i++) links[i] = p->links[i];
     for (int i = 0; i < p->nc_imports; i++) {
+        if (p->c_imports[i].binding->package_archive) continue;
         const char *library = p->c_imports[i].binding->library;
         if (!strcmp(library, "m") || ast_has_link(p, library)) continue;
         int j = p->nlinks;
@@ -58,17 +60,37 @@ static const char *binding_runtime(const Program *program, int index) {
     return source;
 }
 
+static int native_compiler_matches(const char *cc) {
+    const char *expected = wpk_native_target();
+    if (!expected) return 0;
+    FILE *out = wind_temp_stream();
+    if (!out) return 0;
+    char *args[] = {(char *)cc, "-dumpmachine", NULL};
+    char actual[128];
+    int ok = wind_spawn_env(args, out, NULL, NULL) == 0 &&
+             fseek(out, 0, SEEK_SET) == 0 && fgets(actual, sizeof actual, out);
+    fclose(out);
+    if (!ok) return 0;
+    size_t end = strcspn(actual, "\r\n");
+    if (!actual[end]) return 0;
+    actual[end] = '\0';
+    size_t arch = strcspn(expected, "-");
+    const char *abi = strstr(actual, "-linux-");
+    return !strncmp(actual, expected, arch + 1) && abi && !strcmp(abi, strstr(expected, "-linux-"));
+}
+
 static int build_program(const Program *program, const char *cc, int gc_strings, int nlinks,
                          const char *const *links, FILE *log, char *runtime_dir,
                          char *generated, char *output) {
     static const char *const sources[] = {"hosted.c", "collections_gc.c", "hosted_control.c",
                                          "hosted_http.c", "hosted_json.c", "gc.c", "strings_gc.c"};
     enum { SOURCE_COUNT = sizeof sources / sizeof *sources };
-    char *args[32 + SOURCE_COUNT + MAX_BUILD_LINKS + WIND_MAX_C_IMPORTS];
+    char *args[32 + SOURCE_COUNT + MAX_BUILD_LINKS + 2 * WIND_MAX_C_IMPORTS];
     char flags[MAX_BUILD_LINKS][LINK_FLAG_SIZE];
     char *paths[WIND_MAX_C_IMPORTS + SOURCE_COUNT];
     size_t argc = 0, npaths = 0;
     int ok = 0;
+    int native = 0;
     args[argc++] = (char *)cc;
     args[argc++] = "-O2";
     if (gc_strings) {
@@ -94,6 +116,17 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
         paths[npaths++] = path;
         args[argc++] = path;
     }
+    /* Архивы идут перед системными библиотеками и зависимостями из postorder. */
+    for (int i = program->nc_imports; i > 0; --i) {
+        const char *archive = program->c_imports[i - 1].binding->package_archive;
+        if (!archive) continue;
+        if (!native && !native_compiler_matches(cc)) {
+            fputs("[wind] C compiler target does not match the selected native archives\n", stderr);
+            goto done;
+        }
+        native = 1;
+        args[argc++] = (char *)archive;
+    }
     if (!gc_strings) args[argc++] = "-lgc";
     args[argc++] = "-lm";
 #ifdef _WIN32
@@ -115,7 +148,6 @@ done:
 #include "parser/astparse.h"
 #include "codegen/astcodegen.h"
 #include "modules/modules.h"
-#include "wndpkg/package.h"
 #include "target/target.h"
 #include "sema/targetcheck.h"
 #include "sema/definite.h"
@@ -184,6 +216,8 @@ static int wind_main(int argc, char **argv) {
         return wind_validate_package(argv[2], argv[3], 0);
     if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-validate-plan-v2"))
         return wind_validate_plan(argv[2], argv[3]);
+    if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-binding-requirements-v3"))
+        return wind_binding_requirements(argv[2], argv[3]);
     WindCli cli = {0};
     int result = wind_cli_parse(argc, argv, &cli);
     if (result >= 0) { wind_diag_free(&cli.diags); return result; }

@@ -13,7 +13,7 @@ static void print_help(const char *program_name) {
     printf("Usage: %s <command> [options]\n\n", program_name);
 
     printf("Commands:\n");
-    printf("  install <directory>         Install a local Pure Wind snapshot\n");
+    printf("  install <directory>         Install a local package snapshot\n");
     printf("  install <package>[@<range>] Select an offline or registry package\n");
     printf("  install <https-url>#<commit> Install a pinned Git snapshot\n");
     printf("  install -f <file>           Install from a local TOML requirements file\n");
@@ -95,7 +95,7 @@ static int cli(int argc, char **argv) {
         return argc == 1;
     }
     if (argc == 2 && (!strcmp(argv[1], "-v") || !strcmp(argv[1], "--version"))) {
-        puts("wndpkg (Wind " WIND_VERSION "; offline Pure Wind)");
+        puts("wndpkg (Wind " WIND_VERSION ")");
         return 0;
     }
     const char *store = NULL, *file = NULL, *registry = NULL, *registry_verb = NULL;

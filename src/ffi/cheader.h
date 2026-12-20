@@ -10,7 +10,7 @@ typedef enum {
     C_HEADER_NO_FUNCTION, C_HEADER_UNSUPPORTED
 } WindCHeaderStatus;
 
-WindCHeaderStatus wind_cheader_open(const char *header, WindCHeader **out, char *detail, size_t cap);
+WindCHeaderStatus wind_cheader_open(const char *header, int local, WindCHeader **out, char *detail, size_t cap);
 WindCHeaderStatus wind_cheader_function(WindCHeader *header, const char *name, WindCFunction *out);
 void wind_cheader_free(WindCHeader *header);
 

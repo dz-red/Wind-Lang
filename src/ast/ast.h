@@ -194,7 +194,7 @@ typedef struct {
     char *alias;
 } Import;
 
-typedef struct { char *name, *member; unsigned owner, target; } ModuleAlias;
+typedef struct { char *name, *member; unsigned owner, target; int native_member; } ModuleAlias;
 
 typedef struct {
     Param *fields;
@@ -229,6 +229,9 @@ typedef struct {
     WindRange range;
     const WindCModule *binding;
     uint64_t hosted_visible;
+    unsigned package_module;
+    char *package_local_name;
+    uint64_t package_visible;
 } CImport;
 
 typedef enum {

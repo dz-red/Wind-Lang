@@ -57,8 +57,14 @@ static WpkStatus open_session(Session *s, int write, int need_objects, WpkError 
 }
 
 static int same_metadata(const WpkPackage *a, const WpkPackage *b) {
-    if (strcmp(a->version, b->version) || strcmp(a->entry, b->entry) ||
-        strcmp(a->wind, b->wind) || a->ndeps != b->ndeps) return 0;
+    if (strcmp(a->version, b->version) || strcmp(a->entry, b->entry) || strcmp(a->binding, b->binding) ||
+        strcmp(a->wind, b->wind) || a->ndeps != b->ndeps || a->nartifacts != b->nartifacts ||
+        strcmp(a->build.system, b->build.system) || strcmp(a->build.output, b->build.output) ||
+        strcmp(a->build.source, b->build.source) || strcmp(a->build.target, b->build.target)) return 0;
+    for (size_t i = 0; i < a->nartifacts; ++i)
+        if (strcmp(a->artifacts[i].target, b->artifacts[i].target) ||
+            strcmp(a->artifacts[i].path, b->artifacts[i].path) ||
+            strcmp(a->artifacts[i].digest, b->artifacts[i].digest)) return 0;
     for (size_t i = 0; i < a->ndeps; ++i)
         if (strcmp(a->deps[i].name, b->deps[i].name) || strcmp(a->deps[i].range, b->deps[i].range)) return 0;
     return 1;
@@ -233,13 +239,13 @@ static WpkStatus apply(Session *s, const WpkSelection *previous, WpkSelection *c
             return WPK_ERROR;
     for (size_t i = 0; i < plan->count; ++i) {
         char path[WPK_PATH];
-        const WpkPackage *p = &plan->items[i];
+        WpkPackage *p = &plan->items[i];
         if (wpk_object_path(s->env.store, p->digest, path, error) != WPK_OK) return WPK_ERROR;
         if (*p->source && wpk_kind(path) == WPK_ABSENT) {
             const WpkRemote *remote = wpk_remote_find(remotes, p);
             if (!remote) return wpk_error(error, "No verified delivery metadata for '%s'", p->name);
             if (wpk_mkdirs(s->objects, error) != WPK_OK ||
-                wpk_remote_materialize(s->env.store, s->objects, remote, offline || !remote->fresh, error) != WPK_OK)
+                wpk_remote_materialize(s->env.store, s->objects, remote, p, offline || !remote->fresh, error) != WPK_OK)
                 return WPK_ERROR;
         }
         if (wpk_package_root(plan, &plan->items[i], path, error) != WPK_OK) return WPK_ERROR;
@@ -370,9 +376,9 @@ static WpkStatus transact(Session *s, WpkCommand command, const char *argument, 
         if (command == WPK_DOCTOR && (status = wpk_wind_path(wind, error)) != WPK_OK) goto done;
         for (size_t i = 0; i < catalog.count; ++i) {
             const WpkPackage *p = &catalog.items[i], *active = wpk_selection_find(&previous, p->name);
-            char root[WPK_PATH], entry[WPK_PATH];
+            char root[WPK_PATH];
             if (command == WPK_DOCTOR && (wpk_package_root(&catalog, p, root, error) != WPK_OK ||
-                wpk_source_path(root, p->entry, entry, error) != WPK_OK)) {
+                wpk_check_package_entries(root, p, error) != WPK_OK)) {
                 status = wpk_error(error, "Cannot read installed entry for '%s' (%s)", p->name, p->digest);
                 goto done;
             }
