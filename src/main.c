@@ -115,6 +115,7 @@ done:
 #include "parser/astparse.h"
 #include "codegen/astcodegen.h"
 #include "modules/modules.h"
+#include "wndpkg/package.h"
 #include "target/target.h"
 #include "sema/targetcheck.h"
 #include "sema/definite.h"
@@ -177,6 +178,12 @@ static int report_c_build_error(const Program *p, WindDiagnostics *diags, FILE *
 }
 
 static int wind_main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-validate-v1"))
+        return wind_validate_package(argv[2], argv[3], 1);
+    if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-validate-sources-v2"))
+        return wind_validate_package(argv[2], argv[3], 0);
+    if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-validate-plan-v2"))
+        return wind_validate_plan(argv[2], argv[3]);
     WindCli cli = {0};
     int result = wind_cli_parse(argc, argv, &cli);
     if (result >= 0) { wind_diag_free(&cli.diags); return result; }
@@ -191,6 +198,7 @@ static int wind_main(int argc, char **argv) {
     current_file = input;
 
     Program prog = {0};
+    WpkReader reader = {0};
     HostedAnalysis *analysis = NULL;
     char scratch[WIND_PATH_CAP];
     char generated_path[WIND_PATH_CAP + sizeof "/output_ast.c"] = "output_ast.c";
@@ -250,7 +258,7 @@ static int wind_main(int argc, char **argv) {
             goto done;
         }
         if (!wind_check_freestanding_unit(&prog, src, &diags, 0) ||
-            !wind_load_modules(&prog, src, &diags, target.mode) ||
+            !wind_load_modules(&prog, src, &diags, target.mode, &reader) ||
             !wind_register_nominals(&prog, &diags, 0) ||
             !wind_check_freestanding_types(&prog, &diags, target.profile) ||
             !wind_check_definite(&prog, src, &diags, 1))
@@ -276,7 +284,7 @@ static int wind_main(int argc, char **argv) {
         goto failed;
     }
 #endif
-    if (!wind_load_modules(&prog, src, &diags, target.mode) ||
+    if (!wind_load_modules(&prog, src, &diags, target.mode, &reader) ||
         !ast_resolve_c_imports(&prog, src, &diags)) goto failed;
 
     if (mode_ast) {
@@ -347,6 +355,7 @@ static int wind_main(int argc, char **argv) {
     if (!private_build && diags.mode != DIAG_COMPACT && diags.mode != DIAG_SIMPLE)
         fprintf(stderr, C_CYN "Done: %s" C_RST "\n", app);
     if (run_after) {
+        wpk_reader_close(&reader);
         char **args = calloc((size_t)cli.program_argc + 2, sizeof *args);
         if (!args) goto failed;
         args[0] = app;
@@ -355,6 +364,7 @@ static int wind_main(int argc, char **argv) {
         free(args);
     }
 done:
+    wpk_reader_close(&reader);
     if (private_build) wind_scratch_clean(scratch, generated_path, app);
     hosted_analysis_destroy(analysis);
     ast_free_program(&prog);
@@ -364,6 +374,7 @@ done:
 gcc_failed:
     wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_GCC, .message = "C compiler could not build the generated C code"});
 failed:
+    wpk_reader_close(&reader);
     if (private_build) wind_scratch_clean(scratch, generated_path, app);
     hosted_analysis_destroy(analysis);
     wind_diag_summary(&diags);

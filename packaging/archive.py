@@ -55,6 +55,10 @@ def source_file(name):
         return True
     return any(re.fullmatch(pattern, name) for pattern in (
         r"src/(?:[A-Za-z0-9_-]+/)?[A-Za-z0-9_-]+\.[ch]",
+        r"src/packager/(?:build\.mk|README\.md)",
+        r"src/packager/include/wndpkg/[a-z]+\.h",
+        r"src/packager/src/(?:[a-z]+/)?[a-z]+\.[ch]",
+        r"src/packager/vendor/tomlc99/(?:LICENSE|UPSTREAM\.md|toml\.[ch])",
         r"runtime/[A-Za-z0-9_-]+\.[ch]", r"runtime/README\.md",
         r"examples/(?:[A-Za-z0-9_-]+/)+[A-Za-z0-9_-]+\.(?:wnd|windbind|md|ld|S|c)",
         r"logos/wind_[0-9]+x[0-9]+\.png",

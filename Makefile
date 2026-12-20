@@ -24,14 +24,19 @@ DEPS = $(OBJS:.o=.d)
 
 all: $(TARGET)
 
-$(TARGET): $(OBJS)
-	$(CC) $(OBJS) -o $(TARGET) $(LDFLAGS) $(WIND_PLATFORM_LIBS)
+include src/packager/build.mk
+
+$(TARGET): $(OBJS) $(WPK_CORE)
+	$(CC) $(OBJS) $(WPK_CORE) -o $(TARGET) $(LDFLAGS) $(WIND_PLATFORM_LIBS)
 
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -iquote runtime -c $< -o $@
 
 src/build/cli.o: VERSION
 src/build/cli.o: CPPFLAGS += -DWIND_VERSION='"$(WIND_VERSION)"'
+src/modules/modules.o: VERSION
+src/modules/modules.o: CPPFLAGS += -I$(WPK_DIR)/include -DWIND_VERSION='"$(WIND_VERSION)"'
+src/main.o: CPPFLAGS += -I$(WPK_DIR)/include
 
 ifneq ($(strip $(WIND_CLANG_INCLUDE)),)
 src/ffi/cheader.o: CPPFLAGS += -I"$(WIND_CLANG_INCLUDE)"
@@ -84,3 +89,5 @@ clean:
 	rm -f wind wind.exe
 	rm -f src/*.o src/*.d src/*/*.o src/*/*.d
 	rm -f output_ast.c app app.exe
+	rm -f $(WPK_CORE_OBJECTS) $(WPK_MANAGER_OBJECTS) $(WPK_CLI_OBJECT)
+	rm -f $(WPK_CORE_OBJECTS:.o=.d) $(WPK_MANAGER_OBJECTS:.o=.d) $(WPK_CLI_OBJECT:.o=.d) $(WPK_CORE) $(WPK_MANAGER) wndpkg wndpkg.exe

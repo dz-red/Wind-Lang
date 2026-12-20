@@ -173,7 +173,30 @@ static int process_image(const char *arg, wchar_t image[WIND_PATH_CAP]) {
     return len && len < WIND_PATH_CAP;
 }
 
-int wind_spawn(char *const args[], FILE *log, int c_locale) {
+static HANDLE redirect_file(FILE *file) {
+    HANDLE self = GetCurrentProcess(), handle = NULL;
+    if (!DuplicateHandle(self, (HANDLE)_get_osfhandle(_fileno(file)), self,
+                         &handle, 0, TRUE, DUPLICATE_SAME_ACCESS)) return NULL;
+    return handle;
+}
+
+static wchar_t *environment_block(char *const env[]) {
+    wchar_t *block = calloc(32767, sizeof *block);
+    if (!block) return NULL;
+    size_t used = 0;
+    for (size_t i = 0; env[i]; ++i) {
+        wchar_t *item = wind_path_wide(env[i]);
+        size_t n = item ? wcslen(item) + 1 : 0;
+        if (!n || n >= 32767 - used) { free(item); free(block); return NULL; }
+        memcpy(block + used, item, n * sizeof *item);
+        used += n;
+        free(item);
+    }
+    return block;
+}
+
+static int spawn(char *const args[], FILE *log, int c_locale, FILE *output,
+                 const char *directory, char *const env[]) {
     wchar_t line[32767];
     if (!command_line(line, args)) {
         fputs("[wind] invalid or oversized process arguments\n", stderr);
@@ -189,13 +212,18 @@ int wind_spawn(char *const args[], FILE *log, int c_locale) {
     si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
     si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-    HANDLE redirected = NULL;
-    if (log) {
-        HANDLE self = GetCurrentProcess();
-        if (!DuplicateHandle(self, (HANDLE)_get_osfhandle(_fileno(log)), self,
-                             &redirected, 0, TRUE, DUPLICATE_SAME_ACCESS)) return 127;
-        si.hStdError = redirected;
+    HANDLE redirected = log ? redirect_file(log) : NULL, printed = output ? redirect_file(output) : NULL;
+    wchar_t *cwd = directory ? wind_path_wide(directory) : NULL;
+    wchar_t *block = env ? environment_block(env) : NULL;
+    if ((log && !redirected) || (output && !printed) || (directory && !cwd) || (env && !block)) {
+        if (redirected) CloseHandle(redirected);
+        if (printed) CloseHandle(printed);
+        free(cwd);
+        free(block);
+        return 127;
     }
+    if (redirected) si.hStdError = redirected;
+    if (printed) si.hStdOutput = printed;
     wchar_t *old_locale = NULL;
     if (c_locale) {
         DWORD n = GetEnvironmentVariableW(L"LC_ALL", NULL, 0);
@@ -204,17 +232,24 @@ int wind_spawn(char *const args[], FILE *log, int c_locale) {
             if (!old_locale || GetEnvironmentVariableW(L"LC_ALL", old_locale, n) >= n) {
                 free(old_locale);
                 if (redirected) CloseHandle(redirected);
+                if (printed) CloseHandle(printed);
+                free(cwd);
+                free(block);
                 return 127;
             }
         }
         SetEnvironmentVariableW(L"LC_ALL", L"C");
     }
     PROCESS_INFORMATION process;
-    BOOL started = CreateProcessW(image, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &process);
+    BOOL started = CreateProcessW(image, line, NULL, NULL, TRUE, env ? CREATE_UNICODE_ENVIRONMENT : 0,
+                                  block, cwd, &si, &process);
     DWORD error = GetLastError();
     if (c_locale) SetEnvironmentVariableW(L"LC_ALL", old_locale);
     free(old_locale);
     if (redirected) CloseHandle(redirected);
+    if (printed) CloseHandle(printed);
+    free(cwd);
+    free(block);
     if (!started) {
         fprintf(log ? log : stderr, "[wind] cannot start %s (Windows error %lu)\n", args[0], (unsigned long)error);
         if (log) fflush(log);
@@ -243,11 +278,17 @@ void wind_scratch_clean(const char *dir, const char *source, const char *app) {
     rmdir(dir);
 }
 
-int wind_spawn(char *const args[], FILE *log, int c_locale) {
+extern char **environ;
+
+static int spawn(char *const args[], FILE *log, int c_locale, FILE *output,
+                 const char *directory, char *const env[]) {
     pid_t child = fork();
     if (child < 0) { perror("fork"); return 127; }
     if (child == 0) {
         if (log && dup2(fileno(log), STDERR_FILENO) < 0) _exit(127);
+        if (output && dup2(fileno(output), STDOUT_FILENO) < 0) _exit(127);
+        if (directory && chdir(directory) != 0) _exit(127);
+        if (env) environ = (char **)env;
         if (c_locale && setenv("LC_ALL", "C", 1) != 0) _exit(127);
         execvp(args[0], args);
         perror(args[0]);
@@ -263,3 +304,11 @@ int wind_spawn(char *const args[], FILE *log, int c_locale) {
     return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : 127;
 }
 #endif
+
+int wind_spawn(char *const args[], FILE *log, int c_locale) {
+    return spawn(args, log, c_locale, NULL, NULL, NULL);
+}
+
+int wind_spawn_env(char *const args[], FILE *output, const char *directory, char *const env[]) {
+    return spawn(args, NULL, 0, output, directory, env);
+}
