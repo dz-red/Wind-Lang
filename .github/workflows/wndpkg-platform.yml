@@ -92,7 +92,17 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install build dependencies
-        run: brew install bdw-gc curl libarchive cjson openssl@3
+        env:
+          ARCH: ${{ matrix.arch }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+        run: |
+          if [ "$ARCH" = x86_64 ]; then
+            deps=(bdw-gc cjson openssl@3)
+          else
+            deps=(bdw-gc curl libarchive cjson openssl@3)
+          fi
+          brew install "${deps[@]}"
       - name: Build and stage native executables
         env:
           ARCH: ${{ matrix.arch }}
@@ -101,13 +111,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test -z "$(git ls-files -- ':(glob)**/.gitignore')"
           ssl="$(brew --prefix openssl@3)"
-          curl="$(brew --prefix curl)"
-          archive="$(brew --prefix libarchive)"
           json="$(brew --prefix cjson)"
+          delivery_cppflags="-I$json/include"
+          delivery_libs="-L$json/lib -lcurl -larchive -lcjson"
+          if [ "$ARCH" = arm64 ]; then
+            curl="$(brew --prefix curl)"
+            archive="$(brew --prefix libarchive)"
+            delivery_cppflags="-I$curl/include -I$archive/include $delivery_cppflags"
+            delivery_libs="-L$curl/lib -L$archive/lib $delivery_libs"
+          fi
           make -j2 CC=clang all wndpkg wndpkg-core wndpkg-manager \
             WPK_CRYPTO_CPPFLAGS="-I$ssl/include" WPK_CRYPTO_LIBS="-L$ssl/lib -lcrypto" \
-            WPK_DELIVERY_CPPFLAGS="-I$curl/include -I$archive/include -I$json/include" \
-            WPK_DELIVERY_LIBS="-L$curl/lib -L$archive/lib -L$json/lib -lcurl -larchive -lcjson"
+            WPK_DELIVERY_CPPFLAGS="$delivery_cppflags" WPK_DELIVERY_LIBS="$delivery_libs"
           make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
           install -m 755 wndpkg "$RUNNER_TEMP/Wind stage/bin/"
           for binary in wind wndpkg; do

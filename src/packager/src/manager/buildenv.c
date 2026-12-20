@@ -105,7 +105,7 @@ void wpk_build_doctor(void) {
 static int read_requirement(FILE *file, char *value, size_t size, const char *allowed) {
     if (!fgets(value, (int)size, file)) return 0;
     size_t length = strspn(value, allowed);
-    if (!length || strcmp(value + length, "\n")) return 0;
+    if (!length || (strcmp(value + length, "\n") && strcmp(value + length, "\r\n"))) return 0;
     value[length] = '\0';
     return 1;
 }
