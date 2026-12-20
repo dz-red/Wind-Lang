@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#ifndef _WIN32
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#elif !defined(_WIN32)
 #define _XOPEN_SOURCE 700
 #endif
 #include "internal.h"

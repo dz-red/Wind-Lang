@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: wndpkg-platform-${{ github.ref }}
+  group: wndpkg-platform-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

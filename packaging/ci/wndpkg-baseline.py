@@ -40,8 +40,8 @@ def main():
             collector = "--boehm" if args.boehm else "--wgc"
             return wind("run", collector, f"--cc={args.cc}", source).stdout.strip()
 
-        def diagnostic(source, code, message):
-            err = wind("check", "--diag=learn", source, status=1).stderr
+        def diagnostic(source, code, message, *flags):
+            err = wind("check", "--diag=learn", *flags, source, status=1).stderr
             assert code in err and message in err, err
             return err
 
@@ -84,7 +84,7 @@ def main():
 
         freestanding = project / "freestanding.wnd"
         write(freestanding, f"target freestanding\nc.import <{binding}>\n")
-        diagnostic(freestanding, "W6002", "requires the hosted target")
+        diagnostic(freestanding, "W6002", "requires the hosted target", "--target=x86_64-elf")
         print("Freestanding: c.import remains a Hosted-only feature: OK")
 
         if args.skip_auto:

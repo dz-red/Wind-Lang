@@ -153,7 +153,7 @@ def main():
         install(manifest_source, "--local", "--path", alternate, cwd=isolated)
         assert digest(isolated / "wind.lock", "declared")["version"] == "1.2.3-alpha.1"
         fs = program(isolated / "main.wnd", "target freestanding\ntake number from declared\nexport func.entry() -> u32 { return number() }\n")
-        run(args.wind, "check", fs, settings=custom)
+        run(args.wind, "check", "--target=x86_64-elf", fs, settings=custom)
         assert "Selected snapshot" in install(
             manifest_source, "--path", alternate, cwd=project, status=1
         ).stderr

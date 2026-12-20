@@ -74,7 +74,7 @@ def main():
         run(options.wndpkg, "doctor")
 
         write(program, "target freestanding\nuse nativecalc\n")
-        assert "requires the Hosted target" in run(options.wind, "check", program, status=1).stderr
+        assert "requires the Hosted target" in run(options.wind, "check", "--target=x86_64-elf", program, status=1).stderr
 
         write(project / "nativecalc.wnd", "func.answer() -> int { return 41 }\n")
         write(program, "use nativecalc as n\nterminal.paste -> n.answer() + 1\n")
