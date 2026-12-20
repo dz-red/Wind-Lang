@@ -103,6 +103,17 @@ jobs:
             deps=(bdw-gc curl libarchive cjson openssl@3)
           fi
           brew install "${deps[@]}"
+      - name: Build libarchive for Intel macOS
+        if: matrix.arch == 'x86_64'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz -o archive.tar.xz
+          echo 'a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  archive.tar.xz' | shasum -a 256 -c -
+          tar -xf archive.tar.xz
+          cmake -S libarchive-3.8.11 -B archive-build \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/archive" -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF
+          cmake --build archive-build --parallel 3 --target install
       - name: Build and stage native executables
         env:
           ARCH: ${{ matrix.arch }}
@@ -119,6 +130,10 @@ jobs:
             archive="$(brew --prefix libarchive)"
             delivery_cppflags="-I$curl/include -I$archive/include $delivery_cppflags"
             delivery_libs="-L$curl/lib -L$archive/lib $delivery_libs"
+          else
+            archive="$RUNNER_TEMP/archive"
+            delivery_cppflags="-I$archive/include $delivery_cppflags"
+            delivery_libs="-L$archive/lib -Wl,-rpath,$archive/lib $delivery_libs"
           fi
           make -j2 CC=clang all wndpkg wndpkg-core wndpkg-manager \
             WPK_CRYPTO_CPPFLAGS="-I$ssl/include" WPK_CRYPTO_LIBS="-L$ssl/lib -lcrypto" \
