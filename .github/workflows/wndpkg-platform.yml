@@ -1,0 +1,132 @@
+name: wndpkg native platform checks
+
+on:
+  push:
+    branches: [ci/wndpkg-platform]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wndpkg-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x86_64 (UCRT64)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-gc mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-libarchive mingw-w64-ucrt-x86_64-cjson
+            mingw-w64-ucrt-x86_64-openssl
+      - name: Build and stage native executables
+        shell: msys2 {0}
+        run: |
+          set -eu
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git ls-files -- ':(glob)**/.gitignore')"
+          make -j2 all wndpkg wndpkg-core wndpkg-manager
+          make install PREFIX='/Wind stage' DESTDIR="$PWD/ci-stage"
+          install -m 755 wndpkg.exe 'ci-stage/Wind stage/bin/'
+          for binary in wind wndpkg; do
+            objdump -f "ci-stage/Wind stage/bin/$binary.exe" | grep -F 'file format pei-x86-64'
+            objdump -p "ci-stage/Wind stage/bin/$binary.exe" | grep 'DLL Name:'
+          done
+      - name: Run package manager and compiler tests
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
+          $wind = (Resolve-Path 'ci-stage/Wind stage/bin/wind.exe').Path
+          $wndpkg = (Resolve-Path 'ci-stage/Wind stage/bin/wndpkg.exe').Path
+          & $wind --version
+          & $wndpkg --version
+          & $wndpkg --help
+          foreach ($test in @('stage1', 'stage2', 'stage3')) {
+            python "src/packager/tests/$test.py" $wind $wndpkg --cc gcc --boehm
+          }
+          foreach ($cc in @('gcc', 'clang')) {
+            if ((Get-Command "$cc.exe").Source -ne "$env:MSYS2_ROOT\ucrt64\bin\$cc.exe") {
+              throw "Expected UCRT64 $cc on PATH"
+            }
+            python packaging/ci/wndpkg-baseline.py $wind --cc $cc --boehm --skip-auto
+            python src/packager/tests/stage4.py $wind $wndpkg --cc $cc --boehm --system-only
+          }
+          'Coverage: UCRT64 build/run, Boehm, system WindBind paths and source-build rejection. No VM build or bundled native artifact qualification.' >> $env:GITHUB_STEP_SUMMARY
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: brew install bdw-gc curl libarchive cjson openssl@3
+      - name: Build and stage native executables
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git ls-files -- ':(glob)**/.gitignore')"
+          ssl="$(brew --prefix openssl@3)"
+          curl="$(brew --prefix curl)"
+          archive="$(brew --prefix libarchive)"
+          json="$(brew --prefix cjson)"
+          make -j2 CC=clang all wndpkg wndpkg-core wndpkg-manager \
+            WPK_CRYPTO_CPPFLAGS="-I$ssl/include" WPK_CRYPTO_LIBS="-L$ssl/lib -lcrypto" \
+            WPK_DELIVERY_CPPFLAGS="-I$curl/include -I$archive/include -I$json/include" \
+            WPK_DELIVERY_LIBS="-L$curl/lib -L$archive/lib -L$json/lib -lcurl -larchive -lcjson"
+          make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
+          install -m 755 wndpkg "$RUNNER_TEMP/Wind stage/bin/"
+          for binary in wind wndpkg; do
+            lipo "$RUNNER_TEMP/Wind stage/bin/$binary" -verify_arch "$ARCH"
+            otool -L "$RUNNER_TEMP/Wind stage/bin/$binary"
+          done
+      - name: Run package manager and compiler tests
+        run: |
+          gc="$(brew --prefix bdw-gc)"
+          export CPATH="$gc/include" LIBRARY_PATH="$gc/lib"
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          wind="$RUNNER_TEMP/Wind stage/bin/wind"
+          wndpkg="$RUNNER_TEMP/Wind stage/bin/wndpkg"
+          "$wind" --version
+          "$wndpkg" --version
+          "$wndpkg" --help
+          for test in stage1 stage2 stage3; do
+            python3 "src/packager/tests/$test.py" "$wind" "$wndpkg" --cc clang
+          done
+          python3 packaging/ci/wndpkg-baseline.py "$wind" --cc clang --skip-auto
+          python3 src/packager/tests/stage4.py "$wind" "$wndpkg" --cc clang --system-only
+          echo 'Coverage: native build/run, WGC, system WindBind paths and source-build rejection. No VM build or bundled native artifact qualification.' >> "$GITHUB_STEP_SUMMARY"

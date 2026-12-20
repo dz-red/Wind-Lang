@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -14,8 +15,12 @@ def main():
     parser.add_argument("wind", type=lambda name: Path(name).resolve())
     parser.add_argument("wndpkg", type=lambda name: Path(name).resolve())
     parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--boehm", action="store_true")
+    parser.add_argument("--system-only", action="store_true", help="omit Linux ELF fixtures")
     parser.add_argument("--build", action="append", default=[], choices=["make", "cmake", "meson"])
     options = parser.parse_args()
+    if options.system_only and options.build:
+        parser.error("--system-only cannot be combined with --build")
 
     with tempfile.TemporaryDirectory(prefix="wndpkg-stage4-") as directory:
         work = Path(directory).resolve()
@@ -27,6 +32,8 @@ def main():
         def run(binary, *args, status=0):
             if binary == options.wind and args[0] == "run" and not any(str(arg).startswith("--cc=") for arg in args):
                 args = (*args[:-1], f"--cc={options.cc}", args[-1])
+            if options.boehm and binary == options.wind and args[0] == "run":
+                args = tuple("--boehm" if arg == "--wgc" else arg for arg in args)
             result = subprocess.run([binary, *args], cwd=project, env=env, text=True,
                                     capture_output=True, timeout=90)
             assert result.returncode == status, (args, result)
@@ -37,7 +44,7 @@ def main():
             path.write_text(text, encoding="utf-8")
             return path
 
-        declaration = 'header <stdlib.h>\nlink "c"\nfunc magnitude(int.value) -> int = abs\n'
+        declaration = 'header <stdlib.h>\nlink "m"\nfunc magnitude(int.value) -> int = abs\n'
         native = work / "nativecalc"
         write(native / "nativecalc.windbind", declaration)
         run(options.wndpkg, "install", "--local", native)
@@ -81,6 +88,19 @@ def main():
         write(rejected / "rejected.windbind", 'header <wndpkg_missing_header.h>\nlink "wndpkg_missing_library"\n')
         assert "Missing system dependency" in run(options.wndpkg, "install", "--local", rejected, status=1).stderr
         assert lock.read_bytes() == old_lock
+        if options.system_only:
+            if sys.platform in ("darwin", "win32"):
+                pending = work / "needs_runner"
+                write(pending / "needs_runner.windbind", declaration)
+                write(pending / "wind.toml", 'schema = 1\n[package]\nname = "needs_runner"\n'
+                      'type = "native"\n[build]\nsystem = "make"\noutput = "libneeds_runner.a"\n')
+                write(pending / "Makefile", "all:\n\t@echo WNDPKG_UNISOLATED_BUILD\n")
+                failure = run(options.wndpkg, "install", "--local", "--offline", pending, status=1)
+                assert "unsupported ABI for native source build" in failure.stderr, failure
+                assert "WNDPKG_UNISOLATED_BUILD" not in failure.stdout + failure.stderr
+                assert lock.read_bytes() == old_lock
+            print("wndpkg Stage 4 (system-only): Native/Hybrid calls, lock v3 and legacy priority: OK")
+            return
 
         package = work / "archcalc"
         source = write(work / "scaled.c", "int scale(int value) { return value * 2; }\n")

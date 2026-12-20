@@ -70,6 +70,7 @@ def main():
     parser.add_argument("wind", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("wndpkg", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--boehm", action="store_true")
     parser.add_argument("--isolate-offline", action="store_true", help="Run offline CLI commands in a network namespace")
     parser.add_argument("--native-build", action="store_true", help="Build a signed native source fixture using bubblewrap")
     options = parser.parse_args()
@@ -180,7 +181,8 @@ def main():
             return payload
 
         def run(folder, expected):
-            result = call(options.wind, "run", "--wgc", f"--cc={options.cc}", folder / "main.wnd", cwd=folder)
+            collector = "--boehm" if options.boehm else "--wgc"
+            result = call(options.wind, "run", collector, f"--cc={options.cc}", folder / "main.wnd", cwd=folder)
             assert result.stdout.strip() == expected, result
 
         def unusual(tar, name, kind, link=None):

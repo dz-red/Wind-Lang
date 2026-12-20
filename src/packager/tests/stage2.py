@@ -18,6 +18,7 @@ def main():
     parser.add_argument("wind", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("wndpkg", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--boehm", action="store_true")
     parser.add_argument("--fsync-fault", type=lambda p: Path(p).resolve(strict=True))
     options = parser.parse_args()
     with TemporaryDirectory(prefix="wndpkg stage2 ") as tmp:
@@ -70,7 +71,8 @@ def main():
             return next(p for p in lock(path)["package"] if p["name"] == name)
 
         def execute(cwd, expected, settings=env, cc=options.cc):
-            result = call(options.wind, "run", "--wgc", f"--cc={cc}", cwd / "main.wnd",
+            collector = "--boehm" if options.boehm else "--wgc"
+            result = call(options.wind, "run", collector, f"--cc={cc}", cwd / "main.wnd",
                           cwd=cwd, settings=settings)
             assert result.stdout.strip() == expected, result
 
@@ -276,7 +278,8 @@ if not ready.exists():
 os.execvp({options.cc!r}, [{options.cc!r}, *sys.argv[1:]])
 """)
     wrapper.chmod(0o700)
-    child = subprocess.Popen([options.wind, "run", "--wgc", f"--cc={wrapper}", directory / "main.wnd"],
+    collector = "--boehm" if options.boehm else "--wgc"
+    child = subprocess.Popen([options.wind, "run", collector, f"--cc={wrapper}", directory / "main.wnd"],
                              cwd=directory, env=env, encoding="utf-8", stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)
     try:

@@ -18,6 +18,7 @@ def main():
     parser.add_argument("wind", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("wndpkg", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--cc", default="gcc")
+    parser.add_argument("--boehm", action="store_true")
     parser.add_argument("--fsync-fault", type=lambda p: Path(p).resolve(strict=True))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="wndpkg baseline ") as d:
@@ -43,7 +44,8 @@ def main():
             return path
 
         def execute(path, expected, settings=env):
-            assert run(args.wind, "run", "--wgc", f"--cc={args.cc}", path, settings=settings).stdout.strip() == expected
+            collector = "--boehm" if args.boehm else "--wgc"
+            assert run(args.wind, "run", collector, f"--cc={args.cc}", path, settings=settings).stdout.strip() == expected
 
         def digest(lock, name="fixture"):
             data = tomllib.loads(lock.read_text(encoding="utf-8"))
