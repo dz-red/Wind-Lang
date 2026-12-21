@@ -10,6 +10,8 @@ typedef struct {
     WindCommand command;
     int run_after, mode_ast, mode_check, mode_emit_c, from_stdin;
     int gc_strings, collector_requested;
+    int memcheck, memcheck_json, memcheck_strict, memcheck_report_options;
+    const char *memcheck_output;
     const char *input, *object_path, *compiler;
     int program_argc;
     char **program_argv;

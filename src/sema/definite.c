@@ -8,8 +8,28 @@
 #include "sema/expression.h"
 #include "sema/nominal.h"
 
-typedef struct { unsigned char *set; int live; } State;
-typedef struct { State *caught, *broken, *continued; } Edges;
+typedef struct Registration {
+    const Stmt *statement;
+    const struct Registration *previous;
+    struct Registration *allocated;
+} Registration;
+typedef struct State {
+    unsigned char *set;
+    int live;
+    const Registration *pending;
+    struct State *next;
+} State;
+typedef struct Scope Scope;
+typedef struct { State *state; const Scope *scope; } Edge;
+typedef struct { int returned, thrown, broken; } LoopExit;
+typedef struct { Edge caught, broken, continued; Scope *scope; LoopExit *iteration; int cleanup_body; } Edges;
+struct Scope {
+    const Scope *parent;
+    const Block *body;
+    Edge caught;
+    LoopExit *iteration;
+    int reached, registered, function;
+};
 typedef struct { size_t start, width; } Place;
 typedef struct StartupCall {
     const Stmt *function;
@@ -23,14 +43,15 @@ typedef struct {
     WindDiagnostics *diags;
     WindRange interpolation;
     const StartupCall *calls;
-    int failed, startup;
+    int failed, startup, freestanding;
     const Stmt *constructor_self;
     int returning_self;
     int in_super_arguments;
+    Registration *registrations;
 } Analysis;
 
 static State state(const Analysis *a, int live) {
-    State s = {calloc(a->count ? a->count : 1, 1), live};
+    State s = {.set = calloc(a->count ? a->count : 1, 1), .live = live};
     if (!s.set) { perror("calloc"); exit(1); }
     return s;
 }
@@ -38,14 +59,51 @@ static State state(const Analysis *a, int live) {
 static State copy(const Analysis *a, State input) {
     State s = state(a, input.live);
     memcpy(s.set, input.set, a->count);
+    s.pending = input.pending;
     return s;
 }
 
+static void discard(State *s) {
+    free(s->set);
+    while (s->next) {
+        State *next = s->next;
+        s->next = next->next;
+        free(next->set);
+        free(next);
+    }
+}
+
 static void join(const Analysis *a, State *into, State from) {
-    if (!into || !from.live) return;
-    if (!into->live) memcpy(into->set, from.set, a->count);
-    else for (size_t i = 0; i < a->count; i++) into->set[i] &= from.set[i];
-    into->live = 1;
+    if (!into) return;
+    for (const State *p = &from; p; p = p->next) {
+        if (!p->live) continue;
+        State *path = into;
+        while (path->live && path->pending != p->pending) {
+            if (!path->next) {
+                path->next = malloc(sizeof *path->next);
+                if (!path->next) { perror("allocate defer flow path"); exit(1); }
+                *path->next = state(a, 0);
+            }
+            path = path->next;
+        }
+        if (!path->live) memcpy(path->set, p->set, a->count);
+        else for (size_t i = 0; i < a->count; i++) path->set[i] &= p->set[i];
+        path->live = 1;
+        path->pending = p->pending;
+    }
+}
+
+static void register_defer(Analysis *a, State *s, const Stmt *statement) {
+    for (const Registration *r = a->registrations; r; r = r->allocated)
+        if (r->statement == statement && r->previous == s->pending) {
+            s->pending = r;
+            return;
+        }
+    Registration *r = malloc(sizeof *r);
+    if (!r) { perror("allocate defer flow registration"); exit(1); }
+    *r = (Registration){statement, s->pending, a->registrations};
+    a->registrations = r;
+    s->pending = r;
 }
 
 static size_t width(const Analysis *a, TypeId type) {
@@ -92,6 +150,7 @@ static void collect(Analysis *a, const Block *b) {
             case ST_REPEAT: collect(a, &s->as.repeatl.body); break;
             case ST_LOOP: collect(a, &s->as.loopl.body); break;
             case ST_TRY: collect(a, &s->as.tryc.body); collect(a, &s->as.tryc.catch_b); break;
+            case ST_DEFER: collect(a, &s->as.defer.body); break;
             default: break;
         }
     }
@@ -151,6 +210,74 @@ static void check_read(Analysis *a, State s, size_t j, int line, int col) {
 
 static void block(Analysis *a, State *s, Edges edges, const Block *b);
 
+static void run_action(Analysis *a, const Stmt *s, State *normal, State *thrown) {
+    State caught = state(a, 0);
+    Edges local = {.caught = {.state = &caught}, .cleanup_body = 1};
+    block(a, thrown, local, &s->as.defer.body);
+    join(a, thrown, caught);
+    discard(&caught);
+    caught = state(a, 0);
+    block(a, normal, local, &s->as.defer.body);
+    join(a, thrown, caught);
+    discard(&caught);
+}
+
+static void run_block_defers(Analysis *a, const Scope *scope, State *normal, State *thrown) {
+    for (int i = scope->reached; i-- > 0 && !a->failed;) {
+        const Stmt *s = scope->body->items[i];
+        if (s->kind != ST_DEFER || s->as.defer.function_scope) continue;
+        run_action(a, s, normal, thrown);
+    }
+}
+
+static void run_defers(Analysis *a, const Scope *scope, State *normal, State *thrown) {
+    if (scope->registered) run_block_defers(a, scope, normal, thrown);
+    if (scope->function) {
+        const Registration *pending = normal->live ? normal->pending : thrown->pending;
+        normal->pending = thrown->pending = NULL;
+        for (; pending && !a->failed; pending = pending->previous)
+            run_action(a, pending->statement, normal, thrown);
+    }
+}
+
+static void leave_edge(Analysis *a, const Scope *scope, Edge edge, State input, int throwing) {
+    if (input.next) {
+        State head = input;
+        head.next = NULL;
+        leave_edge(a, scope, edge, head, throwing);
+        leave_edge(a, scope, edge, *input.next, throwing);
+        return;
+    }
+    if (!input.live || a->failed) return;
+    while (scope != edge.scope) {
+        if (scope->iteration) {
+            if (throwing) scope->iteration->thrown = 1;
+            else if (!edge.scope) scope->iteration->returned = 1;
+        }
+        if (scope->registered || (scope->function && input.pending)) break;
+        scope = scope->parent;
+    }
+    if (scope == edge.scope) { join(a, edge.state, input); return; }
+    State normal = throwing ? state(a, 0) : copy(a, input);
+    State thrown = throwing ? copy(a, input) : state(a, 0);
+    run_defers(a, scope, &normal, &thrown);
+    leave_edge(a, scope->parent, edge, normal, 0);
+    leave_edge(a, scope->parent, throwing ? edge : scope->caught, thrown, 1);
+    discard(&normal);
+    discard(&thrown);
+}
+
+static int observes_exception(Edges edges) {
+    if (edges.caught.state) return 1;
+    for (const Scope *s = edges.scope; s; s = s->parent) if (s->registered || s->function) return 1;
+    return 0;
+}
+
+static void may_throw(Analysis *a, Edges edges, State input) {
+    if (a->freestanding) return;
+    leave_edge(a, edges.scope, edges.caught, input, 1);
+}
+
 static void startup_call(Analysis *a, State s, const Stmt *f) {
     if (!a->startup || !f || a->failed) return;
     for (const StartupCall *frame = a->calls; frame; frame = frame->parent)
@@ -167,7 +294,7 @@ static void startup_call(Analysis *a, State s, const Stmt *f) {
     a->in_super_arguments = a->returning_self = 0;
     State work = copy(a, s);
     block(a, &work, (Edges){0}, &f->as.func.body);
-    free(work.set);
+    discard(&work);
     a->interpolation = old_range;
     a->constructor_self = old_self;
     a->in_super_arguments = old_super_arguments;
@@ -178,6 +305,7 @@ static void startup_call(Analysis *a, State s, const Stmt *f) {
 
 static void read_expr(Analysis *a, State s, Edges edges, const Expr *e) {
     if (!e || !s.live || a->failed) return;
+    if (e->implicit_conversion == WIND_CONVERT_FRAC_TO_INT) may_throw(a, edges, s);
     if (a->constructor_self && e->symbol && e->symbol == a->constructor_self->symbol && !a->returning_self) {
         wind_diag_emit(a->diags, &(WindDiagnostic){.code = WD_UNINITIALIZED, .source = a->source,
             .primary = {e->line, e->col, e->line, e->col + 1}, .message = "self cannot escape or be used as a receiver during construction"});
@@ -199,25 +327,42 @@ static void read_expr(Analysis *a, State s, Edges edges, const Expr *e) {
     }
     switch (e->kind) {
         case EX_GROUP: read_expr(a, s, edges, e->as.group.inner); break;
-        case EX_UNARY: read_expr(a, s, edges, e->as.unary.e); break;
+        case EX_UNARY: {
+            read_expr(a, s, edges, e->as.unary.e);
+            int64_t result;
+            if (observes_exception(edges) && e->as.unary.op == TK_MINUS && e->resolved_type == WT_INT &&
+                !wind_constant_integer(e, &result)) may_throw(a, edges, s);
+            break;
+        }
         case EX_BINARY: {
             read_expr(a, s, edges, e->as.binary.l);
             int left = truth(e->as.binary.l);
             if (!((e->as.binary.op == TK_AND && left == 0) || (e->as.binary.op == TK_OR && left == 1)))
                 read_expr(a, s, edges, e->as.binary.r);
+            TokenKind op = e->as.binary.op;
+            int64_t result;
+            if (observes_exception(edges) && e->resolved_type == WT_INT &&
+                (op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH || op == TK_MOD) &&
+                !wind_constant_integer(e, &result)) may_throw(a, edges, s);
             break;
         }
         case EX_DOT: {
             const Expr *receiver = e->as.dot.obj;
             while (receiver->kind == EX_GROUP) receiver = receiver->as.group.inner;
-            if (!e->field.reference || !a->constructor_self || receiver->symbol != a->constructor_self->symbol)
+            if (!e->field.reference || !a->constructor_self || receiver->symbol != a->constructor_self->symbol) {
                 read_expr(a, s, edges, e->as.dot.obj);
+                if (e->field.reference) may_throw(a, edges, s);
+            }
             break;
         }
-        case EX_INDEX:
+        case EX_INDEX: {
             read_expr(a, s, edges, e->as.index.coll);
             read_expr(a, s, edges, e->as.index.idx);
+            int64_t index;
+            if (observes_exception(edges) && e->array_bound && !wind_constant_integer(e->as.index.idx, &index))
+                may_throw(a, edges, s);
             break;
+        }
         case EX_CALL: {
             read_expr(a, s, edges, e->call_plan.receiver ? e->call_plan.receiver : e->as.call.callee);
             int old = a->in_super_arguments;
@@ -234,7 +379,7 @@ static void read_expr(Analysis *a, State s, Edges edges, const Expr *e) {
                 const Expr *arg = e->as.call.args[i];
                 if (arg->kind == EX_IDENT) startup_call(a, s, arg->call_plan.target);
             }
-            join(a, edges.caught, s);
+            may_throw(a, edges, s);
             break;
         }
         case EX_INTERP: {
@@ -272,35 +417,44 @@ static void branch(Analysis *a, State *s, Edges edges, const Stmt *st) {
             State next = copy(a, *s);
             block(a, &next, edges, &clause.body);
             join(a, &out, next);
-            free(next.set);
+            discard(&next);
         }
         if (condition == 1) s->live = 0;
     }
     if (st->as.iff.has_else) block(a, s, edges, &st->as.iff.else_b);
     join(a, &out, *s);
-    free(s->set);
+    discard(s);
     *s = out;
 }
 
-static void loop(Analysis *a, State *s, Edges edges, const Block *body,
-                 int enters, int can_skip, int can_finish_iteration) {
+static void loop(Analysis *a, State *s, Edges edges, const Block *body, const Expr *condition,
+                 int enters, int can_skip, int can_finish_iteration, int repeats) {
     if (!enters) return;
     State work = copy(a, *s), exits = state(a, 0), next = state(a, 0);
-    block(a, &work, (Edges){edges.caught, &exits, &next}, body);
+    LoopExit iteration = {0};
+    block(a, &work, (Edges){.caught = edges.caught, .broken = {&exits, edges.scope},
+          .continued = {&next, edges.scope}, .scope = edges.scope, .iteration = &iteration}, body);
+    join(a, &next, work);
+    /* Один произвольный проход сохраняет факты своего захвата. Остальные
+       проходы не снимают инициализацию уже созданных экземпляров. */
+    if (repeats) for (State *p = &next; p && !a->failed; p = p->next) {
+        State one = *p;
+        one.next = NULL;
+        if (condition && one.pending) read_expr(a, one, edges, condition);
+        if (iteration.thrown && one.pending) may_throw(a, edges, one);
+        if (iteration.returned && one.pending) leave_edge(a, edges.scope, (Edge){0}, one, 0);
+    }
     if (can_skip) join(a, &exits, *s);
-    if (can_finish_iteration) {
-        join(a, &exits, work);
+    if (can_finish_iteration || (repeats && iteration.broken)) {
         join(a, &exits, next);
     }
-    free(work.set);
-    free(next.set);
-    free(s->set);
+    discard(&work);
+    discard(&next);
+    discard(s);
     *s = exits;
 }
 
-static void block(Analysis *a, State *s, Edges edges, const Block *b) {
-    for (int i = 0; i < b->n && s->live && !a->failed; i++) {
-        const Stmt *st = b->items[i];
+static void statement(Analysis *a, State *s, Edges edges, Scope *scope, const Stmt *st) {
         const WindSource *old = a->source;
         if (st->source) a->source = st->source;
         switch (st->kind) {
@@ -317,6 +471,9 @@ static void block(Analysis *a, State *s, Edges edges, const Block *b) {
                 Place p = place(a, target);
                 if (!p.width || st->as.assign.op != TK_ASSIGN) read_expr(a, *s, edges, target);
                 read_expr(a, *s, edges, st->as.assign.value);
+                if (st->as.assign.op != TK_ASSIGN &&
+                    (st->as.assign.plan.type == WT_INT || st->as.assign.plan.type == WT_BOOL))
+                    may_throw(a, edges, *s);
                 if (p.width) memset(s->set + p.start, 1, p.width);
                 break;
             }
@@ -324,14 +481,14 @@ static void block(Analysis *a, State *s, Edges edges, const Block *b) {
             case ST_WHILE: {
                 read_expr(a, *s, edges, st->as.whilel.cond);
                 int cond = truth(st->as.whilel.cond);
-                loop(a, s, edges, &st->as.whilel.body, cond != 0, cond != 1, cond != 1);
+                loop(a, s, edges, &st->as.whilel.body, st->as.whilel.cond, cond != 0, cond != 1, cond != 1, 1);
                 break;
             }
             case ST_REPEAT: {
                 read_expr(a, *s, edges, st->as.repeatl.count);
                 int64_t n;
                 int known = count_literal(st->as.repeatl.count, &n);
-                loop(a, s, edges, &st->as.repeatl.body, !known || n > 0, !known, 1);
+                loop(a, s, edges, &st->as.repeatl.body, NULL, !known || n > 0, !known, 1, !known || n > 1);
                 break;
             }
             case ST_FOR: {
@@ -339,38 +496,51 @@ static void block(Analysis *a, State *s, Edges edges, const Block *b) {
                 read_expr(a, *s, edges, st->as.forr.to);
                 int64_t from, to;
                 int known = count_literal(st->as.forr.from, &from) && count_literal(st->as.forr.to, &to);
-                loop(a, s, edges, &st->as.forr.body, !known || from < to, !known, 1);
+                if (!known || from < INT32_MIN || from > INT32_MAX || to < INT32_MIN || to > INT32_MAX)
+                    may_throw(a, edges, *s);
+                loop(a, s, edges, &st->as.forr.body, NULL, !known || from < to, !known, 1, !known || to - from > 1);
                 break;
             }
             case ST_LOOP:
                 read_expr(a, *s, edges, st->as.loopl.coll);
-                loop(a, s, edges, &st->as.loopl.body, 1, 1, 1);
+                loop(a, s, edges, &st->as.loopl.body, NULL, 1, 1, 1, 1);
                 break;
             case ST_TRY: {
                 State caught = state(a, 0);
-                block(a, s, (Edges){&caught, edges.broken, edges.continued}, &st->as.tryc.body);
+                Edges attempt = edges;
+                attempt.caught = (Edge){&caught, edges.scope};
+                block(a, s, attempt, &st->as.tryc.body);
                 block(a, &caught, edges, &st->as.tryc.catch_b);
                 join(a, s, caught);
-                free(caught.set);
+                discard(&caught);
                 break;
             }
-            case ST_BREAK: join(a, edges.broken, *s); s->live = 0; break;
-            case ST_CONTINUE: join(a, edges.continued, *s); s->live = 0; break;
+            case ST_BREAK:
+                for (const Scope *p = scope; p && p != edges.broken.scope; p = p->parent)
+                    if (p->iteration) { p->iteration->broken = 1; break; }
+                leave_edge(a, scope, edges.broken, *s, 0);
+                s->live = 0;
+                break;
+            case ST_CONTINUE: leave_edge(a, scope, edges.continued, *s, 0); s->live = 0; break;
             case ST_RETURN:
                 a->returning_self = st->as.ret.constructor_result;
                 read_expr(a, *s, edges, st->as.ret.value);
                 a->returning_self = 0;
+                leave_edge(a, scope, (Edge){0}, *s, 0);
                 s->live = 0;
                 break;
             case ST_THROW:
                 read_expr(a, *s, edges, st->as.throwc.value);
-                join(a, edges.caught, *s);
+                may_throw(a, edges, *s);
                 s->live = 0;
                 break;
+            case ST_DEFER:
+                if (st->as.defer.function_scope) register_defer(a, s, st);
+                break;
             case ST_EXPR: read_expr(a, *s, edges, st->as.expr.expr); break;
-            case ST_OUTPUT: read_expr(a, *s, edges, st->as.output.value); break;
             case ST_HTTP_SERVE:
                 read_expr(a, *s, edges, st->as.serve.port);
+                may_throw(a, edges, *s);
                 for (int j = 0; j < st->as.serve.nroutes; j++) {
                     read_expr(a, *s, edges, st->as.serve.routes[j].path);
                     read_expr(a, *s, edges, st->as.serve.routes[j].handler);
@@ -379,11 +549,46 @@ static void block(Analysis *a, State *s, Edges edges, const Block *b) {
             default: break;
         }
         a->source = old;
+}
+
+static void block(Analysis *a, State *s, Edges edges, const Block *b) {
+    Scope scope = {.parent = edges.scope, .body = b, .caught = edges.caught,
+                   .function = !edges.scope && !edges.cleanup_body, .iteration = edges.iteration};
+    edges.scope = &scope;
+    edges.iteration = NULL;
+    for (int i = 0; i < b->n && s->live && !a->failed; i++) {
+        const Stmt *st = b->items[i];
+        if (!s->next) statement(a, s, edges, &scope, st);
+        else {
+            State merged = state(a, 0);
+            for (const State *p = s; p && !a->failed; p = p->next) {
+                State one = copy(a, *p);
+                statement(a, &one, edges, &scope, st);
+                join(a, &merged, one);
+                discard(&one);
+            }
+            discard(s);
+            *s = merged;
+        }
+        if (st->kind == ST_DEFER && !st->as.defer.function_scope) ++scope.registered;
+        scope.reached = i + 1;
     }
+    if (!s->live || a->failed || (!scope.registered && !scope.function)) return;
+    State merged = state(a, 0);
+    for (const State *p = s; p && !a->failed; p = p->next) {
+        State normal = copy(a, *p), thrown = state(a, 0);
+        run_defers(a, &scope, &normal, &thrown);
+        leave_edge(a, scope.parent, scope.caught, thrown, 1);
+        join(a, &merged, normal);
+        discard(&normal);
+        discard(&thrown);
+    }
+    discard(s);
+    *s = merged;
 }
 
 int wind_check_definite(const Program *p, const WindSource *source, WindDiagnostics *diags, int freestanding) {
-    Analysis a = {.source = source, .diags = diags, .program = p};
+    Analysis a = {.source = source, .diags = diags, .program = p, .freestanding = freestanding};
     for (int i = 0; i < p->body.n; i++) {
         const Stmt *s = p->body.items[i];
         if (s->kind == ST_VAR_DECL && s->as.decl.is_global) track(&a, s);
@@ -399,7 +604,7 @@ int wind_check_definite(const Program *p, const WindSource *source, WindDiagnost
             for (size_t j = 0; j < globals; j++) entry.set[j] = a.decls[j]->as.decl.init != NULL;
             a.source = f->source ? f->source : source;
             block(&a, &entry, (Edges){0}, &f->as.func.body);
-            free(entry.set);
+            discard(&entry);
         }
         a.count = globals;
     }
@@ -420,9 +625,14 @@ int wind_check_definite(const Program *p, const WindSource *source, WindDiagnost
             a.startup = 0;
             a.source = source;
             block(&a, &entry, (Edges){0}, &p->body);
-            free(entry.set);
+            discard(&entry);
         }
     }
     free(a.decls);
+    while (a.registrations) {
+        Registration *r = a.registrations;
+        a.registrations = r->allocated;
+        free(r);
+    }
     return !a.failed;
 }

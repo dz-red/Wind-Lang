@@ -34,10 +34,10 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [CustomMessages]
 english.PathTask=Add Wind's bin directory to the current user's PATH
 russian.PathTask=Добавить каталог Wind в PATH текущего пользователя
-english.TypesTask=Show document icons for .wnd and .windbind when no default is set
-russian.TypesTask=Показывать иконки .wnd и .windbind, если тип файлов ещё не настроен
-english.Toolchain=To build Wind programs, install MSYS2 UCRT64 GCC or Clang and Boehm GC. See the installation guide for exact commands. Wind does not install or replace your C toolchain.
-russian.Toolchain=Для сборки программ установите GCC или Clang из MSYS2 UCRT64 и Boehm GC. Команды приведены в руководстве по установке. Wind не устанавливает и не заменяет компилятор C.
+english.TypesTask=Show the .wnd icon when no default is set
+russian.TypesTask=Показывать иконку .wnd, если тип файлов ещё не настроен
+english.Toolchain=Install MSYS2 UCRT64 GCC or Clang and Boehm GC for Wind programs. For wndpkg install curl, libarchive, cjson and openssl in UCRT64. See the installation guide.
+russian.Toolchain=Для сборки программ установите GCC или Clang из MSYS2 UCRT64 и Boehm GC. Для wndpkg установите curl, libarchive, cjson и openssl в UCRT64. Команды приведены в руководстве.
 english.OpenGuide=Open the installation and C toolchain guide
 russian.OpenGuide=Открыть руководство по установке и настройке компилятора C
 
@@ -49,7 +49,6 @@ Name: filetypes; Description: "{cm:TypesTask}"; Flags: unchecked
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#InnoLicense}"; DestDir: "{app}\share\licenses\wind"; DestName: "Inno-Setup.txt"; Flags: ignoreversion
 Source: "..\file-types\windows\wind.ico"; DestDir: "{app}\share\wind\icons"; Flags: ignoreversion
-Source: "..\file-types\windows\windbind.ico"; DestDir: "{app}\share\wind\icons"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\share\doc\wind\INSTALL.md"; Description: "{cm:OpenGuide}"; Flags: postinstall shellexec skipifsilent unchecked; Languages: english
@@ -58,8 +57,6 @@ Filename: "{app}\share\doc\wind\INSTALL.ru.md"; Description: "{cm:OpenGuide}"; F
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\WindLang.Source"; ValueType: string; ValueData: "Wind source text"; Flags: uninsdeletevalue uninsdeletekeyifempty
 Root: HKCU; Subkey: "Software\Classes\WindLang.Source\DefaultIcon"; ValueType: string; ValueData: """{app}\share\wind\icons\wind.ico"",0"; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Classes\WindLang.Binding"; ValueType: string; ValueData: "WindBind binding text"; Flags: uninsdeletevalue uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Classes\WindLang.Binding\DefaultIcon"; ValueType: string; ValueData: """{app}\share\wind\icons\windbind.ico"",0"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [Code]
 const
@@ -122,8 +119,37 @@ procedure RemoveOwnedExtensions();
 begin
   RemoveOwnedExtensionValue('.wnd', '');
   RemoveOwnedExtensionValue('.wnd', 'PerceivedType');
+end;
+
+procedure RemoveOldCopy(const Path, LF, CRLF: String);
+var
+  Digest: String;
+begin
+  if not FileExists(Path) then Exit;
+  Digest := GetSHA256OfFile(Path);
+  if (Digest = LF) or (Digest = CRLF) then DeleteFile(Path);
+end;
+
+procedure UpgradeFileTypes();
+var
+  Key, Icon, Current, Old: String;
+begin
+  Key := ClassesKey + 'WindLang.Binding';
+  Icon := ExpandConstant('{app}\share\wind\icons\windbind.ico');
+  if RegQueryStringValue(HKCU, Key + '\DefaultIcon', '', Current) and
+     (CompareText(Current, '"' + Icon + '",0') = 0) then begin
+    RegDeleteValue(HKCU, Key + '\DefaultIcon', '');
+    RegDeleteKeyIfEmpty(HKCU, Key + '\DefaultIcon');
+    if RegQueryStringValue(HKCU, Key, '', Current) and (Current = 'WindBind binding text') then
+      RegDeleteValue(HKCU, Key, '');
+    RegDeleteKeyIfEmpty(HKCU, Key);
+  end;
   RemoveOwnedExtensionValue('.windbind', '');
   RemoveOwnedExtensionValue('.windbind', 'PerceivedType');
+  RemoveOldCopy(Icon, '88302a6102b4d679e64cbdfcbd3d4ccd829617059af2ec8d05397883a743f61b', '');
+  Old := ExpandConstant('{app}\share\wind\examples\ffi\bindings');
+  RemoveOldCopy(Old + '\math.windbind', '6b5e56861b81a70fa4388886b796e614b6683219b9ae48438bee152495ec573f', 'e21444a96b1971102bf7b172e3a06690fd4f1b1ba54a80ede9c601e1fa0206de');
+  RemoveOldCopy(Old + '\zlib.windbind', '5383dc849be87670119ffe604e4483f1180297254cce9bd65bd1633a511b4297', '7304d51e016783234a460823688a6673f3781b40b52041b2354acaa1c53b0fd2');
 end;
 
 function PathWithout(const Value, Entry: String; var Found: Boolean): String;
@@ -175,9 +201,9 @@ var
   Found: Boolean;
 begin
   if CurStep <> ssPostInstall then Exit;
+  UpgradeFileTypes();
   if WizardIsTaskSelected('filetypes') then begin
     RegisterExtension('.wnd', 'WindLang.Source');
-    RegisterExtension('.windbind', 'WindLang.Binding');
   end else RemoveOwnedExtensions();
   BinDir := ExpandConstant('{app}\bin');
   if not WizardIsTaskSelected('addtopath') then begin

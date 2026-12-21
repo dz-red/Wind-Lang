@@ -7,24 +7,23 @@ target=$1 family=$2 suite=$3 base=$4 previous=${5:-}
 pins=/pins/$family/$suite
 repo=$base/$family/$suite
 export DEBIAN_FRONTEND=noninteractive
-mode=auto
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 export XDG_CONFIG_HOME=$work/xdg-config
 mkdir "$XDG_CONFIG_HOME"
-printf '[Default Applications]\ntext/x-wind=sentinel.desktop;\ntext/x-windbind=sentinel.desktop;\n' > "$XDG_CONFIG_HOME/mimeapps.list"
+printf '[Default Applications]\ntext/x-wind=sentinel.desktop;\n' > "$XDG_CONFIG_HOME/mimeapps.list"
 sha256sum "$XDG_CONFIG_HOME/mimeapps.list" > original-mimeapps.sha256
 
 case "$family:$target" in
 apt:*)
     apt-get update
-    apt-get install -y --no-install-recommends curl ca-certificates clang libclang-dev libgc-dev
+    apt-get install -y --no-install-recommends curl ca-certificates clang libgc-dev
     key=wind-archive-keyring.gpg
     ;;
 rpm:fedora-*)
     command -v curl >/dev/null || dnf install -y curl
-    dnf install -y clang clang-devel gc-devel
+    dnf install -y clang gc-devel
     key=wind-rpm.asc
     ;;
     rpm:opensuse-*)
@@ -32,15 +31,14 @@ rpm:fedora-*)
             sed -i 's|http://download.opensuse.org/tumbleweed/|https://downloadcontentcdn.opensuse.org/tumbleweed/|g' /etc/zypp/repos.d/*.repo
         fi
         zypper -n refresh
-        zypper -n install -y curl clang clang-devel gc-devel
+        zypper -n install -y curl clang gc-devel
         key=wind-rpm.asc
         ;;
-apk:*) apk add curl clang clang-dev gc-dev; key=wind-apk.rsa.pub; mode=explicit ;;
+apk:*) apk add curl clang gc-dev; key=wind-apk.rsa.pub ;;
 xbps:*)
     xbps-install -Suy xbps
-    xbps-install -Sy curl clang21-devel libclang21 gc-devel python3
+    xbps-install -Sy curl clang21 gc-devel python3
     key=wind-xbps.pem
-    mode=explicit
     ;;
 *) exit 2 ;;
 esac
@@ -133,11 +131,13 @@ else
     manage add
 fi
 if test "$WIND_VERSION" != 2.0.0; then sh /recipes/ci/file-types.sh installed /usr/share; fi
-sh /recipes/ci/smoke-linux.sh "$mode"
+sh /recipes/ci/smoke-linux.sh
 manage reinstall
 if test "$WIND_VERSION" != 2.0.0; then sh /recipes/ci/file-types.sh installed /usr/share; fi
 test "$(wind --version)" = "Wind $WIND_VERSION"
 manage remove
+test ! -e /usr/bin/wndpkg
+test ! -e /usr/bin/wndpkg-clang
 test ! -e /usr/bin/wind
 test ! -e /usr/share/wind/runtime/hosted.c
 test ! -e /usr/share/licenses/wind/Wind-Output-and-Runtime-Exception.txt

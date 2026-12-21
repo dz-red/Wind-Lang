@@ -6,9 +6,9 @@ pkgdesc='Wind programming language compiler'
 arch=('x86_64')
 url='https://github.com/dz-red/Wind-Lang'
 license=('GPL-3.0-only' 'MIT')
-depends=('glibc' 'gcc' 'shared-mime-info' 'hicolor-icon-theme')
+depends=('glibc' 'gcc' 'shared-mime-info' 'hicolor-icon-theme' 'curl' 'openssl' 'libarchive' 'cjson')
 makedepends=('make' 'clang')
-optdepends=('gc: Boehm collector for --boehm' 'clang: automatic WindBind' 'zlib: FFI example')
+optdepends=('gc: Boehm collector for --boehm' 'clang: wndpkg-clang header generation' 'zlib: FFI example')
 source=('wind-source.tar.gz')
 sha256sums=('SKIP')
 
@@ -17,7 +17,7 @@ pkgver() {
 }
 
 build() {
-    make -C "$srcdir/wind-source"
+    make -C "$srcdir/wind-source" wndpkg
 }
 
 package() {

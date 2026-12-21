@@ -6,6 +6,8 @@
 
 #include <stdint.h>
 
+int wind_parse_frac64(const char *text, double *out);
+
 static inline int wind_frac_to_int32(double value, int32_t *out) {
     /* Проверяем границы после усечения к нулю, до приведения C. */
     if (!(value > -2147483649.0 && value < 2147483648.0)) return 0;

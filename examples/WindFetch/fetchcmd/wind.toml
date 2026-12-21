@@ -1,0 +1,21 @@
+schema=2
+[package]
+name="fetchcmd"
+type="native"
+
+[native]
+schema=1
+mode="manual"
+headers=["stdio.h"]
+resources=[{name="pipe",c_name="_IO_FILE",create="popen",close="pclose"}]
+functions=[
+  {name="popen", symbol="popen", params=["const char*", "const char*"], result="handle:pipe", args=[{index=1,policy="borrow_cstr"},{index=2,policy="borrow_cstr"}]},
+  {name="pclose", symbol="pclose", params=["handle:pipe"], result="int"},
+  {name="fgetc", symbol="fgetc", params=["handle:pipe"], result="int", args=[{index=1,policy="borrow_handle",type="pipe"}]},
+  {name="ferror", symbol="ferror", params=["handle:pipe"], result="int", args=[{index=1,policy="borrow_handle",type="pipe"}]}
+]
+
+[[native.providers]]
+target="x86_64-linux-gnu"
+kind="system"
+capability="libc"

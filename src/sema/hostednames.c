@@ -41,7 +41,10 @@ int hosted_names_function_index(const HostedNames *names, const Stmt *function) 
 void hosted_names_set_module(HostedNames *names, unsigned module) { names->module = module; }
 void hosted_names_set_function(HostedNames *names, const Stmt *function) { names->function = function; }
 const Stmt *hosted_names_current_function(const HostedNames *names) { return names->function; }
-uint64_t hosted_names_module_bit(const HostedNames *names) { return UINT64_C(1) << names->module; }
+/* Legacy internal API: all visibility checks must use the module ID instead. */
+uint64_t hosted_names_module_bit(const HostedNames *names) {
+    return names->module < 64 ? UINT64_C(1) << names->module : 0;
+}
 unsigned hosted_names_module(const HostedNames *names) { return names->module; }
 
 const ModuleAlias *hosted_names_alias(const HostedNames *names, const char *name, size_t len) {
@@ -84,19 +87,15 @@ void hosted_names_leave(HostedNames *names, HostedScope scope) {
     names->first_local = scope.parent;
 }
 
-static int add(HostedNames *names, HostedSymbol *symbols, int *count, const char *name, VType value, int is_const) {
-    if (*count == MAX_HOSTED_SYMBOLS) return 0;
-    symbols[(*count)++] = (HostedSymbol){name, value, is_const, ++names->next_id};
+int hosted_names_add_local(HostedNames *names, const char *name, VType value, int is_const, const Stmt *decl) {
+    if (names->nlocals == MAX_HOSTED_SYMBOLS) return 0;
+    names->locals[names->nlocals++] = (HostedSymbol){name, value, is_const, ++names->next_id, decl};
     return 1;
-}
-
-int hosted_names_add_local(HostedNames *names, const char *name, VType value, int is_const) {
-    return add(names, names->locals, &names->nlocals, name, value, is_const);
 }
 
 int hosted_names_add_global(HostedNames *names, const Stmt *decl, VType value) {
     if (names->nglobals == MAX_HOSTED_SYMBOLS) return 0;
-    names->globals[names->nglobals++] = (HostedSymbol){decl->as.decl.name, value, decl->as.decl.is_const, decl->symbol};
+    names->globals[names->nglobals++] = (HostedSymbol){decl->as.decl.name, value, decl->as.decl.is_const, decl->symbol, decl};
     return 1;
 }
 
@@ -153,9 +152,9 @@ WType hosted_names_fixed_prefix(const HostedNames *names, const Expr *expr) {
 HostedReceiver hosted_resolve_receiver(const HostedNames *names, const Program *program, const char *name) {
     HostedReceiver result = {.type = WT_UNKNOWN, .value = hosted_names_symbol(names, name)};
     if (program)
-        for (int i = 0; i < program->nc_imports; i++) {
-            const CImport *im = &program->c_imports[i];
-            if ((im->hosted_visible & hosted_names_module_bit(names)) && !strcmp(im->name, name)) {
+        for (int i = 0; i < program->nnative; i++) {
+            const NativeImport *im = &program->native_imports[i];
+            if (wind_visibility_has(im->hosted_visible, names->module) && !strcmp(im->name, name)) {
                 result.binding = im;
                 break;
             }

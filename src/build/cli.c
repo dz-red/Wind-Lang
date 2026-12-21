@@ -14,12 +14,17 @@ static void print_help(FILE *out) {
         "  check    Check Wind code without generating C or running a C compiler\n"
         "  ast      Print the AST\n"
         "  test     Run the Hosted programs listed in ./Windtests\n\n"
+        "Packages: prepare dependencies with wndpkg; wind reads the local lock offline.\n\n"
         "Options:\n"
         "  --hosted | --freestanding  Select execution environment\n"
         "  --target=x86_64-elf        Select the Freestanding ABI profile\n"
         "  --cc <executable>          Select the C compiler (default: gcc)\n"
         "  -o <file.o>                Set the Freestanding object path\n"
         "  --wgc | --boehm            Select the Hosted collector\n"
+        "  --memcheck[=off|basic|standard|full]  Instrument Hosted/WGC or Freestanding builds\n"
+        "  --memcheck-format=text|json  Select report format (default: text)\n"
+        "  --memcheck-output=<file>    Write the report to a file (default: stderr)\n"
+        "  --memcheck-strict[=error|warning]  Fail successful runs on findings\n"
         "  --stdin --diag-json        Editor-buffer input and JSONL diagnostics (check only)\n"
         "  --diag=compact|normal|learn  Select diagnostic style (default: normal)\n"
         "  --explain <code>           Explain a diagnostic\n"
@@ -38,7 +43,7 @@ static int usage_error(const char *message, const char *value) {
 
 int wind_cli_parse(int argc, char **argv, WindCli *cli) {
     const char *commands[] = {"", "build", "run", "check", "ast", "test"};
-    int start = 1, invalid_value = 0;
+    int start = 1, invalid_value = 0, mem_options = 0;
 #ifndef _WIN32
     cli->gc_strings = 1;
 #endif
@@ -95,6 +100,30 @@ int wind_cli_parse(int argc, char **argv, WindCli *cli) {
                 return usage_error("--wgc and --boehm cannot be combined", NULL);
             cli->collector_requested = 1;
             cli->gc_strings = wgc;
+        } else if (!strcmp(arg, "--memcheck") || !strncmp(arg, "--memcheck=", 11)) {
+            const char *level = arg[10] == '=' ? arg + 11 : "standard";
+            if (!strcmp(level, "off")) cli->memcheck = 0;
+            else if (!strcmp(level, "basic")) cli->memcheck = 1;
+            else if (!strcmp(level, "standard")) cli->memcheck = 2;
+            else if (!strcmp(level, "full")) cli->memcheck = 3;
+            else return usage_error("unknown memcheck level", level);
+            mem_options |= 1;
+        } else if (!strncmp(arg, "--memcheck-format=", 18)) {
+            const char *format = arg + 18;
+            if (!strcmp(format, "json")) cli->memcheck_json = 1;
+            else if (!strcmp(format, "text")) cli->memcheck_json = 0;
+            else return usage_error("unknown memcheck format", format);
+            mem_options |= 2;
+        } else if (!strncmp(arg, "--memcheck-output=", 18)) {
+            cli->memcheck_output = arg + 18;
+            if (!*cli->memcheck_output) return usage_error("memcheck output path is empty", NULL);
+            mem_options |= 2;
+        } else if (!strcmp(arg, "--memcheck-strict") || !strncmp(arg, "--memcheck-strict=", 18)) {
+            const char *level = arg[17] == '=' ? arg + 18 : "error";
+            if (!strcmp(level, "error")) cli->memcheck_strict = 1;
+            else if (!strcmp(level, "warning")) cli->memcheck_strict = 2;
+            else return usage_error("unknown memcheck strict level", level);
+            mem_options |= 2;
         } else if (!strcmp(arg, "--build") && cli->command == CLI_LEGACY) {
         } else if (arg[0] == '-') return usage_error("unknown flag", arg);
         else if (!cli->input) cli->input = arg;
@@ -121,6 +150,11 @@ int wind_cli_parse(int argc, char **argv, WindCli *cli) {
         return usage_error("conflicting build modes", NULL);
     if ((cli->from_stdin || cli->diags.mode == DIAG_JSON) && !cli->mode_check)
         return usage_error("--stdin and --diag-json require check mode", NULL);
+    if (mem_options && cli->command != CLI_BUILD && cli->command != CLI_RUN)
+        return usage_error("memcheck options require 'wind build' or 'wind run'", NULL);
+    if ((mem_options & 2) && !cli->memcheck)
+        return usage_error("memcheck report options require an enabled --memcheck level", NULL);
+    cli->memcheck_report_options = (mem_options & 2) != 0;
     return -1;
 }
 

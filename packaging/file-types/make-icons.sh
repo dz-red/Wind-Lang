@@ -7,11 +7,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$output/windows"
 
-for type in wind windbind; do
-    case "$type" in
-        wind) color='#14657c'; label=WND ;;
-        windbind) color='#51367e'; label=BIND ;;
-    esac
+for type in wind; do
+    color='#14657c'; label=WND
     magick -size 256x256 xc:none \
         -fill '#f9fafb' -stroke "$color" -strokewidth 5 \
         -draw 'polygon 30,7 167,7 226,66 226,247 30,247' \

@@ -9,6 +9,7 @@
 #include "sema/nominal.h"
 #include "modules/modules.h"
 #include "sema/address.h"
+#include "sema/defer.h"
 #include "sema/expression.h"
 
 typedef struct {
@@ -29,7 +30,8 @@ typedef struct {
     int depth;
     unsigned next_local;
     SymbolId symbol_base;
-    int verify_addresses;
+    int verify_addresses, defer_depth;
+    const WindDeferPlan *defer_plan;
 } TargetCheck;
 
 static int target_has_value(const void *ctx, const char *name);
@@ -76,9 +78,6 @@ static int carries_address(const Program *p, TypeId type) {
 static int check_stmt_feature(const TargetCheck *check, const Stmt *stmt) {
     WindRange range = at(stmt->line, stmt->col, 1);
     switch (stmt->kind) {
-        case ST_OUTPUT:
-            return unavailable(check, at(stmt->line, stmt->col, 8), "terminal.paste requires the hosted target",
-                               "Move terminal output to a hosted caller or use the hosted target.");
         case ST_HTTP_SERVE:
             return unavailable(check, at(stmt->line, stmt->col, 4), "http.serve requires the hosted target", NULL);
         case ST_TRY: case ST_THROW:
@@ -112,10 +111,6 @@ static int check_stmt_feature(const TargetCheck *check, const Stmt *stmt) {
 int wind_check_freestanding_unit(const Program *program, const WindSource *source,
                                 WindDiagnostics *diags, int imported) {
     TargetCheck check = {.program = program, .source = source, .diags = diags};
-    if (program->nc_imports)
-        return unavailable(&check, program->c_imports[0].range, "`c.import` requires the hosted target", NULL);
-    if (program->nlinks)
-        return unavailable(&check, program->first_link_range, "`link` requires the hosted target", NULL);
     for (int i = 0; i < program->body.n; i++) {
         const Stmt *stmt = program->body.items[i];
         if (stmt->kind == ST_FUNC) {
@@ -136,9 +131,7 @@ int wind_check_freestanding_unit(const Program *program, const WindSource *sourc
 
 static unsigned target_module(const TargetCheck *check) {
     if (check->function) return check->function->as.func.hosted_module;
-    for (unsigned i = 1; i < 64; i++)
-        if (check->source && check->program->module_sources[i] == check->source) return i;
-    return 0;
+    return wind_module_for_source(check->program, check->source);
 }
 
 static const Stmt *find_global(const TargetCheck *check, const char *name) {
@@ -213,6 +206,9 @@ static TypeId target_receiver_type(void *context, const Expr *e) {
 
 static TypeId check_call(TargetCheck *check, Expr *expr, WindRange range) {
     const Expr *callee = expr->as.call.callee;
+    if (callee->kind == EX_DOT && callee->as.dot.obj->kind == EX_IDENT &&
+        !strcmp(callee->as.dot.obj->as.ident, "console"))
+        return feature_expr(check, range, "console requires the hosted target");
     char qualified[1024];
     int qualified_name = ast_qualified_name(callee, qualified, sizeof qualified);
     if (!qualified_name && callee->kind != EX_DOT)
@@ -587,6 +583,13 @@ static int target_has_value(const void *ctx, const char *name) {
     return find_local(check, name) || find_global(check, name);
 }
 
+static int defer_extends(const TargetCheck *check, SymbolId id) {
+    const WindDeferPlan *plan = check->defer_plan;
+    for (size_t i = 0; plan && i < plan->slot_count; ++i)
+        if (plan->slots[i].symbol == id) return plan->slots[i].extended;
+    return 0;
+}
+
 static int check_stmt(TargetCheck *check, Stmt *stmt, int scope, int in_loop) {
     if (!wind_resolve_struct_decl(check->program, stmt, check->function, target_has_value, check, check->source, check->diags)) return 0;
     if (!check_stmt_feature(check, stmt)) return 0;
@@ -615,6 +618,10 @@ static int check_stmt(TargetCheck *check, Stmt *stmt, int scope, int in_loop) {
             if (init) check->locals[check->nlocals - 1].address_depth = init->scalar.address_depth;
             check->locals[check->nlocals - 1].is_const = stmt->as.decl.is_const;
             stmt->symbol = check->symbol_base + check->next_local;
+            if (init && init->scalar.address_depth > 3 && defer_extends(check, stmt->symbol)) {
+                type_error(check, range, "defer.func capture would retain a shorter-lived borrowed address");
+                return 0;
+            }
             if (check->function->as.func.object_receiver && check->function->as.func.constructor &&
                 stmt == check->function->as.func.body.items[0]) ((Stmt *)check->function)->as.func.self_symbol = stmt->symbol;
             stmt->scalar_type = type;
@@ -651,6 +658,10 @@ static int check_stmt(TargetCheck *check, Stmt *stmt, int scope, int in_loop) {
                     type_error(check, site, "pointer assignment would outlive a local variable");
                     return 0;
                 }
+                if (depth > 3 && defer_extends(check, base->symbol)) {
+                    type_error(check, site, "defer.func capture would retain a shorter-lived borrowed address");
+                    return 0;
+                }
                 for (int i = check->nlocals; i-- > 0;) {
                     ScalarLocal *local = &check->locals[i];
                     if (base->symbol != check->symbol_base + local->id) continue;
@@ -683,6 +694,7 @@ static int check_stmt(TargetCheck *check, Stmt *stmt, int scope, int in_loop) {
             return ok;
         }
         case ST_RETURN: {
+            if (check->defer_depth) return unavailable(check, range, "return cannot leave a defer block", NULL);
             Expr *value = stmt->as.ret.value;
             TypeId type = value ? check_expr(check, value, check->result) : WT_VOID;
             if (type == WT_ERROR) return 0;
@@ -696,6 +708,15 @@ static int check_stmt(TargetCheck *check, Stmt *stmt, int scope, int in_loop) {
             }
             if (!wind_return_compatible(check->program, check->result, value, type)) return mismatch(check, range, check->result, type);
             return !value || wind_bind_value(check->program, value, check->result, 0);
+        }
+        case ST_DEFER: {
+            if (stmt->as.defer.function_scope) {
+                if (check->defer_depth) return unavailable(check, range, "defer.func is not allowed inside a defer block", NULL);
+            }
+            ++check->defer_depth;
+            int ok = check_block(check, &stmt->as.defer.body, check->nlocals, 0);
+            --check->defer_depth;
+            return ok;
         }
         case ST_EXPR: return check_expr(check, stmt->as.expr.expr, WT_UNKNOWN) != WT_ERROR;
         case ST_BREAK: case ST_CONTINUE:
@@ -814,7 +835,7 @@ static int abi_name(const char *name) {
         WIND_FS_ALLOC_SYMBOL, WIND_FS_FREE_SYMBOL
     };
     static const char *const prefixes[] = {
-        "_", "mem", "wind_f_", "wind_g_", "wind_gc", "wind_str", "wind_ffi_", "wgc_", "GC_"
+        "_", "mem", "wind_f_", "wind_g_", "wind_gc", "wind_str", "wind_ffi_", "wind_fs_mc_", "wgc_", "GC_"
     };
     if (!*name) return 0;
     for (const char *c = name; *c; c++)
@@ -910,8 +931,18 @@ int wind_check_freestanding_types(Program *program, WindDiagnostics *diags, cons
             param->symbol = symbol_base + check.next_local;
             if (carries_address(program, t)) check.locals[check.nlocals - 1].address_depth = 1;
         }
-        if (j != stmt->as.func.nparams || stmt->as.func.linkage == WIND_FUNC_EXTERN ||
-            !check_block(&check, &stmt->as.func.body, 0, 0)) continue;
+        if (j != stmt->as.func.nparams || stmt->as.func.linkage == WIND_FUNC_EXTERN) continue;
+        WindDeferPlan plan = {0};
+        if (verify) {
+            wind_plan_defer(&plan, &stmt->as.func.body, stmt);
+            check.defer_plan = &plan;
+            for (size_t j = 0; j < plan.site_count; ++j)
+                if (plan.sites[j].repeated && plan.sites[j].statement->as.defer.function_scope)
+                    ((Program *)program)->freestanding_services |= WIND_FS_DEFER_ALLOC;
+        }
+        int ok = check_block(&check, &stmt->as.func.body, 0, 0);
+        wind_defer_plan_destroy(&plan);
+        if (!ok) continue;
         symbol_base += check.next_local;
     }
     if (diags->count != before) return 0;

@@ -47,7 +47,6 @@ typedef enum {
     TK_KW_VAR,
     TK_KW_CLASS,
     TK_KW_ON,
-    TK_KW_LINK,
     TK_KW_USE,
     TK_KW_TAKE,
     TK_KW_FROM,
@@ -121,7 +120,6 @@ typedef struct {
 } Token;
 
 Token *wind_lex(const char *src, int *out_count);
-Token *wind_lex_binding(const char *src, int *out_count);
 Token *wind_lex_interpolation(const char *src, int *out_count, const char **closing);
 
 void wind_tokens_free(Token *tokens, int count);

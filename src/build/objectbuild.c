@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "build/elfaudit.h"
+#include "build/platform.h"
 #include "codegen/freestanding.h"
 
 static char *append(const char *prefix, size_t n, const char *suffix) {
@@ -165,6 +166,17 @@ int wind_build_object(const Program *program, const WindTargetSpec *profile,
                  profile->name);
         goto done;
     }
+    char *identify[] = {gcc, "-dM", "-E", "-ffreestanding", "-x", "c", "/dev/null", NULL};
+    long start = ftell(probe);
+    if (start < 0 || !run(identify, probe, log) || fseek(probe, start, SEEK_SET)) {
+        code = WD_TARGET_PROFILE;
+        snprintf(message, sizeof message, "cannot identify the C compiler for %s", profile->name);
+        goto done;
+    }
+    int clang = 0;
+    char macro[512];
+    while (fgets(macro, sizeof macro, probe))
+        if (!strcmp(macro, "#define __clang__ 1\n")) clang = 1;
     const char *slash = strrchr(output, '/');
     dir = slash ? append(output, (size_t)(slash - output) + 1, ".wind-XXXXXX") : strdup("./.wind-XXXXXX");
     if (dir && dir[0] != '/' && dir[0] != '.') {
@@ -182,18 +194,34 @@ int wind_build_object(const Program *program, const WindTargetSpec *profile,
     int wrote = wind_emit_freestanding_c(out, program, profile);
     if (fclose(out) || !wrote) goto done;
 
+    char runtime_dir[WIND_PATH_CAP];
+    if (program->freestanding_memcheck && !wind_runtime_path(runtime_dir)) {
+        snprintf(message, sizeof message, "cannot locate the Freestanding Memcheck runtime headers");
+        goto done;
+    }
     char *args[] = {gcc, "-c", "-std=gnu11", "-O2", "-ffreestanding", "-fno-stack-protector",
         "-fno-lto", "-fno-pic", "-fno-pie", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
-        "-fno-ident", "-fno-merge-constants", "-fno-reorder-functions", "-fno-reorder-blocks-and-partition",
+        "-fno-ident", "-fno-function-sections", "-fno-data-sections",
+        clang ? "-fno-merge-all-constants" : "-fno-merge-constants",
+        clang ? "-fbasic-block-sections=none" : "-fno-reorder-functions",
+        clang ? "-fno-split-machine-functions" : "-fno-reorder-blocks-and-partition",
         "-m64", "-march=x86-64", "-mtune=generic", "-mno-red-zone", "-mcmodel=small",
         "-mgeneral-regs-only", "-fcf-protection=none", "-Wa,--noexecstack",
-        "-x", "c", "-o", object, cfile, NULL};
+        "-x", "c", "-o", object, cfile, NULL, NULL, NULL, NULL};
+    /* GNU as сохраняет раздельные таблицы строк для строгого аудита ELF. */
+    size_t i = 0;
+    while (args[i]) ++i;
+    if (clang) args[i++] = "-fno-integrated-as";
+    if (program->freestanding_memcheck) {
+        args[i++] = "-iquote";
+        args[i] = runtime_dir;
+    }
     if (fseek(log, 0, SEEK_END)) goto done;
     long log_start = ftell(log);
     if (log_start < 0) goto done;
     if (!run(args, NULL, log)) {
         code = WD_GCC;
-        snprintf(message, sizeof message, "GCC could not compile the freestanding C for %s", profile->name);
+        snprintf(message, sizeof message, "%s could not compile the freestanding C for %s", clang ? "Clang" : "GCC", profile->name);
         if (!fseek(log, log_start, SEEK_SET)) {
             size_t n = fread(note, 1, sizeof note - 1, log);
             note[n] = '\0';

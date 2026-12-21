@@ -27,6 +27,7 @@ int wind_typed_reference(VType value, TypeId prefix);
 int wind_mutable_receiver(const Expr *receiver);
 int wind_plan_fixed_cast(Expr *call, TypeId type);
 int wind_fold_integer(TypeId type, TokenKind op, int64_t a, int64_t b, int64_t *out);
+int wind_constant_integer(const Expr *expr, int64_t *out);
 typedef enum { WIND_LITERAL_NONE, WIND_LITERAL_VALUE, WIND_LITERAL_RANGE } WindLiteralStatus;
 WindLiteralStatus wind_scalar_literal(const Expr *e, TypeId expected, TypeId *type, int64_t *value);
 int wind_is_integer(TypeId type);

@@ -40,8 +40,8 @@ static void emit_callback(FILE *o, const HostedFfiEmitter *ffi, const Stmt *s, i
 
 static int subscriptions(const Program *program, const WindCSubscription *wanted, FILE *declarations) {
     int id = 0;
-    for (int i = 0; i < program->nc_imports; i++) {
-        const WindCSubscription *sub = program->c_imports[i].binding->subscriptions;
+    for (int i = 0; i < program->nnative; i++) {
+        const WindCSubscription *sub = program->native_imports[i].api->subscriptions;
         for (; sub; sub = sub->next, id++) {
             if (sub == wanted) return id;
             if (declarations)
@@ -107,6 +107,8 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
             WType type = plan->arg_types[i];
             fprintf(o, "void *_wind_ptr_%d = wind_ffi_%s(wind$ffi%d, %u, \"%s\"); ",
                     i, binding->consumes_resource ? "take" : "pin", i, (unsigned)type, binding->symbol);
+            if (!binding->consumes_resource)
+                fprintf(o, "WIND_CLEANUP(wind$borrow%d, wind_ffi_unpin_guard, &wind$ffi%d); ", i, i);
         }
         if (sub >= 0) {
             if (binding->stops_subscription)
@@ -154,9 +156,8 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
             for (int i = 0; i < binding->nargs; i++)
                 if (callback[i] >= 0) fprintf(o, "--_wind_cb_active_%d; ", callback[i]);
         }
-        for (int i = 0; i < binding->nargs; i++)
-            if (binding->arg_resources[i])
-                fprintf(o, "wind_ffi_%s(wind$ffi%d); ", binding->consumes_resource ? "retire" : "unpin", i);
+        if (binding->consumes_resource) for (int i = 0; i < binding->nargs; i++)
+            if (binding->arg_resources[i]) fprintf(o, "wind_ffi_retire(wind$ffi%d); ", i);
         fputs(binding->result == TK_KW_VOID ? " (void)0; })" : "_wind_cb_result; })", o);
     } else fputs("; })", o);
     return 1;

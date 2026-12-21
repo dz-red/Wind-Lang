@@ -2,6 +2,7 @@
 // Дополнительное разрешение: LICENSES/Wind-Output-and-Runtime-Exception.txt.
 
 #include "ffi_runtime.h"
+#include "memcheck.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -31,6 +32,7 @@ static Slot *lookup(WindFfiHandle handle, unsigned type, const char *operation) 
         if (slot->ptr && !slot->closing && slot->type == type && slot->generation == (uint32_t)(handle.id >> 32))
             return slot;
     }
+    WIND_MC_ERROR("C resource is closed or invalid");
     fail(operation, "C resource is closed or invalid");
 }
 
@@ -38,7 +40,10 @@ WindFfiHandle wind_ffi_open(void *ptr, unsigned type, const char *operation) {
     if (!ptr) fail(operation, "C resource constructor returned NULL");
     uintptr_t address = (uintptr_t)ptr;
     for (uint32_t i = 0; i < used; i++)
-        if (slots[i].address == address) fail(operation, "C resource constructor returned an already owned pointer");
+        if (slots[i].address == address) {
+            WIND_MC_ERROR("C resource constructor returned an already owned pointer");
+            fail(operation, "C resource constructor returned an already owned pointer");
+        }
     if (!available && used == capacity) {
         if (capacity > UINT32_MAX / 2 || capacity > SIZE_MAX / sizeof *slots / 2)
             fail(operation, "C resource table is full");
@@ -55,6 +60,7 @@ WindFfiHandle wind_ffi_open(void *ptr, unsigned type, const char *operation) {
         generation = slots[index - 1].generation + 1;
     } else index = ++used;
     slots[index - 1] = (Slot){.ptr = ptr, .address = address, .type = type, .generation = generation};
+    WIND_MC_OPEN("ffi-handle", index);
     return (WindFfiHandle){((uint64_t)generation << 32) | index};
 }
 
@@ -69,9 +75,14 @@ void wind_ffi_unpin(WindFfiHandle handle) {
     slots[(uint32_t)handle.id - 1].pins--;
 }
 
+void wind_ffi_unpin_guard(void *context) { wind_ffi_unpin(*(const WindFfiHandle *)context); }
+
 void *wind_ffi_take(WindFfiHandle handle, unsigned type, const char *operation) {
     Slot *slot = lookup(handle, type, operation);
-    if (slot->pins) fail(operation, "cannot close a C resource while it is borrowed");
+    if (slot->pins) {
+        WIND_MC_ERROR("cannot close a C resource while it is borrowed");
+        fail(operation, "cannot close a C resource while it is borrowed");
+    }
     void *ptr = slot->ptr;
     slot->closing = 1;
     slot->ptr = NULL;
@@ -80,6 +91,7 @@ void *wind_ffi_take(WindFfiHandle handle, unsigned type, const char *operation) 
 
 void wind_ffi_retire(WindFfiHandle handle) {
     Slot *slot = &slots[(uint32_t)handle.id - 1];
+    WIND_MC_CLOSE("ffi-handle", (uint32_t)handle.id);
     slot->address = 0;
     if (slot->generation < UINT32_MAX) {
         slot->next = available;
@@ -93,6 +105,7 @@ void wind_ffi_subscribe(WindFfiSubscription *sub, WindFfiSubscription **target, 
     sub->phase = WIND_SUB_STARTING;
     sub->target = target;
     *target = sub;
+    WIND_MC_OPEN("ffi-subscription", sub);
 }
 
 void wind_ffi_subscribed(WindFfiSubscription *sub) {
@@ -106,6 +119,7 @@ void wind_ffi_unsubscribe(WindFfiSubscription *sub, const char *operation) {
 }
 
 void wind_ffi_unsubscribed(WindFfiSubscription *sub) {
+    WIND_MC_CLOSE("ffi-subscription", sub);
     *sub->target = NULL;
     *sub = (WindFfiSubscription){0};
 }

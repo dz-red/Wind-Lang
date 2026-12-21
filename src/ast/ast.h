@@ -8,8 +8,12 @@
 #include "diagnostics/errors.h"
 #include "ffi/cimports.h"
 #include "common/types.h"
+#include "common/nameindex.h"
 
 typedef unsigned SymbolId;
+
+/* Visibility sets are owned by the merged entry Program, not AST nodes. */
+typedef struct WindVisibility WindVisibility;
 
 typedef enum {
     EX_INT,
@@ -49,7 +53,7 @@ typedef struct {
     const char *runtime;
     int nargs;
     SymbolId dispatch;
-    enum { WIND_CALL_DIRECT, WIND_CALL_LIST_ADD, WIND_CALL_DICT_HAS, WIND_CALL_JSON_ENCODE,
+    enum { WIND_CALL_DIRECT, WIND_CALL_LIST_ADD, WIND_CALL_DICT_HAS, WIND_CALL_JSON_ENCODE, WIND_CALL_CONSOLE,
            WIND_CALL_FIXED_CAST, WIND_CALL_ADDR, WIND_CALL_DEREF, WIND_CALL_OBJECT_NEW,
            WIND_CALL_OBJECT, WIND_CALL_SUPER, WIND_CALL_DISPATCH, WIND_CALL_RELEASE } form;
 } WindCallPlan;
@@ -61,6 +65,7 @@ struct Expr {
     WindCallPlan call_plan;
     WindPlace place;
     const Stmt *global_slot;
+    uint64_t array_bound;
     TypeId resolved_type;
     WindConversion implicit_conversion;
     VType resolved_view;
@@ -133,8 +138,8 @@ typedef enum {
     ST_CONTINUE,
     ST_TRY,
     ST_THROW,
+    ST_DEFER,
     ST_HTTP_SERVE,
-    ST_OUTPUT,
     ST_EXPR,
 } StmtKind;
 
@@ -144,7 +149,7 @@ struct Stmt {
     const WindSource *source;
     SymbolId symbol;
     unsigned module;
-    uint64_t visible;
+    WindVisibility *visible;
     TypeId scalar_type;
     uint64_t scalar_count;
     union {
@@ -165,7 +170,7 @@ struct Stmt {
             WindRange name_range;
             WindFuncLinkage linkage;
             unsigned hosted_module;
-            uint64_t hosted_visible;
+            WindVisibility *hosted_visible;
             char *member_owner;
             TypeId owner_type;
             int constructor;
@@ -180,8 +185,8 @@ struct Stmt {
         struct { Expr *value; WindRange range; int constructor_result; } ret;
         struct { Block body; char *catch_var; Block catch_b; } tryc;
         struct { Expr *value; } throwc;
+        struct { Block body; int function_scope; } defer;
         struct { Expr *port; Route *routes; int nroutes; Block body; } serve;
-        struct { Expr *target; Expr *value; } output;
         struct { Expr *expr; } expr;
     } as;
 };
@@ -194,7 +199,7 @@ typedef struct {
     char *alias;
 } Import;
 
-typedef struct { char *name, *member; unsigned owner, target; } ModuleAlias;
+typedef struct { char *name, *member; unsigned owner, target; int native_member; } ModuleAlias;
 
 typedef struct {
     Param *fields;
@@ -208,7 +213,7 @@ typedef struct {
     int equatable;
     char c_name[48];
     unsigned module;
-    uint64_t visible;
+    WindVisibility *visible;
     WindNominalKind kind;
     int abstract;
     TypeSyntax *parents;
@@ -221,15 +226,16 @@ typedef struct {
     const Stmt **dispatch;
 } WindStruct;
 
-enum { WIND_MAX_LINKS = 32, WIND_MAX_C_IMPORTS = 16 };
+enum { WIND_MAX_NATIVE_IMPORTS = 16 };
 
 typedef struct {
     char *name;
     const WindSource *source;
     WindRange range;
-    const WindCModule *binding;
-    uint64_t hosted_visible;
-} CImport;
+    const WindCModule *api;
+    WindVisibility *hosted_visible;
+    unsigned package_module;
+} NativeImport;
 
 typedef enum {
     WIND_TARGET_UNSPECIFIED = 0,
@@ -242,28 +248,35 @@ typedef struct {
     WindRange range;
 } WindTargetDecl;
 
-enum { WIND_FS_ALLOC = 1, WIND_FS_FREE = 2 };
+enum { WIND_FS_ALLOC = 1, WIND_FS_FREE = 2, WIND_FS_DEFER_ALLOC = 4 };
 
 typedef struct {
     WindTargetDecl target;
     Block body;
-    char *links[WIND_MAX_LINKS];
-    WindRange first_link_range;
-    int nlinks;
-    CImport c_imports[WIND_MAX_C_IMPORTS];
-    int nc_imports;
-    Import imports[32];
+    NativeImport native_imports[WIND_MAX_NATIVE_IMPORTS];
+    int nnative;
+    Import *imports;
     int nimports;
     ModuleAlias *aliases;
     int naliases;
     WindStruct *structures;
     int nstructures;
     unsigned freestanding_services;
+    int freestanding_memcheck;
     WindTypeTable type_table;
-    const WindSource *module_sources[64];
+    const WindSource **module_sources;
+    unsigned nmodules;
+    WindVisibility *visibility_sets;
     Stmt **globals;
     int nglobals;
+    WindNameIndex function_names, nominal_names;
 } Program;
+
+int wind_visibility_has(const WindVisibility *set, unsigned module);
+int wind_visibility_intersects(const WindVisibility *a, const WindVisibility *b);
+void wind_visibility_add(Program *p, WindVisibility **set, unsigned module);
+void wind_visibility_union(Program *p, WindVisibility **dst, const WindVisibility *src);
+unsigned wind_module_for_source(const Program *p, const WindSource *source);
 
 int ast_qualified_name(const Expr *expr, char *out, size_t capacity);
 
@@ -292,9 +305,6 @@ void ast_free_stmt(Stmt *s);
 void ast_free_block(Block *b);
 int ast_block_returns(const Block *block);
 void ast_free_program(Program *p);
-int ast_has_link(const Program *p, const char *name);
-int ast_add_c_import(Program *p, const char *name, const WindSource *source, WindRange range);
-int ast_resolve_c_imports(Program *p, const WindSource *entry, WindDiagnostics *diags);
 
 void ast_dump_program(const Program *p, FILE *out);
 

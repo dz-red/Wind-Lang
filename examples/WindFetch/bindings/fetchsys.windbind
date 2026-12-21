@@ -1,4 +1,0 @@
-header <sys/sysinfo.h>
-link "c"
-
-func threads() -> int = get_nprocs

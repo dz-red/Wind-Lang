@@ -1,0 +1,17 @@
+schema=2
+[package]
+name="fetchsys"
+type="native"
+
+[native]
+schema=1
+mode="manual"
+headers=["sys/sysinfo.h"]
+functions=[
+  {name="threads", symbol="get_nprocs", params=[], result="int"}
+]
+
+[[native.providers]]
+target="x86_64-linux-gnu"
+kind="system"
+capability="libc"

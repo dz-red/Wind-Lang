@@ -1,24 +1,99 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Дополнительное разрешение: LICENSES/Wind-Output-and-Runtime-Exception.txt.
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "hosted.h"
+#include "hosted_clock.h"
+#include "hosted_alloc.h"
+#include "memcheck.h"
+#include "hosted_control.h"
 #include "hosted_numeric.h"
 #include "wind_path.h"
+#include <errno.h>
+#include <float.h>
+#include <locale.h>
 #include <math.h>
-#ifdef WIND_USE_BOEHM
-#include <gc.h>
-#define wind_str_alloc GC_MALLOC
-#else
-#include "strings_gc.h"
-#endif
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+#include <sys/types.h>
+#include <unistd.h>
+#else
+#include <windows.h>
+#include <io.h>
+#endif
+
+void _wc_output(int error, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int written = vfprintf(error ? stderr : stdout, format, args);
+    va_end(args);
+    if (written < 0) _wt_throw(error ? "console.error: write failed" : "console: write failed");
+}
+
+void _wc_flush(void) {
+    if (fflush(stdout)) _wt_throw("console.flush: write failed");
+}
+
+char *_wc_input(const char *prompt) {
+    if (prompt) _wc_output(0, "%s", prompt);
+    _wc_flush();
+    WindTextBuffer line = {0};
+    int invalid = 0;
+    for (;;) {
+        int ch = fgetc(stdin);
+        if (ch == EOF) {
+            if (ferror(stdin)) {
+                int interrupted = errno == EINTR;
+                clearerr(stdin);
+                if (interrupted) continue;
+                _wt_throw("console.input: read failed");
+            }
+            if (!line.n && !invalid) _wt_throw("console.input: end of file");
+            break;
+        }
+        if (ch == '\n') {
+            if (line.n && line.p[line.n - 1] == '\r') line.n--;
+            break;
+        }
+        /* Дочитываем строку, чтобы следующий input начинался с новой. */
+        if (!ch) invalid = 1;
+        if (!invalid) wind_text_char(&line, (char)ch);
+    }
+    if (invalid) _wt_throw("console.input: embedded NUL");
+    wind_text_char(&line, '\0');
+    return line.p;
+}
+
+char *_wc_read(void) { return _wc_input(NULL); }
+
+void _wc_clear(void) {
+#ifdef _WIN32
+    HANDLE handle = (HANDLE)_get_osfhandle(_fileno(stdout));
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(handle, &info)) return;
+    _wc_flush();
+    DWORD count = (DWORD)info.dwSize.X * (DWORD)info.dwSize.Y, written;
+    COORD start = {0, 0};
+    if (!FillConsoleOutputCharacterW(handle, L' ', count, start, &written) || written != count ||
+        !FillConsoleOutputAttribute(handle, info.wAttributes, count, start, &written) || written != count ||
+        !SetConsoleCursorPosition(handle, start)) _wt_throw("console.clear: terminal error");
+#else
+    const char *term = getenv("TERM");
+    if (!isatty(STDOUT_FILENO) || !term || !*term || !strcmp(term, "dumb")) return;
+    _wc_output(0, "\033[2J\033[H");
+    _wc_flush();
+#endif
+}
 
 char *wstr_cat(const char *a, const char *b) {
     size_t la = strlen(a), lb = strlen(b);
+    if (la >= SIZE_MAX - lb) _wt_fatal("string is too large");
     char *r = wind_str_alloc(la + lb + 1);
     memcpy(r, a, la);
     memcpy(r + la, b, lb + 1);
@@ -31,6 +106,7 @@ char *wstr_build(const char *fmt, ...) {
     va_copy(b, a);
     int n = vsnprintf(NULL, 0, fmt, a);
     va_end(a);
+    if (n < 0) { va_end(b); _wt_fatal("cannot format string"); }
     char *r = wind_str_alloc((size_t)n + 1);
     vsnprintf(r, (size_t)n + 1, fmt, b);
     va_end(b);
@@ -41,22 +117,48 @@ char *wstr_from_int(long value) { return wstr_build("%ld", value); }
 char *wstr_from_frac(double value) { return wstr_build("%g", value); }
 int wstr_to_int(const char *text) {
     int32_t result;
-    if (!wind_parse_int32(text, &result)) {
-        fputs("Wind: invalid or out-of-range integer string\n", stderr);
-        exit(EXIT_FAILURE);
-    }
+    if (!wind_parse_int32(text, &result)) _wt_throw("invalid or out-of-range integer string");
     return result;
 }
 
 int wfrac_to_int(double value) {
     int32_t result;
-    if (!wind_frac_to_int32(value, &result)) {
-        fputs("Wind: frac to int conversion out of range\n", stderr);
-        exit(EXIT_FAILURE);
-    }
+    if (!wind_frac_to_int32(value, &result)) _wt_throw("frac to int conversion out of range");
     return result;
 }
-double wstr_to_frac(const char *text) { return strtod(text, NULL); }
+int wind_parse_frac64(const char *text, double *out) {
+    if (!text) return 0;
+    char *end;
+#ifdef _WIN32
+    _locale_t locale = _create_locale(LC_NUMERIC, "C");
+#else
+    locale_t locale = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+#endif
+    if (!locale) _wt_fatal("cannot create numeric locale");
+    errno = 0;
+#ifdef _WIN32
+    double value = _strtod_l(text, &end, locale);
+#else
+    double value = strtod_l(text, &end, locale);
+#endif
+    int overflow = errno == ERANGE && (!isfinite(value) || fabs(value) >= DBL_MAX);
+#ifdef _WIN32
+    _free_locale(locale);
+#else
+    freelocale(locale);
+#endif
+    if (end == text || overflow) return 0;
+    while (wind_int_space(*end)) ++end;
+    if (*end) return 0;
+    *out = value;
+    return 1;
+}
+
+double wstr_to_frac(const char *text) {
+    double result;
+    if (!wind_parse_frac64(text, &result)) _wt_throw("invalid or out-of-range fractional string");
+    return result;
+}
 
 #ifdef WIND_USE_BOEHM
 char *wstr_at(const char *text, int index) {
@@ -71,18 +173,15 @@ char *wstr_at(const char *text, int index) {
 }
 #endif
 
-long _wtime_now(void) { return (long)time(NULL); }
+int _wtime_now(void) {
+    intmax_t seconds = time(NULL);
+    if (seconds < INT32_MIN || seconds > INT32_MAX) _wt_throw("time.now: Unix seconds out of range for int");
+    return (int)seconds;
+}
 
 double _wtime_clock(void) {
-#ifdef _WIN32
-    LARGE_INTEGER ticks, rate;
-    if (!QueryPerformanceFrequency(&rate) || !QueryPerformanceCounter(&ticks)) return 0;
-    return (double)ticks.QuadPart / (double)rate.QuadPart;
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-#endif
+    uint64_t ns = wind_monotonic_ns();
+    return ns == WIND_CLOCK_UNAVAILABLE ? 0 : (double)ns / WIND_NS_PER_SECOND;
 }
 
 void _wtime_sleep(double seconds) {
@@ -101,24 +200,43 @@ void _wtime_sleep(double seconds) {
 #endif
 }
 
+static void release_file(void *file) { WIND_MC_CLOSE("file", file); fclose(file); }
+
+static int finish_file(WindCleanup *guard, FILE *file) {
+    wind_cleanup_disarm(guard);
+    WIND_MC_CLOSE("file", file);
+    return fclose(file);
+}
+
 char *_wf_read(const char *path) {
     FILE *f = wind_fopen(path, "rb");
-    if (!f) { fprintf(stderr, "file.read: cannot open %s\n", path); exit(1); }
-    fseek(f, 0, SEEK_END);
-    long size = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (size < 0) size = 0;
+    if (!f) _wt_throw("file.read: cannot open file");
+    WIND_MC_OPEN("file", f);
+    WIND_CLEANUP(guard, release_file, f);
+#ifdef _WIN32
+    int64_t size = _fseeki64(f, 0, SEEK_END) == 0 ? _ftelli64(f) : -1;
+    if (size < 0 || _fseeki64(f, 0, SEEK_SET) != 0)
+#else
+    off_t size = fseeko(f, 0, SEEK_END) == 0 ? ftello(f) : -1;
+    if (size < 0 || fseeko(f, 0, SEEK_SET) != 0)
+#endif
+        _wt_throw("file.read: cannot determine file size");
+    if ((uintmax_t)size >= SIZE_MAX) _wt_fatal("file.read: file is too large");
     char *buf = wind_str_alloc((size_t)size + 1);
     buf[fread(buf, 1, (size_t)size, f)] = 0;
-    fclose(f);
+    int read_error = ferror(f);
+    if (finish_file(&guard, f) != 0 || read_error) _wt_throw("file.read: cannot read file");
     return buf;
 }
 
 static void write_file(const char *path, const char *text, const char *mode, const char *operation) {
     FILE *f = wind_fopen(path, mode);
-    if (!f) { fprintf(stderr, "file.%s: cannot open %s\n", operation, path); exit(1); }
-    if (text) fputs(text, f);
-    fclose(f);
+    const char *failure = operation[0] == 'w' ? "file.write: cannot write file" : "file.append: cannot write file";
+    if (!f) _wt_throw(failure);
+    WIND_MC_OPEN("file", f);
+    WIND_CLEANUP(guard, release_file, f);
+    int write_error = text && fputs(text, f) == EOF;
+    if (finish_file(&guard, f) != 0 || write_error) _wt_throw(failure);
 }
 
 void _wf_write(const char *path, const char *text) { write_file(path, text, "w", "write"); }
@@ -127,6 +245,7 @@ void _wf_append(const char *path, const char *text) { write_file(path, text, "a"
 int _wf_exists(const char *path) {
     FILE *f = wind_fopen(path, "r");
     if (!f) return 0;
-    fclose(f);
+    WIND_MC_OPEN("file", f);
+    release_file(f);
     return 1;
 }

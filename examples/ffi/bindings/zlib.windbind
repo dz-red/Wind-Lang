@@ -1,4 +1,0 @@
-header <zlib.h>
-link "z"
-
-copy_cstr zlibVersion

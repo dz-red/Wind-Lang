@@ -41,7 +41,7 @@ static int binding_error(const HostedTypeQuery *q, const Expr *expr, const char 
     WindRange range = q->interpolation.line ? q->interpolation :
         (WindRange){.line = expr->line, .col = expr->col};
     wind_diag_emit(q->diags, &(WindDiagnostic){
-        .code = WD_C_IMPORT, .source = q->source, .primary = range, .message = message
+        .code = WD_NATIVE_CALL, .source = q->source, .primary = range, .message = message
     });
     return 0;
 }
@@ -68,7 +68,8 @@ int hosted_check_binding_call(const HostedTypeQuery *q, const HostedNames *names
                               const Expr *call, const WindCFunction *binding, int in_try, HostedBindingPlan *plan) {
     const Expr *callee = call->as.call.callee;
     char name[160], message[256];
-    snprintf(name, sizeof name, "%.70s.%.70s", callee->as.dot.obj->as.ident, binding->name);
+    if (callee->kind == EX_DOT) snprintf(name, sizeof name, "%.70s.%.70s", callee->as.dot.obj->as.ident, binding->name);
+    else snprintf(name, sizeof name, "%.150s", callee->as.ident);
     *plan = (HostedBindingPlan){0};
     plan->result_type = hosted_c_value_type(q, binding->result, binding->result_record, binding->result_resource);
     if (plan->result_type == WT_ERROR) return 0;
@@ -145,7 +146,7 @@ int hosted_check_interpolation(const HostedTypeQuery *q, const HostedNames *name
     WindDiagnostic diag = {
         .code = WD_INTERPOLATION, .source = q->source, .primary = q->interpolation, .message = message,
         .suggestions = "Check the names and types in the expression. For example, with `str.title = \"Wind\"`,\n"
-                       "  write `terminal.paste -> \"=== ${title} ===\"`."
+                       "  write `console.print(\"=== ${title} ===\")`."
     };
     if (type == WT_UNKNOWN)
         snprintf(message, sizeof message, "cannot determine the type of this interpolation expression");
@@ -207,6 +208,7 @@ int hosted_block_has_try(const Block *block) {
         const Stmt *s = block->items[i];
         switch (s->kind) {
             case ST_TRY: return 1;
+            case ST_DEFER: if (hosted_block_has_try(&s->as.defer.body)) return 1; break;
             case ST_IF:
                 for (int j = 0; j < s->as.iff.nclauses; j++)
                     if (hosted_block_has_try(&s->as.iff.clauses[j].body)) return 1;
@@ -266,7 +268,7 @@ int hosted_register_globals(HostedTypes *types, HostedNames *names, const Progra
             if (type.elem == WT_ERROR) return 0;
             if (!valid_declared_type(type)) return check_error(&q, "cannot infer type of global '%s'", s->as.decl.name);
             binding->value = type;
-        } else if (binding->value.ck == CK_SCALAR && program->nc_imports && s->as.decl.init) {
+        } else if (binding->value.ck == CK_SCALAR && program->nnative && s->as.decl.init) {
             WType actual = hosted_expr_type(&q, s->as.decl.init, binding->value.elem);
             if (actual == WT_ERROR || !check_non_binding_value(&q, actual, "in a scalar declaration; use var")) return 0;
         }

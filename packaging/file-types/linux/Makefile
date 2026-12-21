@@ -2,7 +2,7 @@ PREFIX ?= /usr/local
 DESTDIR ?=
 UPDATE_DESKTOP_CACHES ?= yes
 share = $(DESTDIR)$(PREFIX)/share
-icons := $(wildcard hicolor/*/mimetypes/*.png)
+icons := $(wildcard hicolor/*/mimetypes/text-x-wind.png)
 
 .PHONY: install uninstall refresh
 

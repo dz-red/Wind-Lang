@@ -28,6 +28,8 @@ suse_refresh() {
 }
 
 removed() {
+    test ! -e /usr/bin/wndpkg
+    test ! -e /usr/bin/wndpkg-clang
     test ! -e /usr/bin/wind
     test ! -e /usr/share/wind/runtime/hosted.c
     test ! -e /usr/share/licenses/wind/Wind-Output-and-Runtime-Exception.txt
@@ -38,7 +40,7 @@ case "$family:$phase" in
 arch:build)
     pacman-key --init
     pacman-key --populate archlinux
-    pacman -Syu --noconfirm --needed base-devel clang namcap shared-mime-info hicolor-icon-theme
+    pacman -Syu --noconfirm --needed base-devel clang curl openssl libarchive cjson namcap shared-mime-info hicolor-icon-theme
     useradd -m builder
     for name in wind-lang wind-lang-bin; do
         work=$(mktemp -d)
@@ -67,7 +69,7 @@ arch:test)
     test "$(wind --version)" = 'Wind 2.0.1'
     pacman -U --noconfirm "$output/wind-lang-$version-"*.pkg.tar.zst
     installed_types
-    sh "$recipes/ci/smoke-linux.sh" auto
+    sh "$recipes/ci/smoke-linux.sh"
     if pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst > /tmp/arch-conflict 2>&1; then
         printf '%s\n' 'Both Wind variants were accepted' >&2
         exit 1
@@ -85,7 +87,7 @@ arch:test)
     installed_types
     if pacman -Qq | grep -Fx wind-lang; then exit 1; fi
     test "$(sha256sum /usr/bin/wind | cut -d ' ' -f1)" = "$(bsdtar -xOf "$input/$binary" ./bin/wind | sha256sum | cut -d ' ' -f1)"
-    sh "$recipes/ci/smoke-linux.sh" auto
+    sh "$recipes/ci/smoke-linux.sh"
     pacman -U --noconfirm "$output/wind-lang-bin-$version-"*.pkg.tar.zst
     installed_types
     pacman -R --noconfirm wind-lang-bin
@@ -94,7 +96,7 @@ arch:test)
 deb:build)
     export DEBIAN_FRONTEND=noninteractive
     apt-get update
-    apt-get install -y --no-install-recommends build-essential debhelper libclang-dev lintian
+    apt-get install -y --no-install-recommends build-essential debhelper libclang-dev libssl-dev libcurl4-openssl-dev libarchive-dev libcjson-dev lintian
     useradd -m builder
     cd /home/builder
     cp "$input/$source" "wind-lang_$version.orig.tar.gz"
@@ -134,9 +136,9 @@ deb:test)
         'Signed-By: /etc/apt/keyrings/wind-archive-keyring.gpg' > /etc/apt/sources.list.d/wind.sources
     apt-get update
     apt-cache showsrc wind-lang | grep -Fx "Version: $deb_version"
-    apt-get install -y --no-install-recommends clang libclang-dev libgc-dev wind-lang
+    apt-get install -y --no-install-recommends clang libgc-dev wind-lang
     installed_types
-    sh "$recipes/ci/smoke-linux.sh" auto
+    sh "$recipes/ci/smoke-linux.sh"
     apt-get install -y --reinstall wind-lang
     installed_types
     test "$(wind --version)" = "Wind $version"
@@ -152,10 +154,10 @@ deb:test)
     ;;
 fedora:build|suse:build)
     if test "$family" = fedora; then
-        dnf install -y gcc make clang-devel rpm-build rpmlint rpm-sign gnupg2
+        dnf install -y gcc make clang-devel 'pkgconfig(libcurl)' 'pkgconfig(libcrypto)' 'pkgconfig(libarchive)' 'pkgconfig(libcjson)' rpm-build rpmlint rpm-sign gnupg2
     else
         suse_refresh
-        zypper -n install -y gcc make clang clang-devel rpm-build rpmlint gpg2
+        zypper -n install -y gcc make clang clang-devel 'pkgconfig(libcurl)' 'pkgconfig(libcrypto)' 'pkgconfig(libarchive)' 'pkgconfig(libcjson)' rpm-build rpmlint gpg2
     fi
     top=$(mktemp -d)
     mkdir "$top/SOURCES"
@@ -180,13 +182,13 @@ fedora:test|suse:test)
     rpm --import "$output/ci-rpm-key.asc"
     rpm --checksig "$output"/wind-lang-"$version"-*.x86_64.rpm
     if test "$family" = fedora; then
-        dnf --setopt=localpkg_gpgcheck=1 install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
+        dnf --setopt=localpkg_gpgcheck=1 install -y clang gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
     else
         suse_refresh
-        zypper -n install -y clang clang-devel gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
+        zypper -n install -y clang gc-devel "$output"/wind-lang-"$version"-*.x86_64.rpm
     fi
     installed_types
-    sh "$recipes/ci/smoke-linux.sh" auto
+    sh "$recipes/ci/smoke-linux.sh"
     rpm -U --replacepkgs "$output"/wind-lang-"$version"-*.x86_64.rpm
     installed_types
     test "$(wind --version)" = "Wind $version"
@@ -194,7 +196,7 @@ fedora:test|suse:test)
     removed
     ;;
 alpine:build)
-    apk add alpine-sdk clang-dev
+    apk add alpine-sdk clang-dev curl-dev openssl-dev libarchive-dev cjson-dev
     mkdir /build /build/distfiles
     cp "$recipes/alpine/APKBUILD" /build/
     cp "$input/$source" /build/distfiles/
@@ -211,9 +213,9 @@ alpine:test)
     mkdir -p /tmp/wind-apk/x86_64
     cp "$output"/*.apk "$output/APKINDEX.tar.gz" /tmp/wind-apk/x86_64/
     printf '%s\n' /tmp/wind-apk >> /etc/apk/repositories
-    apk add clang clang-dev gc-dev shared-mime-info hicolor-icon-theme wind-lang
+    apk add clang gc-dev shared-mime-info hicolor-icon-theme wind-lang
     installed_types
-    sh "$recipes/ci/smoke-linux.sh" explicit
+    sh "$recipes/ci/smoke-linux.sh"
     apk fix wind-lang
     installed_types
     test "$(wind --version)" = "Wind $version"
@@ -242,13 +244,13 @@ void:build)
     ;;
 void:test)
     xbps-install -Suy xbps
-    xbps-install -Sy clang21-devel libclang21 gc-devel
+    xbps-install -Sy clang21 gc-devel
     repo=$(mktemp -d)
     cp "$output"/wind-lang-"$version"*.xbps "$repo/"
     xbps-rindex -a "$repo"/*.xbps
     xbps-install -y -R "$repo" wind-lang
     installed_types
-    sh "$recipes/ci/smoke-linux.sh" explicit
+    sh "$recipes/ci/smoke-linux.sh"
     xbps-install -fy -R "$repo" wind-lang
     installed_types
     test "$(wind --version)" = "Wind $version"

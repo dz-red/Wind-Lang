@@ -71,7 +71,7 @@ int levenshtein(const char *a, const char *b) {
 static const char *wind_keywords[] = {
     "int.", "frac.", "str.",
     "if", "else", "else if", "end if",
-    "terminal.paste", "terminal.clear",
+    "console.print", "console.write", "console.input", "console.clear", "console.error", "console.flush",
     "st.import",
     "wnd.func", "end wnd.func", "wnd.run", "return",
     "end repeat", "repeat",

@@ -81,11 +81,11 @@ int.world_year = 2026
 int.total_events = 0
 int.total_gdp = 0
 
-terminal.paste -> "================================"
-terminal.paste -> " WIND GEOPOLITICAL SIMULATOR"
-terminal.paste -> "================================"
-terminal.paste -> "Countries: ${countries.len}"
-terminal.paste -> ""
+console.print("================================")
+console.print(" WIND GEOPOLITICAL SIMULATOR")
+console.print("================================")
+console.print("Countries: ${countries.len}")
+console.print("")
 
  // --- MAIN SIMULATION //
 
@@ -94,9 +94,9 @@ for year in 1..13 {
     world_year = world_year + 1
     total_gdp = 0
 
-    terminal.paste -> "--------------------------------"
-    terminal.paste -> "YEAR ${world_year}"
-    terminal.paste -> "--------------------------------"
+    console.print("--------------------------------")
+    console.print("YEAR ${world_year}")
+    console.print("--------------------------------")
 
     for i in 0..3 {
 
@@ -125,7 +125,7 @@ for year in 1..13 {
         // Budget crisis //
         if treasury[i] < 100 {
             stability[i] = stability[i] - 8
-            terminal.paste -> "WARNING: ${countries[i]} budget crisis!"
+            console.print("WARNING: ${countries[i]} budget crisis!")
             total_events = total_events + 1
         }
 
@@ -141,14 +141,14 @@ for year in 1..13 {
             gdp[i] = gdp[i] - gdp[i] / 20
             stability[i] = stability[i] - 3
 
-            terminal.paste -> "ECONOMIC CRISIS: ${countries[i]}"
+            console.print("ECONOMIC CRISIS: ${countries[i]}")
             total_events = total_events + 1
         }
 
         // Trade boom //
         if year % 3 == 0 {
             trade[i] = trade[i] + 5
-            terminal.paste -> "TRADE BOOM: ${countries[i]}"
+            console.print("TRADE BOOM: ${countries[i]}")
             total_events = total_events + 1
         }
 
@@ -160,34 +160,34 @@ for year in 1..13 {
         total_gdp = total_gdp + gdp[i]
 
         // Country report //
-        terminal.paste -> ""
-        terminal.paste -> "${countries[i]}"
-        terminal.paste -> "GDP: ${gdp[i]}"
-        terminal.paste -> "Population: ${population[i]}M"
-        terminal.paste -> "Stability: ${stability[i]}/100"
-        terminal.paste -> "Army: ${army[i]}"
-        terminal.paste -> "Treasury: ${treasury[i]}"
-        terminal.paste -> "Trade: ${trade[i]}"
+        console.print("")
+        console.print("${countries[i]}")
+        console.print("GDP: ${gdp[i]}")
+        console.print("Population: ${population[i]}M")
+        console.print("Stability: ${stability[i]}/100")
+        console.print("Army: ${army[i]}")
+        console.print("Treasury: ${treasury[i]}")
+        console.print("Trade: ${trade[i]}")
 
     }
 
-    terminal.paste -> ""
-    terminal.paste -> "WORLD GDP: ${total_gdp}"
+    console.print("")
+    console.print("WORLD GDP: ${total_gdp}")
 
 }
 
  // --- FINAL REPORT //
 
-terminal.paste -> ""
-terminal.paste -> "================================"
-terminal.paste -> " FINAL WORLD REPORT"
-terminal.paste -> "================================"
+console.print("")
+console.print("================================")
+console.print(" FINAL WORLD REPORT")
+console.print("================================")
 
 int.winner = 0
 
 for i in 0..3 {
 
-    terminal.paste -> "${countries[i]}: GDP ${gdp[i]}"
+    console.print("${countries[i]}: GDP ${gdp[i]}")
 
     if gdp[i] > gdp[winner] {
         winner = i
@@ -195,10 +195,10 @@ for i in 0..3 {
 
 }
 
-terminal.paste -> ""
-terminal.paste -> "Economic leader: ${countries[winner]}"
-terminal.paste -> "Total events: ${total_events}"
-terminal.paste -> "Simulation ended: ${world_year}"
+console.print("")
+console.print("Economic leader: ${countries[winner]}")
+console.print("Total events: ${total_events}")
+console.print("Simulation ended: ${world_year}")
 
  // --- JSON EXPORT //
 
@@ -215,6 +215,6 @@ str.output = json.encode(report)
 
 file.write("world_report.json", output)
 
-terminal.paste -> ""
-terminal.paste -> "JSON report exported."
-terminal.paste -> "Simulation complete."
+console.print("")
+console.print("JSON report exported.")
+console.print("Simulation complete.")

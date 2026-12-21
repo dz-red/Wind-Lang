@@ -26,8 +26,8 @@ HostedTypes *hosted_types_create(const Program *program, const HostedNames *name
     types->program = program;
     types->table = &((Program *)program)->type_table;
     types->names = names;
-    for (int i = 0; i < program->nc_imports; i++)
-        if (program->c_imports[i].binding->auto_header) types->has_records = 1;
+    for (int i = 0; i < program->nnative; i++)
+        if (program->native_imports[i].api->nrecords) types->has_records = 1;
     return types;
 }
 
@@ -148,31 +148,66 @@ WType hosted_c_value_type(const HostedTypeQuery *q, TokenKind kind, const WindCR
     return (WType)(WT_C_RECORD_BASE + i);
 }
 
+static const NativeImport *package_alias_binding(const HostedTypeQuery *q, const char *name, const char *member) {
+    const Program *program = q->types->program;
+    const ModuleAlias *alias = hosted_names_alias(q->types->names, name, strlen(name));
+    if (!program || !alias || alias->member) return NULL;
+    for (int i = 0; alias->native_member!=2 && i < program->body.n; ++i) {
+        const Stmt *stmt = program->body.items[i];
+        if (stmt->kind == ST_FUNC && stmt->as.func.hosted_module == alias->target &&
+            !stmt->as.func.member_owner && !strcmp(stmt->as.func.name, member)) return NULL;
+    }
+    for (int i = 0; i < program->nnative; ++i)
+        if (program->native_imports[i].package_module == alias->target && alias->target)
+            return &program->native_imports[i];
+    return NULL;
+}
+
 int hosted_binding_function(const HostedTypeQuery *q, const Expr *callee, const WindCFunction **result) {
     *result = NULL;
-    const Expr *receiver = callee->as.dot.obj;
-    if (receiver->kind != EX_IDENT) return 1;
-    HostedReceiver owner = hosted_resolve_receiver(q->types->names, q->types->program, receiver->as.ident);
-    if (owner.value && owner.binding) {
-        type_error(q, "ambiguous receiver '%s': both a value and a C binding", receiver->as.ident);
-        return 0;
+    const NativeImport *import = NULL;
+    const char *member = NULL;
+    if (callee->kind == EX_IDENT) {
+        const char *name = callee->as.ident;
+        const ModuleAlias *alias = hosted_names_alias(q->types->names, name, strlen(name));
+        if (!alias || alias->native_member!=1) return 1;
+        member = alias->member;
+        const Program *program = q->types->program;
+        for (int i = 0; i < program->nnative; ++i)
+            if (program->native_imports[i].package_module == alias->target) import = &program->native_imports[i];
+    } else if (callee->kind == EX_DOT && callee->as.dot.obj->kind == EX_IDENT) {
+        const char *name = callee->as.dot.obj->as.ident;
+        member = callee->as.dot.field;
+        HostedReceiver owner = hosted_resolve_receiver(q->types->names, q->types->program, name);
+        if (owner.value && owner.binding) {
+            type_error(q, "ambiguous receiver '%s': both a value and a native package", name);
+            return 0;
+        }
+        import = owner.kind == HR_FFI ? owner.binding : !owner.value ? package_alias_binding(q, name, member) : NULL;
     }
-    if (owner.kind != HR_FFI) return 1;
-    const WindCModule *module = owner.binding->binding;
+    if (!import) return 1;
+    const WindCModule *module = import->api;
     if (!module) return 1;
     WindRange range = q->interpolation.line ? q->interpolation :
         (WindRange){.line = callee->line, .col = callee->col};
-    unsigned before = q->diags->count;
-    *result = wind_c_resolve(module, callee->as.dot.field, q->diags, q->source, range);
+    *result = wind_c_function(module, member);
+    if (*result && (*result)->private_member) {
+        const char *receiver=callee->kind==EX_DOT?callee->as.dot.obj->as.ident:"";
+        const ModuleAlias *alias=hosted_names_alias(q->types->names,receiver,strlen(receiver));
+        if (!alias || alias->native_member!=2 || alias->target!=import->package_module) {
+            *result=NULL;
+            type_error(q,"private native function '%s'",member);
+            return 0;
+        }
+    }
     if (*result) return 1;
-    if (q->diags->count != before) return 0;
     char message[256], suggestion[128];
-    snprintf(message, sizeof message, "C binding `%s` has no function `%.140s`",
-             module->name, callee->as.dot.field);
-    snprintf(suggestion, sizeof suggestion, "This binding provides `%s.%s()`.",
+    snprintf(message, sizeof message, "native package `%s` has no function `%.140s`",
+             module->name, member);
+    snprintf(suggestion, sizeof suggestion, "This package provides `%s.%s()`.",
              module->name, module->functions[0].name);
     wind_diag_emit(q->diags, &(WindDiagnostic){
-        .code = WD_C_IMPORT, .source = q->source, .primary = range,
+        .code = WD_NATIVE_CALL, .source = q->source, .primary = range,
         .message = message, .suggestions = suggestion
     });
     return 0;
@@ -347,11 +382,12 @@ int hosted_resolve_qualified_call(const HostedTypeQuery *q, const Expr *call, co
     owner[dot - name] = '\0';
     HostedReceiver receiver = hosted_resolve_receiver(q->types->names, q->types->program, owner);
     if (receiver.value || receiver.binding || !strcmp(owner, "json") || !strcmp(owner, "file") ||
-        !strcmp(owner, "http") || !strcmp(owner, "time") || !strcmp(owner, "terminal")) {
+        !strcmp(owner, "http") || !strcmp(owner, "time") || !strcmp(owner, "console")) {
         type_error(q, "ambiguous qualifier '%s'", owner);
         return 0;
     }
-    if (!*result && !wind_find_struct(q->types->program, name, q->source)) {
+    if (!*result && !wind_find_struct(q->types->program, name, q->source) &&
+        !package_alias_binding(q, owner, dot + 1)) {
         type_error(q, "unknown qualified function '%s'", name); return 0;
     }
     return 1;
@@ -400,6 +436,9 @@ static WType identifier_call_type(const HostedTypeQuery *q, const Expr *call, co
     if (!func && !hosted_resolve_call(q, call, name, &func)) return WT_ERROR;
     WType result = func ? func->as.func.result_type : WT_UNKNOWN;
     if (result != WT_UNKNOWN) return result;
+    const WindCFunction *binding;
+    if (!hosted_binding_function(q, call->as.call.callee, &binding)) return WT_ERROR;
+    if (binding) return hosted_c_value_type(q, binding->result, binding->result_record, binding->result_resource);
     if (hosted_names_value(types->names, name).elem == WT_UNKNOWN) {
         WType cast = hosted_base_type(wind_fixed_integer_type(name));
         if (hosted_is_fixed(cast)) return cast;
@@ -416,6 +455,7 @@ static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
     const char *method = callee->as.dot.field;
     if (receiver->kind == EX_IDENT) {
         const char *name = receiver->as.ident;
+        if (!strcmp(name, "console")) return !strcmp(method, "input") ? WT_STR : WT_VOID;
         if (!strcmp(name, "file")) {
             if (!strcmp(method, "read")) return WT_STR;
             if (!strcmp(method, "exists")) return WT_BOOL;

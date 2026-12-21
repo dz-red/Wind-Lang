@@ -2,7 +2,7 @@ Source: wind-lang
 Section: devel
 Priority: optional
 Maintainer: Wind project <dz-red@users.noreply.github.com>
-Build-Depends: debhelper-compat (= 13), libclang-dev
+Build-Depends: debhelper-compat (= 13), libclang-dev, libssl-dev, libcurl4-openssl-dev, libarchive-dev, libcjson-dev
 Standards-Version: 4.7.2
 Rules-Requires-Root: no
 Homepage: https://github.com/dz-red/Wind-Lang
@@ -12,8 +12,8 @@ Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
 Package: wind-lang
 Architecture: amd64
 Depends: ${shlibs:Depends}, ${misc:Depends}, gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
-Suggests: clang, libclang-dev, libgc-dev, zlib1g-dev
+Suggests: bubblewrap, clang, libclang-dev, libgc-dev, zlib1g-dev
 Description: compiler for the Wind programming language
  Wind is a statically typed language. The compiler checks Wind sources,
  translates them to C and uses a system C compiler to build native programs.
- The package includes the Hosted runtime, WGC and example C bindings.
+ The package includes the Hosted runtime, WGC and wndpkg with its Linux header reader.

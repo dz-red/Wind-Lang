@@ -4,6 +4,15 @@ The [distribution workflow](../.github/workflows/distribution.yml) builds and te
 
 ## Native Linux targets
 
+`make install` stages `wind` and `wndpkg` together, plus `wndpkg-clang`
+on Linux. Only the manager links curl, OpenSSL, libarchive and cJSON.
+Only the Linux reader loads libclang. Native preparation needs unprivileged
+bubblewrap; the root container smoke test exercises a local Pure Wind package.
+Use `python3 packaging/ci/distribution.py PATH_TO_SOURCE_TAR_GZ` as a regular
+user with the Linux SDKs installed to test both FFI preparation modes.
+The historical release archives do not supply these tools. Use matching
+source and binaries from the same build for the new recipes.
+
 All repository rows target x86-64. The table describes the candidate jobs; previous release results do not certify new artifacts.
 
 | Target | Package | 3.0.0 verification |
@@ -20,12 +29,16 @@ All repository rows target x86-64. The table describes the candidate jobs; previ
 | Alpine 3.24 | APK (musl) | Native job pending |
 | Void glibc | XBPS | Native job pending |
 | Void musl | XBPS | Native job pending |
-| Arch Linux | `wind-lang` and `wind-lang-bin` | Both built, upgraded from 2.0.1, smoke-tested and removed locally with `pacman` against an isolated root; system hooks still need native CI |
+| Arch Linux | `wind-lang` and `wind-lang-bin` | Native dependency, upgrade and hook checks pending |
 | Nix | Flake, x86-64 and AArch64 | Native flake jobs pending |
 
 Related distributions such as CachyOS or Manjaro are not separately tested. Arch packages are built independently of AUR; no submission is planned for this release. The portable Linux binary archive is for glibc x86-64 and does not replace musl packages. The corresponding source archive can be built on a compatible Linux toolchain.
 
-Local verification on Linux x86-64: GCC, Clang and ASan/UBSan builds passed 158 Stage 1 checks, 18 shell suites and the four additional V3 suites, with WGC stress and Boehm. The Freestanding tests audited, linked and ran the ELF programs without libc. The staged and extracted builds passed distribution smoke tests. The local binary uses glibc 2.38 symbols; the portable CI candidate is built on Ubuntu 22.04 for an older glibc baseline and must be verified there. Windows, macOS and the 12 native repository targets have not yet run the 3.0.0 candidate jobs.
+The portable Linux job builds on Ubuntu 22.04 and checks the compiler’s glibc
+baseline. The Arch binary recipe uses the maximum glibc requirement of all
+three tools. The full native example test runs on Ubuntu 24.04 because it
+needs bubblewrap with `--disable-userns`. A build on another distribution
+does not qualify a native repository target.
 
 ## Building candidate recipes
 
@@ -41,3 +54,5 @@ The output directory must not exist. Use the resulting recipes: `arch/wind-lang`
 ## Windows and macOS
 
 The native Windows job targets Windows x86-64 with MSYS2 UCRT64. It builds Inno Setup and the portable ZIP, tests upgrading from 2.0.1, installer removal, user PATH, existing file associations, Unicode paths and installed/portable programs. It does not redistribute the C toolchain or Boehm. The macOS 15 jobs target Intel and Apple Silicon, build a PKG and archive on each architecture, and test installed and extracted programs. Setup and PKG use artwork derived from the original Wind logo. These 3.0.0 jobs still need a native candidate run. See [installation and dependencies](../INSTALL.md).
+
+For native WGC qualification, use two UCRT64 environments with only their native toolchain on `PATH`. In the first, keep Boehm and run `packaging/smoke.py` on staged, installed and extracted Wind with both `--wgc` and `--boehm`, using `gcc` and `clang`. In the second, omit the UCRT64 `gc` package and run the explicit-WGC matrix on the same artifacts; the general smoke script also runs the default collector, so it is for the first environment. Check PE imports of generated applications as well as `wind.exe`. The local qualification suite covers the collector, exception cleanup, profiling and Memcheck; it is not part of the public distribution. Native Windows qualification is pending.

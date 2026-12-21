@@ -121,6 +121,7 @@ static void walk(const Program *p, const Block *b, uint64_t *slots, SymbolId sel
                 break;
             case ST_WHILE: effects(p, s->as.whilel.cond, slots, self, changed); walk(p, &s->as.whilel.body, slots, self, result, changed); break;
             case ST_REPEAT: effects(p, s->as.repeatl.count, slots, self, changed); walk(p, &s->as.repeatl.body, slots, self, result, changed); break;
+            case ST_DEFER: walk(p, &s->as.defer.body, slots, self, result, changed); break;
             case ST_FOR:
                 effects(p, s->as.forr.from, slots, self, changed);
                 effects(p, s->as.forr.to, slots, self, changed);

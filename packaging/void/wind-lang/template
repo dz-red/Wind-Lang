@@ -6,7 +6,7 @@ revision=1
 archs="x86_64 x86_64-musl"
 wrksrc=wind-source
 depends="gcc ${XBPS_TARGET_LIBC}-devel shared-mime-info hicolor-icon-theme"
-makedepends="clang21-devel"
+makedepends="clang21-devel libcurl-devel openssl-devel libarchive-devel cJSON-devel"
 short_desc="Compiler for the Wind programming language"
 maintainer="Wind project <dz-red@users.noreply.github.com>"
 license="GPL-3.0-only AND MIT"
@@ -15,7 +15,7 @@ distfiles="${homepage}/releases/download/v${version}/wind-${version}-source.tar.
 checksum=__WIND_SOURCE_SHA256__
 
 do_build() {
-	make ${makejobs} CC="$CC" CFLAGS="$CFLAGS -Isrc -MMD -MP" \
+	make ${makejobs} wndpkg CC="$CC" CFLAGS="$CFLAGS -Isrc -MMD -MP" \
 		LDFLAGS="$LDFLAGS" WIND_CLANG_INCLUDE=/usr/lib/llvm/21/include
 }
 

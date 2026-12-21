@@ -19,5 +19,6 @@ char *_wh_post(const char *url, const char *body);
 WindSocket _wh_listen(int port);
 WindSocket _wh_accept(WindSocket server, char *path, size_t cap);
 void _wh_respond(WindSocket client, const char *body);
+void _wh_close_socket(void *context);
 
 #endif

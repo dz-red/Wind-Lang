@@ -16,13 +16,20 @@ default; `--cc=clang` selects Clang. WGC ships as source and needs no external
 GC. Freestanding `x86_64-elf` uses a compatible GCC; the verified setup is
 Linux x86-64 with system GCC. The example also uses binutils.
 
-Optional packages: Boehm headers and library (`gc` on Arch/CachyOS,
-`libgc-dev` on Debian/Ubuntu) for `--boehm`; libclang headers at build time
-and a compatible shared libclang at runtime for automatic WindBind (required
-by WindFetch). Explicit WindBind declarations need no libclang. Each binding's
-own headers and libraries must be installed when building its program (e.g.
-zlib development files for the FFI example). Use `WIND_CLANG_INCLUDE=/path/to/include`
-when building Wind if the headers are outside the compiler's search path.
+`make wind`, `make install-wind` and `make uninstall-wind` work without
+the manager or libclang. `make install` installs `wind`, `wndpkg` and,
+on Linux, `wndpkg-clang` in the same `bin` directory. The manager needs
+OpenSSL, curl, libarchive and cJSON. On Debian install `libssl-dev`,
+`libcurl4-openssl-dev`, `libarchive-dev` and `libcjson-dev` before building it.
+For native preparation run as a regular user with `bubblewrap`, `prlimit`,
+`timeout`, GCC and the library SDK available. Check isolation with `wndpkg doctor`.
+System dependencies are never installed automatically.
+
+For automatic or mixed interfaces install `libclang-dev` before building
+the Linux helper and keep the matching shared libclang available during
+preparation. For nonstandard headers use `make wndpkg WIND_CLANG_INCLUDE=/path/to/include`.
+Manual interfaces and compilation from prepared snapshots need no libclang.
+Use `libgc-dev` for Boehm and `zlib1g-dev` for the example on Debian.
 
 ```sh
 make -j
@@ -38,13 +45,17 @@ default prefix is `/usr/local`; packagers stage without root using
 `share/wind/runtime` under the same prefix; the executable resolves resources
 relative to its real location, including when invoked via a Linux symlink.
 There is a separate `runtime/` lookup beside an executable built in-tree.
-The installed `.windbind` files are examples, not global imports.
+Copy `share/wind/examples/ffi` into a writable directory. There run
+`python3 prepare.py --manual` followed by `wind run main.wnd` (Linux x86-64 glibc).
+See `share/doc/wind/wndpkg.md`. When upgrading a Make installation use the
+same prefix. Only unchanged obsolete examples and icons are removed.
+Extract portable archives to a fresh directory. Keep your package store and projects.
 
 ### Desktop file types
 
-Current source builds and updated native package recipes install two separate
-text types: `.wnd` (`text/x-wind`) and `.windbind` (`text/x-windbind`), with
-document icons in the `hicolor` theme. Neither sets a default editor or adds a
+Current source builds and updated native package recipes register `.wnd`
+as `text/x-wind` with
+document icons in the `hicolor` theme. This does not set a default editor or add a
 command to run Wind files. Choose an editor in your desktop's “Open With” menu.
 Already published v2.0.0 installers, archives and packages do not have this feature.
 
@@ -202,8 +213,7 @@ for tested builds and publication status.
 After the tag is published, use `nix profile install 'github:dz-red/Wind-Lang/v3.0.0#wind'`
 to install from the stable tag and `nix profile remove wind` to uninstall.
 Use `nix run 'github:dz-red/Wind-Lang/v3.0.0#wind' -- --version` to try it without installing.
-The package provides a GCC wrapper for default Hosted/WGC builds. Automatic
-WindBind and Boehm are not configured by this flake. `flake.lock` pins `nixpkgs`;
+The package provides a GCC wrapper for default Hosted/WGC builds. Native package preparation and Boehm are not configured by this flake. `flake.lock` pins `nixpkgs`;
 CI checks the installed Hosted/WGC compiler on Linux x86-64 and AArch64.
 
 ## Windows (x86-64)
@@ -215,8 +225,10 @@ keep UCRT64 `bin` on `PATH` in shells used to build or run Wind programs so
 GCC and the Boehm DLL can be found. The workflow also tests `--cc=clang`
 with `mingw-w64-ucrt-x86_64-clang`; use the GNU-style `clang`, not `clang-cl`.
 `--cc` accepts a name on `PATH` or a single executable path.
-WindBind supports explicit declarations; WGC, automatic WindBind and
-Freestanding builds are not offered on Windows.
+Hosted can also select `--wgc` explicitly (`wind run --wgc --cc=clang file.wnd`);
+native qualification for this mode is pending. Native package preparation and Freestanding are unavailable on Windows.
+For `wndpkg.exe` install `mingw-w64-ucrt-x86_64-{curl,libarchive,cjson,openssl}`
+with pacman in the UCRT64 shell and keep its `bin` on PATH for the DLLs.
 
 The per-user Inno Setup installer optionally adds Wind's `bin` to `PATH`
 and removes its own entry when uninstalled. Open a new shell after install.
@@ -233,7 +245,7 @@ installer screens link to this guide. Neither the installer nor ZIP changes
 existing C toolchains.
 
 The current Inno Setup installer has a separate, unchecked file-type option.
-It enables the Wind and WindBind icons for `.wnd` and `.windbind` only if no
+It enables the Wind icon for `.wnd` only if no
 default is already registered for the extension. It assigns no application or
 double-click command. If you choose an editor in Windows, its association (and
 possibly its icon) takes precedence. Uninstall removes Wind's icons and its own
@@ -282,8 +294,10 @@ This builds native Hosted Mach-O executables, not ARM64 Freestanding objects.
 For `--boehm`, install `bdw-gc` (e.g. with Homebrew), and add
 `$(brew --prefix bdw-gc)/include` to `CPATH` and
 `$(brew --prefix bdw-gc)/lib` to `LIBRARY_PATH` if needed. The executable
-uses the native `.dylib` from that installation. Automatic WindBind is not
-configured on macOS; use explicit signatures. A Homebrew formula is a
+uses the native `.dylib` from that installation. Native preparation is unavailable on macOS.
+For `wndpkg`, use `brew install curl libarchive openssl@3 cjson` and keep these
+libraries installed. Add each formula’s `include` and `lib` directories to
+`CPATH` and `LIBRARY_PATH` before `make wndpkg CC=clang`. A Homebrew formula is a
 future distribution option after native CI results and a version are agreed.
 The native CI jobs target macOS 15. The PKG and archives have no Developer ID
 signature or notarization; Gatekeeper may warn about or block a downloaded
@@ -291,11 +305,10 @@ binary. Keep Gatekeeper enabled, check the origin and digest, and build from
 the matching verified source archive if your Mac blocks the downloaded
 binary. Older macOS versions are not covered by the release tests.
 
-The CLI archive does not register UTIs or Finder document icons for `.wnd`
-and `.windbind`. Launch Services discovers exported types through an
+The CLI archive does not register UTIs or Finder document icons for `.wnd`. Launch Services discovers exported types through an
 application bundle that declares them in `Info.plist`. Wind's relocatable CLI
 has no such bundle; adding one just for registration would complicate
-installation and removal. You can still open both extensions in a text editor.
+installation and removal. You can still open `.wnd` files in a text editor.
 
 ## Release preparation
 

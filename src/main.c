@@ -10,67 +10,69 @@
 
 #include "ast/ast.h"
 #include "build/cli.h"
+#include "build/bundle.h"
 #include "build/platform.h"
 #include "wind_path.h"
-
-enum { MAX_BUILD_LINKS = WIND_MAX_LINKS + WIND_MAX_C_IMPORTS, LINK_FLAG_SIZE = 256 };
-
-static int build_links(const Program *p, const char **links) {
-    int n = p->nlinks;
-    for (int i = 0; i < n; i++) links[i] = p->links[i];
-    for (int i = 0; i < p->nc_imports; i++) {
-        const char *library = p->c_imports[i].binding->library;
-        if (!strcmp(library, "m") || ast_has_link(p, library)) continue;
-        int j = p->nlinks;
-        while (j < n && strcmp(links[j], library)) j++;
-        if (j == n) links[n++] = library;
-    }
-    return n;
-}
-
-static int format_link(const char *name, char *flag) {
-    size_t length = strlen(name);
-    if (length >= 2 && name[0] == '"' && name[length - 1] == '"') {
-        name++;
-        length -= 2;
-    }
-    if (!length || length > LINK_FLAG_SIZE - 3 ||
-        strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-:") < length) {
-        fputs("[wind] invalid library name\n", stderr);
-        return 0;
-    }
-    snprintf(flag, LINK_FLAG_SIZE, "-l%.*s", (int)length, name);
-    return 1;
-}
+#include "wndpkg/package.h"
 
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #endif
 
-static const char *binding_runtime(const Program *program, int index) {
-    const char *source = program->c_imports[index].binding->runtime_source;
+static const char *native_runtime(const Program *program, int index) {
+    const char *source = program->native_imports[index].api->runtime_source;
     if (!source) return NULL;
     for (int i = 0; i < index; i++) {
-        const char *previous = program->c_imports[i].binding->runtime_source;
+        const char *previous = program->native_imports[i].api->runtime_source;
         if (previous && !strcmp(source, previous)) return NULL;
     }
     return source;
 }
 
-static int build_program(const Program *program, const char *cc, int gc_strings, int nlinks,
-                         const char *const *links, FILE *log, char *runtime_dir,
-                         char *generated, char *output) {
-    static const char *const sources[] = {"hosted.c", "collections_gc.c", "hosted_control.c",
-                                         "hosted_http.c", "hosted_json.c", "gc.c", "strings_gc.c"};
+static int native_compiler_matches(const char *cc) {
+    const char *expected = wpk_native_target();
+    if (!expected) return 0;
+    FILE *out = wind_temp_stream();
+    if (!out) return 0;
+    char *args[] = {(char *)cc, "-dumpmachine", NULL};
+    char actual[128];
+    int ok = wind_spawn_env(args, out, NULL, NULL) == 0 &&
+             fseek(out, 0, SEEK_SET) == 0 && fgets(actual, sizeof actual, out);
+    fclose(out);
+    if (!ok) return 0;
+    size_t end = strcspn(actual, "\r\n");
+    if (!actual[end]) return 0;
+    actual[end] = '\0';
+#if defined(_WIN64)
+    return !strcmp(actual, "x86_64-w64-mingw32") || !strcmp(actual, "x86_64-w64-windows-gnu");
+#elif defined(__APPLE__)
+    const char *prefix = !strncmp(expected, "aarch64-", 8) ? "arm64-apple-darwin" : "x86_64-apple-darwin";
+    return !strncmp(actual, prefix, strlen(prefix)) && !actual[strlen(prefix) + strspn(actual + strlen(prefix), ".0123456789")];
+#else
+    size_t arch = strcspn(expected, "-");
+    const char *abi = strstr(actual, "-linux-");
+    return !strncmp(actual, expected, arch + 1) && abi && !strcmp(abi, strstr(expected, "-linux-"));
+#endif
+}
+
+static int build_program(const Program *program, const char *cc, int gc_strings, FILE *log, char *runtime_dir,
+                         char *generated, char *output, int memcheck, WindBundle *bundle) {
+    static const char *const sources[] = {"hosted.c", "hosted_clock.c", "collections_gc.c", "hosted_control.c",
+                                         "hosted_http.c", "hosted_json.c", "gc.c", "strings_gc.c", "memcheck.c"};
     enum { SOURCE_COUNT = sizeof sources / sizeof *sources };
-    char *args[32 + SOURCE_COUNT + MAX_BUILD_LINKS + WIND_MAX_C_IMPORTS];
-    char flags[MAX_BUILD_LINKS][LINK_FLAG_SIZE];
-    char *paths[WIND_MAX_C_IMPORTS + SOURCE_COUNT];
+    char *args[32 + SOURCE_COUNT + (1 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS) * WIND_MAX_NATIVE_IMPORTS];
+    char mem_flag[32];
+    char *paths[WIND_MAX_NATIVE_IMPORTS + SOURCE_COUNT];
     size_t argc = 0, npaths = 0;
     int ok = 0;
+    int native = 0;
     args[argc++] = (char *)cc;
     args[argc++] = "-O2";
+    if (memcheck) {
+        snprintf(mem_flag, sizeof mem_flag, "-DWIND_MEMCHECK=%d", memcheck);
+        args[argc++] = mem_flag;
+    }
     if (gc_strings) {
         args[argc++] = "-Werror=int-conversion";
         args[argc++] = "-Werror=incompatible-pointer-types";
@@ -81,11 +83,13 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
     args[argc++] = "-iquote";
     args[argc++] = ".";
     args[argc++] = "-o";
+    int output_index = (int)argc;
     args[argc++] = output;
     args[argc++] = generated;
-    for (int i = 0; i < SOURCE_COUNT + program->nc_imports; i++) {
-        if (!gc_strings && (i == SOURCE_COUNT - 1 || i == SOURCE_COUNT - 2)) continue;
-        const char *source = i < SOURCE_COUNT ? sources[i] : binding_runtime(program, i - SOURCE_COUNT);
+    for (int i = 0; i < SOURCE_COUNT + program->nnative; i++) {
+        if ((!memcheck && i == SOURCE_COUNT - 1) ||
+            (!gc_strings && (i == SOURCE_COUNT - 2 || i == SOURCE_COUNT - 3))) continue;
+        const char *source = i < SOURCE_COUNT ? sources[i] : native_runtime(program, i - SOURCE_COUNT);
         if (!source) continue;
         size_t len = strlen(runtime_dir) + strlen(source) + 2;
         char *path = malloc(len);
@@ -94,17 +98,50 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
         paths[npaths++] = path;
         args[argc++] = path;
     }
+    /* Архивы идут перед системными библиотеками и зависимостями из postorder. */
+    for (int i = program->nnative; i > 0; --i) {
+        const WindCModule *module=program->native_imports[i-1].api;
+        if (!native && !native_compiler_matches(cc)) {
+            fputs("[wind] C compiler target does not match the selected native archives\n", stderr);
+            goto done;
+        }
+        native = 1;
+        /* Общий системный провайдер оставляем после последнего потребителя. */
+        for (int j = 0; j < module->nlinks; j++) {
+            if ((size_t)argc + 6 >= sizeof args / sizeof *args) {
+                fputs("[wind] Native link plan exceeds the argument limit\n", stderr);
+                goto done;
+            }
+            const char *flag = module->links[j];
+            int shared = 0;
+            if (flag[0] == '-' && j + 1 == module->nlinks) {
+                for (int k = 0; k < i - 1; k++) {
+                    const WindCModule *later = program->native_imports[k].api;
+                    if ((module->nlinks == 1 || later->nlinks == 1) &&
+                        !strcmp(flag, later->links[later->nlinks - 1])) shared = 1;
+                }
+            }
+            if (flag[0] != '-') {
+                int count = bundle->count;
+                char *copy = wind_stage_library(bundle, output, flag, module->digests[j]);
+                if (!copy) {
+                    fputs("[wind] Failed to stage native library or conflicting runtime name\n", stderr);
+                    goto done;
+                }
+#ifdef _WIN32
+                if (wpk_shared(flag)) continue;
+#endif
+                if (bundle->count != count || !wpk_shared(flag)) args[argc++] = copy;
+            } else if (!shared) args[argc++] = module->links[j];
+        }
+    }
     if (!gc_strings) args[argc++] = "-lgc";
     args[argc++] = "-lm";
 #ifdef _WIN32
     args[argc++] = "-lws2_32";
 #endif
-    for (int i = 0; i < nlinks; i++) {
-        if (!format_link(links[i], flags[i])) goto done;
-        args[argc++] = flags[i];
-    }
     args[argc] = NULL;
-    ok = wind_spawn(args, log, 1) == 0;
+    ok = wind_bundle_link(bundle, output, args, output_index, log);
 done:
     while (npaths) free(paths[--npaths]);
     return ok;
@@ -142,28 +179,31 @@ static int report_c_build_error(const Program *p, WindDiagnostics *diags, FILE *
             if (!lib) continue;
             lib += strlen(needle);
             size_t len = strcspn(lib, " \t\r\n:");
-            for (i = 0; i < p->nc_imports; i++) {
-                const char *name = p->c_imports[i].binding->library;
-                if (strlen(name) == len && !strncmp(name, lib, len)) break;
+            for (i = 0; i < p->nnative; i++) {
+                const WindCModule *module = p->native_imports[i].api;
+                int j = 0;
+                for (; j < module->nlinks; j++) {
+                    const char *flag = module->links[j];
+                    if (!strncmp(flag, "-l", 2) && strlen(flag + 2) == len && !strncmp(flag + 2, lib, len)) break;
+                }
+                if (j < module->nlinks) break;
             }
             code = WD_C_LIBRARY;
         }
-        if (i < 0 || i >= p->nc_imports) continue;
-        const CImport *import = &p->c_imports[i];
-        const WindCModule *m = import->binding;
+        if (i < 0 || i >= p->nnative) continue;
+        const NativeImport *import = &p->native_imports[i];
+        const WindCModule *m = import->api;
         WindRange range = import->range;
         char message[512];
         if (code == WD_C_HEADER) {
-            snprintf(message, sizeof message, "C header `%s` not found", m->header);
-            if (m->source) range = m->header_range;
+            snprintf(message, sizeof message, "Cannot compile native interface `%s`", m->name);
         } else if (code == WD_C_LIBRARY) {
-            snprintf(message, sizeof message, "C library `%s` not found by the linker", m->library);
-            if (m->source) range = m->library_range;
+            snprintf(message, sizeof message, "Missing library required by native package `%s`", m->name);
         } else {
             int j = 0;
             while (j < fn && m->functions[j].name) j++;
             if (fn < 0 || j != fn || !m->functions[j].name) continue;
-            snprintf(message, sizeof message, "C signature for `%.180s` does not match binding `%.100s`",
+            snprintf(message, sizeof message, "C signature for `%.180s` does not match native interface `%.100s`",
                      m->functions[fn].symbol, m->name);
             if (m->source) range = m->functions[fn].range;
         }
@@ -177,6 +217,12 @@ static int report_c_build_error(const Program *p, WindDiagnostics *diags, FILE *
 }
 
 static int wind_main(int argc, char **argv) {
+    if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-validate-v1"))
+        return wind_validate_package(argv[2], argv[3], 1);
+    if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-validate-sources-v2"))
+        return wind_validate_package(argv[2], argv[3], 0);
+    if (argc == 4 && !strcmp(argv[1], "--internal-wndpkg-validate-plan-v2"))
+        return wind_validate_plan(argv[2], argv[3]);
     WindCli cli = {0};
     int result = wind_cli_parse(argc, argv, &cli);
     if (result >= 0) { wind_diag_free(&cli.diags); return result; }
@@ -191,6 +237,8 @@ static int wind_main(int argc, char **argv) {
     current_file = input;
 
     Program prog = {0};
+    WpkReader reader = {0};
+    WindBundle bundle = {0};
     HostedAnalysis *analysis = NULL;
     char scratch[WIND_PATH_CAP];
     char generated_path[WIND_PATH_CAP + sizeof "/output_ast.c"] = "output_ast.c";
@@ -236,6 +284,12 @@ static int wind_main(int argc, char **argv) {
         goto failed;
     }
     if (target.mode == WIND_TARGET_FREESTANDING) {
+        if (cli.memcheck_report_options) {
+            wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_TARGET_FEATURE, .source = src,
+                .message = "Freestanding memcheck reports are configured by the application, not CLI options"});
+            goto failed;
+        }
+        prog.freestanding_memcheck = cli.memcheck != 0;
         if (collector_requested || run_after) {
             const char *message = run_after ? "run is only available for the hosted target" :
                                              "garbage collector flags require the hosted target";
@@ -250,7 +304,7 @@ static int wind_main(int argc, char **argv) {
             goto done;
         }
         if (!wind_check_freestanding_unit(&prog, src, &diags, 0) ||
-            !wind_load_modules(&prog, src, &diags, target.mode) ||
+            !wind_load_modules(&prog, src, &diags, target.mode, &reader) ||
             !wind_register_nominals(&prog, &diags, 0) ||
             !wind_check_freestanding_types(&prog, &diags, target.profile) ||
             !wind_check_definite(&prog, src, &diags, 1))
@@ -268,16 +322,20 @@ static int wind_main(int argc, char **argv) {
         }
         goto done;
     }
-#ifdef _WIN32
+    if (cli.memcheck && !gc_strings) {
+        wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_TARGET_FEATURE, .source = src,
+            .message = "Hosted memcheck requires WGC"});
+        goto failed;
+    }
+#if defined(_WIN32) && !(defined(__MINGW64__) && defined(__x86_64__))
     if (gc_strings) {
         wind_diag_emit(&diags, &(WindDiagnostic){
-            .code = WD_TARGET_FEATURE, .source = src, .message = "`--wgc` is not available on Windows"
+            .code = WD_TARGET_FEATURE, .source = src, .message = "`--wgc` on Windows requires x86-64 MinGW-w64"
         });
         goto failed;
     }
 #endif
-    if (!wind_load_modules(&prog, src, &diags, target.mode) ||
-        !ast_resolve_c_imports(&prog, src, &diags)) goto failed;
+    if (!wind_load_modules(&prog, src, &diags, target.mode, &reader)) goto failed;
 
     if (mode_ast) {
         ast_dump_program(&prog, stdout);
@@ -309,7 +367,8 @@ static int wind_main(int argc, char **argv) {
         wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_IO, .message = "cannot open temporary file for generated code"});
         goto failed;
     }
-    ok = wind_codegen(&prog, analysis, o, &diags, gc_strings);
+    ok = wind_codegen(&prog, analysis, o, &diags, gc_strings,
+                      (WindMemcheckOptions){cli.memcheck, cli.memcheck_json, cli.memcheck_strict, cli.memcheck_output});
     if (ok) {
         ok = fflush(o) == 0 && fseek(o, 0, SEEK_SET) == 0;
         FILE *generated = ok ? wind_fopen(generated_path, "wb") : NULL;
@@ -327,11 +386,14 @@ static int wind_main(int argc, char **argv) {
     }
     fclose(o);
     if (!ok) goto failed;
-    const char *links[MAX_BUILD_LINKS];
-    int nlinks = build_links(&prog, links);
-    FILE *gcc_log = prog.nc_imports ? wind_temp_stream() : NULL;
-    const char *cc = compiler ? compiler : "gcc";
-    int built = build_program(&prog, cc, gc_strings, nlinks, links, gcc_log, runtime_dir, generated_path, app);
+    FILE *gcc_log = prog.nnative ? wind_temp_stream() : NULL;
+    const char *cc = compiler ? compiler : *reader.compiler ? reader.compiler : "gcc";
+    if (*reader.compiler && strcmp(cc, reader.compiler)) {
+        if (gcc_log) fclose(gcc_log);
+        wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_GCC, .message = "Compiler differs from pinned SDK"});
+        goto failed;
+    }
+    int built = build_program(&prog, cc, gc_strings, gcc_log, runtime_dir, generated_path, app, cli.memcheck, &bundle);
     if (gcc_log) {
         rewind(gcc_log);
         int reported = !built && report_c_build_error(&prog, &diags, gcc_log);
@@ -347,6 +409,7 @@ static int wind_main(int argc, char **argv) {
     if (!private_build && diags.mode != DIAG_COMPACT && diags.mode != DIAG_SIMPLE)
         fprintf(stderr, C_CYN "Done: %s" C_RST "\n", app);
     if (run_after) {
+        wpk_reader_close(&reader);
         char **args = calloc((size_t)cli.program_argc + 2, sizeof *args);
         if (!args) goto failed;
         args[0] = app;
@@ -355,6 +418,8 @@ static int wind_main(int argc, char **argv) {
         free(args);
     }
 done:
+    wind_bundle_clean(&bundle);
+    wpk_reader_close(&reader);
     if (private_build) wind_scratch_clean(scratch, generated_path, app);
     hosted_analysis_destroy(analysis);
     ast_free_program(&prog);
@@ -364,6 +429,8 @@ done:
 gcc_failed:
     wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_GCC, .message = "C compiler could not build the generated C code"});
 failed:
+    wind_bundle_clean(&bundle);
+    wpk_reader_close(&reader);
     if (private_build) wind_scratch_clean(scratch, generated_path, app);
     hosted_analysis_destroy(analysis);
     wind_diag_summary(&diags);

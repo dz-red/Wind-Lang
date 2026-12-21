@@ -1,0 +1,277 @@
+name: Wind native qualification
+
+on:
+  push:
+    branches: [ci/wndpkg-final]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wndpkg-platform-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        libc: [gnu, musl]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Prepare disposable Linux host
+        run: |
+          set -eu
+          test "$(uname -m)" = "${{ matrix.runner == 'ubuntu-24.04-arm' && 'aarch64' || 'x86_64' }}"
+          sudo apt-get update -qq
+          sudo apt-get install -y bubblewrap libgc-dev libclang-dev libcurl4-openssl-dev libarchive-dev libcjson-dev libssl-dev meson ninja-build
+          if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Test compiler and packages on the native architecture
+        run: |
+          set -eu
+          if test '${{ matrix.libc }}' = gnu; then
+            bash packaging/ci/qualification.sh gnu
+          else
+            docker build -t wind-musl - <<'DOCKER'
+          FROM alpine:3.22
+          RUN apk add --no-cache bash build-base linux-headers python3 git openssl openssl-dev curl-dev libarchive-dev cjson-dev gc-dev clang clang-dev llvm-dev bubblewrap util-linux-misc coreutils cmake meson ninja
+          DOCKER
+            cid=$(docker create wind-musl)
+            trap 'docker rm "$cid"' EXIT
+            mkdir "$RUNNER_TEMP/alpine"
+            docker export "$cid" | tar --no-same-owner -xf - -C "$RUNNER_TEMP/alpine"
+            bwrap --unshare-user --unshare-net --unshare-pid --ro-bind "$RUNNER_TEMP/alpine" / \
+              --dev /dev --proc /proc --tmpfs /tmp --bind "$PWD" /wind --chdir /wind \
+              --clearenv --setenv HOME /tmp --setenv PATH /usr/bin:/bin:/usr/sbin:/sbin \
+              -- bash packaging/ci/qualification.sh musl
+          fi
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-gc mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-libarchive mingw-w64-ucrt-x86_64-cjson mingw-w64-ucrt-x86_64-openssl
+      - name: Build and stage Wind
+        shell: msys2 {0}
+        run: |
+          set -eu
+          test "$(uname -m)" = x86_64
+          make -j2 wndpkg
+          make install PREFIX='/Wind stage' DESTDIR="$PWD/stage"
+          strip --strip-debug 'stage/Wind stage/bin/wind.exe' 'stage/Wind stage/bin/wndpkg.exe'
+          'stage/Wind stage/bin/wndpkg.exe' --version
+          objdump -f 'stage/Wind stage/bin/wind.exe' | grep -F 'file format pei-x86-64'
+          deps=$(objdump -p 'stage/Wind stage/bin/wind.exe' | awk '/DLL Name:/ {print tolower($3)}')
+          test -n "$deps"
+          printf '%s\n' "$deps"
+          if printf '%s\n' "$deps" | grep -Ev '^(kernel32|ucrtbase|msvcrt|api-ms-win-crt-[a-z0-9-]+)\.dll$'; then exit 1; fi
+          dest='stage/Wind stage/share/licenses/wind'
+          cp "$MINGW_PREFIX/share/licenses/crt/COPYING.MinGW-w64-runtime.txt" "$dest/"
+          cp "$MINGW_PREFIX/share/licenses/gcc/COPYING.RUNTIME" "$dest/GCC-COPYING.RUNTIME.txt"
+          cp "$MINGW_PREFIX/share/licenses/gcc/COPYING3" "$dest/GCC-COPYING3.txt"
+      - name: Test installed Windows CLI and runtime
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
+          foreach ($cc in @('gcc', 'clang')) {
+            if ((Get-Command "$cc.exe").Source -ne "$env:MSYS2_ROOT\ucrt64\bin\$cc.exe") {
+              throw "Expected UCRT64 $cc on PATH"
+            }
+            python packaging/smoke.py 'stage/Wind stage/bin/wind.exe' $cc --boehm
+          }
+          $unicode = Join-Path $env:RUNNER_TEMP 'Wind Юникод'
+          Copy-Item 'stage/Wind stage' $unicode -Recurse
+          foreach ($cc in @('gcc', 'clang')) {
+            python packaging/smoke.py (Join-Path $unicode 'bin/wind.exe') $cc --boehm
+          }
+      - name: Build and test the installer and user PATH
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $compiler = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          $innoLicense = Join-Path (Split-Path $compiler) 'license.txt'
+          if (!(Test-Path $compiler) -or !(Test-Path $innoLicense)) { throw 'Inno Setup 6 or its license is missing' }
+          $version = (Get-Content VERSION -Raw).Trim()
+          $stage = (Resolve-Path 'stage/Wind stage').Path
+          $artifacts = Join-Path $PWD 'artifacts'
+          New-Item -ItemType Directory $artifacts | Out-Null
+          python -m pip install Pillow==11.3.0
+          $brand = Join-Path $env:RUNNER_TEMP 'Wind branding'
+          python packaging/branding/render.py $brand
+          & $compiler "/DWindVersion=$version" "/DStageDir=$stage" "/DArtifactDir=$artifacts" "/DInnoLicense=$innoLicense" "/DBrandDir=$brand" packaging/windows/Wind.iss
+          $setup = Join-Path $artifacts "wind-$version-windows-x86_64-setup.exe"
+          $previous = Join-Path $env:RUNNER_TEMP 'wind-2.0.1-setup.exe'
+          Invoke-WebRequest 'https://github.com/dz-red/Wind-Lang/releases/download/v2.0.1/wind-2.0.1-windows-x86_64-setup.exe' -OutFile $previous
+          if ((Get-FileHash $previous).Hash -ne '3a87a5191415d1a42b46f0c38729b73d710f1684ad43dcae6b2a2b578b3b511a') { throw 'Unexpected v2.0.1 installer' }
+          packaging/windows/smoke-installer.ps1 -Setup $setup -Version $version -PreviousSetup $previous -PreviousVersion '2.0.1'
+          $env:SOURCE_DATE_EPOCH = git show -s --format=%ct
+          python packaging/ci/candidate-source.py artifacts/wind-source.tar.gz
+          python packaging/archive.py 'stage/Wind stage' artifacts windows-x86_64
+          $portable = Join-Path $env:RUNNER_TEMP 'Wind portable Юникод'
+          Expand-Archive (Join-Path $artifacts "wind-$version-windows-x86_64.zip") $portable
+          $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
+          python packaging/smoke.py (Join-Path $portable 'bin/wind.exe') gcc --boehm
+          Push-Location artifacts
+          foreach ($line in Get-Content SHA256SUMS) {
+            $hash, $file = $line -split '  ', 2
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $hash) { throw "Checksum mismatch: $file" }
+          }
+          Pop-Location
+      - name: UCRT64 package checks
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
+          $wind = (Resolve-Path 'stage/Wind stage/bin/wind.exe').Path
+          $pkg = (Resolve-Path 'stage/Wind stage/bin/wndpkg.exe').Path
+          foreach ($test in @('stage1','stage2','stage3','stage4')) {
+            python "src/packager/tests/$test.py" $wind $pkg --cc gcc --boehm
+          }
+          foreach ($cc in @('gcc','clang')) {
+            python packaging/smoke.py $wind $cc --wgc
+            foreach ($gc in @('wgc','boehm')) {
+              python src/packager/tests/desktop.py $wind $pkg $cc $gc --prepared
+            }
+          }
+
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        env:
+          ARCH: ${{ matrix.arch }}
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_UPGRADE: '1'
+        run: |
+          if [ "$ARCH" = x86_64 ]; then
+            deps=(bdw-gc cjson openssl@3)
+          else
+            deps=(bdw-gc curl libarchive cjson openssl@3)
+          fi
+          brew install "${deps[@]}"
+      - name: Build libarchive for Intel macOS
+        if: matrix.arch == 'x86_64'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz -o archive.tar.xz
+          echo 'a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  archive.tar.xz' | shasum -a 256 -c -
+          tar -xf archive.tar.xz
+          cmake -S libarchive-3.8.11 -B archive-build \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/archive" -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF
+          cmake --build archive-build --parallel 3 --target install
+      - name: Build and stage native executables
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$ARCH"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git ls-files -- ':(glob)**/.gitignore')"
+          ssl="$(brew --prefix openssl@3)"
+          json="$(brew --prefix cjson)"
+          delivery_cppflags="-I$json/include"
+          delivery_libs="-L$json/lib -lcurl -larchive -lcjson"
+          if [ "$ARCH" = arm64 ]; then
+            curl="$(brew --prefix curl)"
+            archive="$(brew --prefix libarchive)"
+            delivery_cppflags="-I$curl/include -I$archive/include $delivery_cppflags"
+            delivery_libs="-L$curl/lib -L$archive/lib $delivery_libs"
+          else
+            archive="$RUNNER_TEMP/archive"
+            delivery_cppflags="-I$archive/include $delivery_cppflags"
+            delivery_libs="-L$archive/lib -Wl,-rpath,$archive/lib $delivery_libs"
+          fi
+          make -j2 CC=clang all wndpkg wndpkg-core wndpkg-manager \
+            WPK_CRYPTO_CPPFLAGS="-I$ssl/include" WPK_CRYPTO_LIBS="-L$ssl/lib -lcrypto" \
+            WPK_DELIVERY_CPPFLAGS="$delivery_cppflags" WPK_DELIVERY_LIBS="$delivery_libs"
+          make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
+          install -m 755 wndpkg "$RUNNER_TEMP/Wind stage/bin/"
+          for binary in wind wndpkg; do
+            lipo "$RUNNER_TEMP/Wind stage/bin/$binary" -verify_arch "$ARCH"
+            otool -L "$RUNNER_TEMP/Wind stage/bin/$binary"
+          done
+      - name: Run package manager and compiler tests
+        run: |
+          gc="$(brew --prefix bdw-gc)"
+          export CPATH="$gc/include" LIBRARY_PATH="$gc/lib"
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          wind="$RUNNER_TEMP/Wind stage/bin/wind"
+          wndpkg="$RUNNER_TEMP/Wind stage/bin/wndpkg"
+          "$wind" --version
+          "$wndpkg" --version
+          "$wndpkg" --help
+          for test in stage1 stage2 stage3; do
+            python3 "src/packager/tests/$test.py" "$wind" "$wndpkg" --cc clang
+          done
+          python3 src/packager/tests/stage4.py "$wind" "$wndpkg" --cc clang
+          for gc in wgc boehm; do
+            python3 src/packager/tests/desktop.py "$wind" "$wndpkg" clang "$gc" --prepared
+          done
+          python3 packaging/smoke.py "$wind" clang --wgc --boehm
+      - name: Package verified prefix
+        run: |
+          mkdir artifacts
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct)
+          python3 packaging/ci/candidate-source.py artifacts/wind-source.tar.gz
+          sh packaging/macos/build.sh "$RUNNER_TEMP/Wind stage" "$PWD/artifacts" '${{ matrix.arch }}'
+          python3 packaging/archive.py "$RUNNER_TEMP/Wind stage" artifacts 'macos-${{ matrix.arch }}'
+          (cd artifacts && shasum -a 256 -c SHA256SUMS)
+      - name: Install PKG, run the installed binary and remove the receipt
+        run: |
+          pkg="artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.pkg"
+          sudo installer -pkg "$pkg" -target /
+          gc=$(brew --prefix bdw-gc)
+          CPATH="$gc/include" LIBRARY_PATH="$gc/lib" python3 packaging/smoke.py /usr/local/bin/wind clang --wgc --boehm
+          sudo installer -pkg "$pkg" -target /
+          test "$(/usr/local/bin/wind --version)" = "Wind $(cat VERSION)"
+          sudo sh packaging/macos/uninstall.sh
+          test ! -e /usr/local/bin/wndpkg
+          test ! -e /usr/local/bin/wind
+          test ! -e /usr/local/share/wind/runtime/hosted.c
+          ! pkgutil --pkg-info io.github.dz-red.wind
+      - name: Test the macOS archive after extraction
+        run: |
+          dest=$(mktemp -d)
+          tar -xf "artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.tar.gz" -C "$dest"
+          python3 packaging/smoke.py "$dest/bin/wind" clang --wgc

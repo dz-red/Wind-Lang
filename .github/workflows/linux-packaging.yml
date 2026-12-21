@@ -87,7 +87,7 @@ jobs:
           printf '%s\n' "$SOURCE_TAG" > RELEASE-TAG.txt
           sha256sum "$RUNNER_TEMP/upstream/wind-$WIND_VERSION-source.tar.gz" | cut -d ' ' -f1 > SOURCE-SHA256.txt
           sha256sum -- * > SHA256SUMS
-      - name: Install, exercise runtime and WindBind, reinstall and remove
+      - name: Install, exercise runtime and wndpkg, reinstall and remove
         env:
           FAMILY: ${{ matrix.family }}
         run: |

@@ -6,7 +6,7 @@
   <options customize="never" require-scripts="false" hostArchitectures="__ARCH__"/>
   <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
   <choices-outline><line choice="wind"/></choices-outline>
-  <choice id="wind" title="Wind compiler and runtime" visible="false">
+  <choice id="wind" title="Wind compiler, wndpkg and runtime" visible="false">
     <pkg-ref id="io.github.dz-red.wind"/>
   </choice>
   <pkg-ref id="io.github.dz-red.wind" version="__VERSION__">wind-core.pkg</pkg-ref>

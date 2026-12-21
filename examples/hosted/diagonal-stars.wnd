@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-// Wind - пример неверного кода и стактрейс//
 str.list.canvas = []
 
 int.w = 32
@@ -11,13 +10,12 @@ repeat w {
 int.y = 0
 while y < 15 {
     int.pos = int.y
-
     canvas[pos] = "*"
     str.line = ""
     loop c in canvas {
         line = line + c
     }
-    terminal.paste -> line
+    console.print(line)
 
     canvas[pos] = " "
 

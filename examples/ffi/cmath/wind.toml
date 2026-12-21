@@ -1,0 +1,17 @@
+schema=2
+[package]
+name="cmath"
+type="native"
+
+[native]
+schema=1
+mode="manual"
+headers=["math.h"]
+functions=[
+  {name="pow", symbol="pow", params=["double", "double"], result="double"}
+]
+
+[[native.providers]]
+target="x86_64-linux-gnu"
+kind="system"
+capability="libm"

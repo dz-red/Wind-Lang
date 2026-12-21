@@ -1,0 +1,33 @@
+[native]
+schema = 1
+mode = "manual"
+headers = ["probe.h"]
+records = [
+  { name="point", c_name="point", kind="tag", fields=[{name="x",type="int"},{name="y",type="double"}] },
+  { name="other", c_name="other", kind="tag", fields=[{name="x",type="int"},{name="y",type="double"}] }
+]
+resources = [{ name="stream", c_name="stream", create="stream_open", close="stream_close" }]
+callbacks = [{ name="handler", params=["int"], result="int" }]
+subscriptions = [{ register="events_on", unregister="events_off", callback="handler" }]
+functions = [
+  { name="scale", symbol="scale", params=["int"], result="int" },
+  { name="decode", symbol="decode", params=["int"], result="int" },
+  { name="half", symbol="half", params=["double"], result="double" },
+  { name="echo_text", symbol="echo_text", params=["const char*"], result="const char*", result_policy="copy_cstr", args=[{index=1,policy="borrow_cstr"}] },
+  { name="null_text", symbol="null_text", params=[], result="const char*", result_policy="copy_cstr" },
+  { name="fill", symbol="fill", params=["int*","int"], result="int", args=[{index=1,policy="borrow_buffer",length=2}] },
+  { name="sum_values", symbol="sum_values", params=["const double*","size_t"], result="int", args=[{index=1,policy="borrow_buffer",length=2}] },
+  { name="byte_count", symbol="byte_count", params=["const void*","const unsigned char*","size_t"], result="int", args=[{index=1,policy="borrow_bytes",length=3},{index=2,policy="borrow_bytes",length=3}] },
+  { name="point_make", symbol="point_make", params=["int","double"], result="record:point" },
+  { name="point_sum", symbol="point_sum", params=["record:point"], result="double" },
+  { name="other_read", symbol="other_read", params=["record:other"], result="int" },
+  { name="stream_open", symbol="stream_open", params=["int"], result="handle:stream" },
+  { name="stream_read", symbol="stream_read", params=["handle:stream"], result="int", args=[{index=1,policy="borrow_handle",type="stream"}] },
+  { name="stream_close", symbol="stream_close", params=["handle:stream"], result="int" },
+  { name="stream_visit", symbol="stream_visit", params=["handle:stream","callback:handler"], result="int", args=[{index=1,policy="borrow_handle",type="stream"},{index=2,policy="borrow_callback",type="handler"}] },
+  { name="apply", symbol="apply", params=["callback:handler","int"], result="int", args=[{index=1,policy="borrow_callback",type="handler"}] },
+  { name="events_on", symbol="events_on", params=["callback:handler"], result="void" },
+  { name="events_off", symbol="events_off", params=[], result="void" },
+  { name="fire", symbol="fire", params=["int"], result="int" },
+  { name="fire_thread", symbol="fire_thread", params=[], result="void" }
+]

@@ -121,6 +121,26 @@ int wind_fold_integer(TypeId type, TokenKind op, int64_t a, int64_t b, int64_t *
     return 1;
 }
 
+int wind_constant_integer(const Expr *e, int64_t *out) {
+    if (!wind_is_integer(e->resolved_type) && e->resolved_type != WT_BOOL) return 0;
+    if (e->scalar.constant) { *out = e->scalar.value; return 1; }
+    if (e->kind == EX_GROUP) return wind_constant_integer(e->as.group.inner, out);
+    int64_t a, b;
+    if (e->kind == EX_UNARY && wind_constant_integer(e->as.unary.e, &a)) {
+        if (e->as.unary.op == TK_MINUS) return wind_fold_integer(e->resolved_type, TK_MINUS, 0, a, out);
+    }
+    if (e->kind == EX_BINARY && wind_constant_integer(e->as.binary.l, &a)) {
+        TokenKind op = e->as.binary.op;
+        if ((op == TK_AND && !a) || (op == TK_OR && a)) { *out = !!a; return 1; }
+        if (wind_constant_integer(e->as.binary.r, &b))
+            return wind_fold_integer(e->resolved_type, op, a, b, out);
+    }
+    if (e->kind == EX_CALL && e->call_plan.form == WIND_CALL_FIXED_CAST &&
+        wind_constant_integer(e->as.call.args[0], &a))
+        return wind_fold_integer(e->resolved_type, TK_PLUS, 0, a, out);
+    return 0;
+}
+
 WindLiteralStatus wind_scalar_literal(const Expr *e, TypeId expected, TypeId *type, int64_t *value) {
     const Expr *digits;
     int negative;

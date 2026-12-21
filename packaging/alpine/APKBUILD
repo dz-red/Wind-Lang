@@ -7,12 +7,12 @@ url="https://github.com/dz-red/Wind-Lang"
 arch="x86_64"
 license="GPL-3.0-only AND MIT"
 depends="gcc musl-dev shared-mime-info hicolor-icon-theme"
-makedepends="clang-dev"
+makedepends="clang-dev curl-dev openssl-dev libarchive-dev cjson-dev"
 source="$url/releases/download/v$pkgver/wind-$pkgver-source.tar.gz"
 builddir="$srcdir/wind-source"
 
 build() {
-	make CFLAGS="$CFLAGS -Isrc -MMD -MP" LDFLAGS="$LDFLAGS"
+	make wndpkg CFLAGS="$CFLAGS -Isrc -MMD -MP" LDFLAGS="$LDFLAGS"
 }
 
 check() {

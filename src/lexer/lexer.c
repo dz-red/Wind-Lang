@@ -10,7 +10,6 @@
 #include <string.h>
 
 static const struct { const char *word; TokenKind kind; } KEYWORDS[] = {
-    {"link", TK_KW_LINK},
     {"use", TK_KW_USE},
     {"take", TK_KW_TAKE},
     {"from", TK_KW_FROM},
@@ -178,22 +177,148 @@ static Token lex_number(Lexer *l) {
     return t;
 }
 
+typedef enum {
+    SCAN_STRING,
+    SCAN_INTERPOLATION,
+    SCAN_LEGACY_STRING
+} StringScanKind;
+
+typedef struct {
+    StringScanKind kind;
+    size_t braces;
+} StringScanFrame;
+
+static void string_scan_push(StringScanFrame **frames, size_t *count,
+                             size_t *cap, StringScanKind kind) {
+    if (*count == *cap) {
+        if (*cap > SIZE_MAX / 2 / sizeof **frames) {
+            fputs("string nesting is too large\n", stderr);
+            exit(1);
+        }
+        size_t next = *cap ? *cap * 2 : 8;
+        StringScanFrame *grown = realloc(*frames, next * sizeof **frames);
+        if (!grown) { perror("realloc"); exit(1); }
+        *frames = grown;
+        *cap = next;
+    }
+    (*frames)[(*count)++] = (StringScanFrame){kind, 0};
+}
+
+/* Leave the cursor on the closing quote of the outer string. */
+static const char *scan_string_body(Lexer *l, int *has_escape) {
+    StringScanFrame *frames = NULL;
+    size_t count = 0, cap = 0;
+    const char *problem = NULL;
+    string_scan_push(&frames, &count, &cap, SCAN_STRING);
+
+    while (peek(l)) {
+        StringScanFrame *frame = &frames[count - 1];
+        char c = peek(l);
+
+        if (frame->kind == SCAN_STRING) {
+            if (c == '\\' && peek_at(l, 1)) {
+                *has_escape = 1;
+                advance(l); advance(l);
+            } else if (c == '"') {
+                if (count == 1) goto done;
+                advance(l);
+                count--;
+            } else if (c == '$' && peek_at(l, 1) == '{') {
+                advance(l); advance(l);
+                string_scan_push(&frames, &count, &cap, SCAN_INTERPOLATION);
+            } else {
+                advance(l);
+            }
+            continue;
+        }
+
+        if (frame->kind == SCAN_LEGACY_STRING) {
+            /* Old spelling: ${f(\"...\")}.  Each escaped pair belongs
+             * to the outer string; a decoded backslash escapes the next
+             * decoded character in the inner string. */
+            if (c == '\\' && peek_at(l, 1)) {
+                char escaped = peek_at(l, 1);
+                *has_escape = 1;
+                advance(l); advance(l);
+                if (escaped == '"') {
+                    count--;
+                } else if (escaped == '\\' && peek(l)) {
+                    if (peek(l) == '\\' && peek_at(l, 1)) {
+                        advance(l); advance(l);
+                    } else {
+                        advance(l);
+                    }
+                }
+            } else {
+                advance(l);
+            }
+            continue;
+        }
+
+        /* Interpolation expression: braces in strings/comments are inert. */
+        if (c == '/' && peek_at(l, 1) == '/') {
+            advance(l); advance(l);
+            while (peek(l) && peek(l) != '\n') {
+                if (peek(l) == '\\') *has_escape = 1;
+                advance(l);
+            }
+        } else if (c == '/' && peek_at(l, 1) == '*') {
+            advance(l); advance(l);
+            while (peek(l) && !(peek(l) == '*' && peek_at(l, 1) == '/')) {
+                if (peek(l) == '\\') *has_escape = 1;
+                advance(l);
+            }
+            if (!peek(l)) {
+                problem = "in ${…}: unterminated block comment";
+                goto done;
+            }
+            advance(l); advance(l);
+        } else if (c == '"') {
+            advance(l);
+            string_scan_push(&frames, &count, &cap, SCAN_STRING);
+        } else if (c == '\\' && peek_at(l, 1) == '"') {
+            *has_escape = 1;
+            advance(l); advance(l);
+            string_scan_push(&frames, &count, &cap, SCAN_LEGACY_STRING);
+        } else if (c == '{') {
+            frame->braces++;
+            advance(l);
+        } else if (c == '}') {
+            advance(l);
+            if (frame->braces) frame->braces--;
+            else count--;
+        } else {
+            if (c == '\\') *has_escape = 1;
+            advance(l);
+        }
+    }
+    if (count == 1) {
+        problem = "unterminated string";
+    } else if (frames[count - 1].kind == SCAN_LEGACY_STRING) {
+        problem = "in ${…}: unterminated string";
+    } else if (frames[count - 1].kind == SCAN_STRING) {
+        /* An unmatched raw quote may be the outer closing quote of an
+         * interpolation whose closing brace is missing. */
+        problem = "in ${…}: missing '}' or unterminated string";
+    } else {
+        problem = "in ${…}: missing '}'";
+    }
+
+done:
+    free(frames);
+    return problem;
+}
+
 static Token lex_string(Lexer *l) {
     int sl = l->line, sc = l->col;
     advance(l);
     int start = l->pos;
     int has_escape = 0;
-    while (peek(l) && peek(l) != '"') {
-        if (peek(l) == '\\' && peek_at(l, 1)) {
-            has_escape = 1;
-            advance(l);
-            advance(l);
-        } else if (peek(l) == '\n') {
-
-            advance(l);
-        } else {
-            advance(l);
-        }
+    const char *problem = scan_string_body(l, &has_escape);
+    if (problem) {
+        Token bad = simple_tok(l, TK_BAD, sl, sc);
+        bad.problem = problem;
+        return bad;
     }
     int end = l->pos;
     int len = end - start;
@@ -237,7 +362,7 @@ static Token lex_string(Lexer *l) {
     return t;
 }
 
-static Token *lex(const char *src, int *out_count, const char **closing, int binding) {
+static Token *lex(const char *src, int *out_count, const char **closing) {
     Lexer l;
     l.src = src;
     l.pos = 0;
@@ -266,7 +391,7 @@ static Token *lex(const char *src, int *out_count, const char **closing, int bin
             while (peek(&l) && !(peek(&l) == '*' && peek_at(&l, 1) == '/')) advance(&l);
             if (peek(&l)) {
                 advance(&l); advance(&l);
-                if (!binding && !closing && !grouping && l.line != sl) newline_pending = 1;
+                if (!closing && !grouping && l.line != sl) newline_pending = 1;
             }
             else {
                 Token bad = simple_tok(&l, TK_BAD, sl, sc);
@@ -305,8 +430,7 @@ static Token *lex(const char *src, int *out_count, const char **closing, int bin
 
         if (isalpha((unsigned char)c) || c == '_') {
             Token t = lex_ident(&l);
-            if (binding && t.kind == TK_KW_FN) t.kind = TK_KW_FUNC;
-            if (!binding && t.kind == TK_IDENT && !strcmp(t.text, "const")) t.kind = TK_KW_CONST;
+            if (t.kind == TK_IDENT && !strcmp(t.text, "const")) t.kind = TK_KW_CONST;
             emit(&l, t);
             continue;
         }
@@ -391,10 +515,8 @@ static Token *lex(const char *src, int *out_count, const char **closing, int bin
             case '>': k = TK_GT; break;
         }
         if (k != TK_BAD) {
-            if (!binding) {
-                if (k == TK_LPAREN || k == TK_LBRACKET) grouping++;
-                else if (grouping && (k == TK_RPAREN || k == TK_RBRACKET)) grouping--;
-            }
+            if (k == TK_LPAREN || k == TK_LBRACKET) grouping++;
+            else if (grouping && (k == TK_RPAREN || k == TK_RBRACKET)) grouping--;
             advance(&l);
             emit(&l, simple_tok(&l, k, sl, sc));
             continue;
@@ -417,15 +539,11 @@ static Token *lex(const char *src, int *out_count, const char **closing, int bin
 }
 
 Token *wind_lex(const char *src, int *out_count) {
-    return lex(src, out_count, NULL, 0);
-}
-
-Token *wind_lex_binding(const char *src, int *out_count) {
-    return lex(src, out_count, NULL, 1);
+    return lex(src, out_count, NULL);
 }
 
 Token *wind_lex_interpolation(const char *src, int *out_count, const char **closing) {
-    return lex(src, out_count, closing, 0);
+    return lex(src, out_count, closing);
 }
 
 void wind_tokens_free(Token *tokens, int count) {
@@ -505,7 +623,6 @@ const char *wind_token_kind_name(TokenKind kind) {
         case TK_OR:         return "OR";
         case TK_ARROW:      return "ARROW";
         case TK_BAD:        return "BAD";
-        case TK_KW_LINK:    return "KW_LINK";
         case TK_KW_USE: return "KW_USE";
         case TK_KW_TAKE: return "KW_TAKE";
         case TK_KW_FROM: return "KW_FROM";

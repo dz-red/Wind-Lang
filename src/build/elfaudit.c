@@ -154,8 +154,14 @@ static int declaration(const Audit *a, const char *name, WindFuncLinkage linkage
 }
 
 static int allowed_import(const Audit *a, const char *name) {
-    if (!strcmp(name, WIND_FS_ALLOC_SYMBOL)) return a->program->freestanding_services & WIND_FS_ALLOC;
-    if (!strcmp(name, WIND_FS_FREE_SYMBOL)) return a->program->freestanding_services & WIND_FS_FREE;
+    if (!strcmp(name, WIND_FS_ALLOC_SYMBOL)) return a->program->freestanding_services & (WIND_FS_ALLOC | WIND_FS_DEFER_ALLOC);
+    if (!strcmp(name, WIND_FS_FREE_SYMBOL)) return a->program->freestanding_services & (WIND_FS_FREE | WIND_FS_DEFER_ALLOC);
+    if (a->program->freestanding_memcheck) {
+        if (!strcmp(name, "wind_fs_mc_before_alloc") || !strcmp(name, "wind_fs_mc_after_alloc"))
+            return a->program->freestanding_services & (WIND_FS_ALLOC | WIND_FS_DEFER_ALLOC);
+        if (!strcmp(name, "wind_fs_mc_before_free") || !strcmp(name, "wind_fs_mc_after_free"))
+            return a->program->freestanding_services & (WIND_FS_FREE | WIND_FS_DEFER_ALLOC);
+    }
     return declaration(a, name, WIND_FUNC_EXTERN) >= 0;
 }
 

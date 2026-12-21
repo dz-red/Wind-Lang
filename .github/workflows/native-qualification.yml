@@ -1,0 +1,80 @@
+name: Wind native package qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux:
+    if: github.ref == 'refs/heads/main'
+    environment: native-qualification
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        libc: [gnu, musl]
+    runs-on: [self-hosted, Linux, wind-isolated, '${{ matrix.arch }}', '${{ matrix.libc }}']
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require actual host, clean installation and real sandbox
+        shell: bash
+        run: |
+          set -eu
+          test "$(uname -m)" = '${{ matrix.arch }}'
+          test "$(id -u)" != 0
+          gcc -dumpmachine | grep -E '^${{ matrix.arch }}-.*linux-${{ matrix.libc }}$'
+          readelf -l /bin/sh | grep -E 'ld-${{ matrix.libc == 'musl' && 'musl' || 'linux' }}'
+          make -j4 wndpkg
+          prefix="$RUNNER_TEMP/Wind install"
+          make install PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
+          make install PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
+          wind="$prefix/bin/wind"
+          pkg="$prefix/bin/wndpkg"
+          "$pkg" doctor | grep 'bubblewrap probe passed'
+          python3 src/packager/tests/artifacts.py "$pkg"
+          for cc in gcc clang; do
+            for gc in wgc boehm; do
+              flags=()
+              if test "$gc" = boehm; then flags+=(--boehm); fi
+              python3 src/packager/tests/stage4.py "$wind" "$pkg" --cc "$cc" "${flags[@]}" --build make --build cmake --build meson
+              python3 src/packager/tests/shared.py "$wind" "$pkg" "$cc" "$gc"
+              python3 src/packager/tests/shared_graph.py "$wind" "$pkg" "$cc" "$gc"
+              python3 packaging/ci/ffi/manual.py "$wind" "$pkg" --clang-api --cc "$cc" "${flags[@]}"
+            done
+          done
+          make uninstall PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
+          test ! -e "$wind" && test ! -e "$pkg"
+  desktop:
+    if: github.ref == 'refs/heads/main'
+    environment: native-qualification
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [windows-ucrt-x64, macos-x64, macos-arm64]
+    runs-on: [self-hosted, wind-disposable-vm, '${{ matrix.platform }}']
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install, rebuild and execute with disposable guests
+        shell: bash
+        run: |
+          set -eu
+          case '${{ matrix.platform }}' in
+            windows-*) test "$MSYSTEM" = UCRT64; test "$(uname -m)" = x86_64; ext=.exe; drivers="gcc clang" ;;
+            macos-x64) test "$(uname -sm)" = 'Darwin x86_64'; ext=; drivers=clang ;;
+            macos-arm64) test "$(uname -sm)" = 'Darwin arm64'; ext=; drivers=clang ;;
+          esac
+          prefix="$RUNNER_TEMP/Wind install"
+          make -j4 install PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
+          make install PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
+          for cc in $drivers; do
+            for gc in wgc boehm; do
+              python3 src/packager/tests/desktop.py "$prefix/bin/wind$ext" "$prefix/bin/wndpkg$ext" "$cc" "$gc"
+            done
+          done
+          make uninstall PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
+          test ! -e "$prefix/bin/wind$ext" && test ! -e "$prefix/bin/wndpkg$ext"

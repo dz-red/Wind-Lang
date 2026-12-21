@@ -7,7 +7,7 @@
 
 Wind — статически типизированный язык с выводом типов для `var`. Компилятор переводит `.wnd` в C и вызывает GCC. По умолчанию выбран режим Hosted; на Linux он использует сборщик мусора Wind (WGC).
 
-[Установка](INSTALL.ru.md) · [Статус пакетов](packaging/README.md) · [Изменения в 3.0.0](RELEASE_NOTES.ru.md) · [Миграция с V2](MIGRATION.md) · [Справочник языка](LANGUAGE.md) · [Структура репозитория и тесты](CONTRIBUTING.md)
+[Установка](INSTALL.ru.md) · [Статус пакетов](packaging/README.md) · [Миграция с V2](MIGRATION.md) · [Справочник языка](LANGUAGE.md)
 
 Для Linux доступны [подписанные репозитории APT, RPM, APK и XBPS](INSTALL.ru.md#пакетные-менеджеры-linux),
 [отдельные `.deb`](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0)
@@ -19,7 +19,7 @@ Wind — статически типизированный язык с выво�
 зависимости, архивы и статус платформ. Новый CLI: `wind build`, `wind run`,
 `wind check`, `wind ast` и `wind test`.
 
-На Linux для обычной сборки компилятора достаточно GCC и `make`. Файлы привязок, заголовки сторонних библиотек и Boehm GC не нужны.
+На Linux для автономной сборки компилятора достаточно GCC и `make`. Для сборки с WGC заголовки сторонних библиотек не нужны.
 
 ```sh
 git clone https://github.com/dz-red/Wind-Lang.git
@@ -35,7 +35,7 @@ func.square(int.n) -> int {
 }
 
 var n = 7
-terminal.paste -> "Wind: ${n} squared is ${square(n)}"
+console.print("Wind: ${n} squared is ${square(n)}")
 ```
 
 ```console
@@ -61,30 +61,37 @@ Wind: 7 squared is 49
 
 Hosted использует WGC или Boehm. Freestanding создаёт проверяемый объект `x86_64-elf` без libc и GC. `Type(...)` обращается к пользовательскому `wind_fs_alloc(size, align)`, а `release(ref)` освобождает объект через `wind_fs_free(ptr, size, align)` с параметрами динамического типа. См. [программу с аренным аллокатором](examples/freestanding/README.md#объекты-и-пользовательский-аллокатор).
 
+В Hosted/WGC команда `wind run main.wnd --memcheck` включает [диагностику памяти](LANGUAGE.md#memcheck-в-hosted). Во Freestanding `wind build --memcheck` добавляет проверку операций аллокатора: слинкуйте один экземпляр `wind_fs_memcheck.c` и используйте [ABI v1](runtime/README.md#freestanding-memcheck-abi-v1) для передачи рабочей области, приёма событий и явного вывода отчёта. Рантайм не зависит от libc и ОС.
+
 ## Библиотеки C
 
-В компиляторе нет встроенных привязок. `c.import` загружает именованный файл `.windbind`, когда его запрашивает программа. Ручные привязки работают без libclang. Для автоматических привязок на Linux установите заголовки libclang до сборки Wind, а динамическую библиотеку libclang — до их использования. Для сборки программы Wind также нужны заголовки и библиотеки, указанные в её привязках.
+Подключите нативный пакет через `use cmath` и вызовите `cmath.pow(2.0, 8.0)`.
+`wndpkg` готовит типизированный интерфейс и фиксирует выбор библиотеки в `wind.lock`.
+Для сборки без сети компилятору нужны этот файл и локальное хранилище пакетов.
 
-Например, поместите `bindings/math.windbind` рядом с входным файлом:
+Для [примера с math и zlib](examples/ffi/main.wnd) на Linux x86‑64 glibc нужны
+[зависимости менеджера](INSTALL.ru.md#linux), bubblewrap и файлы разработки zlib:
 
-```text
-header <math.h>
-link "m"
+```sh
+make wndpkg
+cd examples/ffi
+python3 prepare.py --manual --wndpkg ../../wndpkg
+../../wind run --wgc main.wnd
 ```
 
-```wnd
-c.import <math>
-terminal.paste -> math.pow(2.0, 8.0)
-```
-
-Пример печатает `256`. Проверка сигнатур, строки, буферы, владение ресурсами и обратные вызовы описаны в [справочнике FFI](LANGUAGE.md#внешние-библиотеки). Для [примера с math и zlib](examples/ffi/main.wnd) также нужны файлы разработки zlib.
+Вывод начинается с `2^8 = 256, zlib `. Чтобы получить интерфейс zlib через
+`wndpkg-clang` и libclang, в новом проекте опустите `--manual`.
+См. [руководство по пакетам](src/packager/README.md) и [справочник FFI](LANGUAGE.md#внешние-библиотеки).
 
 ## WindFetch
 
-[WindFetch](examples/WindFetch/windfetch.wnd) выводит сведения о системе в терминал Linux. Привязки WindBind лежат рядом с программой. До сборки Wind установите заголовки libclang; для компиляции примера нужна также динамическая библиотека libclang.
+После `make wndpkg` запустите сборку [WindFetch](examples/WindFetch/windfetch.wnd)
+из корня репозитория на Linux x86‑64 glibc. Скрипт готовит три ручных
+интерфейса и собирает локальный C-адаптер через Make в изоляции.
 
 ```sh
-./wind run examples/WindFetch/windfetch.wnd
+sh examples/WindFetch/build-native.sh
+./app
 ```
 
 Сведения о видеокарте, экране, диске и пакетах дополняются данными системных утилит, если они доступны.
@@ -93,7 +100,8 @@ terminal.paste -> math.pow(2.0, 8.0)
 
 На Linux x86‑64 и macOS Intel/Apple Silicon по умолчанию используется WGC;
 для `--boehm` нужны заголовки и библиотека Boehm. На Windows x86‑64 Hosted
-использует Boehm из MSYS2 UCRT64. Требования к инструментам и проверка SHA-256
+по умолчанию использует Boehm из MSYS2 UCRT64; WGC выбирается явным `--wgc`
+и пока ожидает нативной квалификации. Требования к инструментам и проверка SHA-256
 описаны в [инструкции по установке](INSTALL.ru.md). Исходники компилятора и
 рантайма находятся в [`src/`](src/) и [`runtime/`](runtime/).
 

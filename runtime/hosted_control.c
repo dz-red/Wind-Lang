@@ -2,6 +2,9 @@
 // Дополнительное разрешение: LICENSES/Wind-Output-and-Runtime-Exception.txt.
 
 #include "hosted_control.h"
+#include "hosted_alloc.h"
+#include "memcheck.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #ifndef WIND_USE_BOEHM
@@ -13,34 +16,84 @@ jmp_buf _wt_jb[32];
 int _wt_depth;
 const char *_wt_msg = "";
 _Thread_local int _wind_cb_floor = -1;
-static _Thread_local _wind_iteration *active;
-static _wind_iteration *saved_iterators[32];
+static WindCleanup *active_cleanup;
+static WindCleanup *saved_cleanup[32];
+#if WIND_MEMCHECK >= 3
+static const WindMcSite *saved_sites[32];
+#endif
+
+typedef struct WindExceptionNote {
+    struct WindExceptionNote *next;
+    const char *message;
+} WindExceptionNote;
+
+typedef struct {
+    const char *message;
+    WindExceptionNote *first, *last;
+} WindException;
+
+static WindException *unwinding;
+static WindException arrived;
+
+#ifndef WIND_USE_BOEHM
+static void trace_exception(const volatile void *data, size_t count, WindGcVisit visit, void *ctx) {
+    const volatile WindException *error = data;
+    (void)count;
+    visit(ctx, error->message);
+    visit(ctx, error->first);
+}
+
+static void trace_note(const void *data, WindGcVisit visit, void *ctx) {
+    const WindExceptionNote *note = data;
+    visit(ctx, note->message);
+    visit(ctx, note->next);
+}
+#endif
+
+void wind_cleanup_enter(WindCleanup *guard, void (*action)(void *), void *context) {
+    *guard = (WindCleanup){active_cleanup, action, context};
+    active_cleanup = guard;
+}
+
+void wind_cleanup_disarm(WindCleanup *guard) {
+    if (!guard->action) return;
+    if (active_cleanup != guard) _wt_fatal("unbalanced runtime cleanup");
+    active_cleanup = guard->prev;
+    guard->action = NULL;
+}
+
+void wind_cleanup_leave(WindCleanup *guard) {
+    void (*action)(void *) = guard->action;
+    wind_cleanup_disarm(guard);
+    if (action) action(guard->context);
+}
+
+void wind_cleanup_unwind(WindCleanup *target) {
+    while (active_cleanup != target) {
+        if (!active_cleanup) _wt_fatal("invalid cleanup checkpoint");
+        wind_cleanup_leave(active_cleanup);
+    }
+}
+
+static void release_iteration(void *context) { --*(int *)context; }
 
 void _wind_iter_enter(_wind_iteration *guard, int *count) {
-    *guard = (_wind_iteration){active, count};
-    active = guard;
+    if (*count == INT_MAX) _wt_fatal("too many active iterators");
     ++*count;
+    wind_cleanup_enter(guard, release_iteration, count);
 }
 
-void _wind_iter_leave(_wind_iteration *guard) {
-    if (!guard->count) return;
-    --*guard->count;
-    active = guard->prev;
-    guard->count = NULL;
-}
-
-static void unwind_iterators(_wind_iteration *saved) {
-    while (active != saved) _wind_iter_leave(active);
-}
-
-void _wind_iter_clear(void) { unwind_iterators(NULL); }
+void _wind_iter_leave(_wind_iteration *guard) { wind_cleanup_leave(guard); }
 
 _wt_frame _wt_enter(void) {
-    if (_wt_depth >= 32) { fputs("try: too deep\n", stderr); exit(1); }
+    if (_wt_depth >= 32) _wt_fatal("try: too deep");
 #ifndef WIND_USE_BOEHM
     saved_roots[_wt_depth] = wind_str_snapshot();
 #endif
-    saved_iterators[_wt_depth] = active;
+    saved_cleanup[_wt_depth] = active_cleanup;
+#if WIND_MEMCHECK >= 3
+    saved_sites[_wt_depth] = wind_mc_site;
+#endif
     return (_wt_frame){_wt_depth++};
 }
 
@@ -48,20 +101,122 @@ void _wt_leave(_wt_frame *frame) {
     if (_wt_depth == frame->index + 1) --_wt_depth;
 }
 
-_Noreturn void _wt_throw(const char *message) {
+static _Noreturn void deliver_exception(WindException error) {
     if (_wind_cb_floor >= 0 && _wt_depth <= _wind_cb_floor) {
-        fputs("Wind: exception cannot escape a C callback\n", stderr);
-        exit(EXIT_FAILURE);
+        _wt_fatal("exception cannot escape a C callback");
     }
-    _wt_msg = message ? message : "";
+    WindException *outer = unwinding;
+    unwinding = &error;
+#ifndef WIND_USE_BOEHM
+    WindStrRoot error_root;
+    wind_str_root_enter(&error_root, &error, 1, trace_exception);
+#endif
     if (_wt_depth) {
-        int index = --_wt_depth;
-        unwind_iterators(saved_iterators[index]);
+        int index = _wt_depth - 1;
+        wind_cleanup_unwind(saved_cleanup[index]);
 #ifndef WIND_USE_BOEHM
         wind_str_unwind(saved_roots[index]);
 #endif
+        _wt_depth = index;
+#if WIND_MEMCHECK >= 3
+        wind_mc_site = saved_sites[index];
+#endif
+        arrived = error;
+        _wt_msg = error.message;
+        unwinding = outer;
         longjmp(_wt_jb[index], 1);
     }
-    fprintf(stderr, "uncaught: %s\n", _wt_msg);
+    wind_cleanup_unwind(NULL);
+    fprintf(stderr, "uncaught: %s\n", error.message);
+    for (WindExceptionNote *note = error.first; note; note = note->next)
+        fprintf(stderr, "suppressed: %s\n", note->message);
+#if WIND_MEMCHECK
+    exit(wind_str_memcheck_finish(1, "uncaught-exception"));
+#elif !defined(WIND_USE_BOEHM)
+    wind_str_unwind((WindStrState){0});
+    wind_str_destroy();
+#endif
     exit(1);
+}
+
+_Noreturn void _wt_throw(const char *message) {
+    deliver_exception((WindException){.message = message ? message : ""});
+}
+
+void _wt_caught(void) {
+    arrived = (WindException){0};
+    _wt_msg = "";
+}
+
+static WindException invoke_defer(const volatile WindDeferAction *action) {
+    _wt_frame frame = _wt_enter();
+    WindException *outer = unwinding;
+    if (setjmp(_wt_jb[frame.index]) == 0) {
+        unwinding = NULL;
+        action->invoke(action->context);
+        unwinding = outer;
+        _wt_leave(&frame);
+        return (WindException){0};
+    }
+    WindException error = arrived;
+    _wt_caught();
+    unwinding = outer;
+    return error;
+}
+
+static void append_error(WindException *pending, WindException error) {
+    if (!pending->message) { *pending = error; return; }
+    WindExceptionNote *note = wind_str_alloc_traced(sizeof *note, trace_note);
+    *note = (WindExceptionNote){error.first, error.message};
+    if (pending->last) pending->last->next = note;
+    else pending->first = note;
+    pending->last = error.last ? error.last : note;
+}
+
+void wind_defer_push(volatile WindDeferStack *stack, volatile WindDeferAction *action) {
+    action->previous = stack->head;
+    stack->head = action;
+}
+
+#ifndef WIND_USE_BOEHM
+static void trace_action(const volatile WindDeferAction *action, WindGcVisit visit, void *ctx) {
+    visit(ctx, action->allocation);
+    visit(ctx, action->context);
+    if (action->trace) action->trace(action->context, visit, ctx);
+}
+
+void wind_defer_trace(const volatile void *data, size_t count, WindGcVisit visit, void *ctx) {
+    const volatile WindDeferStack *stack = data;
+    (void)count;
+    if (stack->running) trace_action(stack->running, visit, ctx);
+    for (const volatile WindDeferAction *a = stack->head; a; a = a->previous) trace_action(a, visit, ctx);
+}
+#endif
+
+void wind_defer_drain(void *context) {
+    volatile WindDeferStack *stack = context;
+    if (!stack->head) return;
+    WindException local = {0};
+#ifndef WIND_USE_BOEHM
+    WIND_ROOT(&local, defer_error, 1, trace_exception);
+#endif
+    WindException *pending = unwinding ? unwinding : &local;
+    while (stack->head) {
+        volatile WindDeferAction *action = stack->head;
+        stack->head = action->previous;
+        stack->running = action;
+        WindException error = invoke_defer(action);
+        if (error.message) append_error(pending, error);
+        stack->running = NULL;
+        if (action->dispose) action->dispose(action->context);
+    }
+    if (local.message) deliver_exception(local);
+}
+
+_Noreturn void _wt_fatal(const char *message) {
+    fprintf(stderr, "Wind: %s\n", message);
+#if WIND_MEMCHECK
+    wind_mc_abort(message);
+#endif
+    exit(EXIT_FAILURE);
 }

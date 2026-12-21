@@ -7,13 +7,13 @@
 
 typedef TypeId WType;
 
-typedef struct { const char *name; VType value; int is_const; SymbolId id; } HostedSymbol;
+typedef struct { const char *name; VType value; int is_const; SymbolId id; const Stmt *decl; } HostedSymbol;
 typedef enum { HR_UNKNOWN, HR_VALUE, HR_TYPE, HR_FFI } HostedReceiverKind;
 typedef struct {
     HostedReceiverKind kind;
     const HostedSymbol *value;
     TypeId type;
-    const CImport *binding;
+    const NativeImport *binding;
 } HostedReceiver;
 typedef struct { int first, parent; } HostedScope;
 typedef struct HostedNames HostedNames;
@@ -55,7 +55,7 @@ unsigned hosted_names_module(const HostedNames *names);
 
 HostedScope hosted_names_enter(HostedNames *names);
 void hosted_names_leave(HostedNames *names, HostedScope scope);
-int hosted_names_add_local(HostedNames *names, const char *name, VType value, int is_const);
+int hosted_names_add_local(HostedNames *names, const char *name, VType value, int is_const, const Stmt *decl);
 int hosted_names_add_global(HostedNames *names, const Stmt *decl, VType value);
 HostedSymbol *hosted_names_global(HostedNames *names, const Stmt *decl);
 const Stmt *hosted_names_global_slot(const HostedNames *names, const char *name);

@@ -11,6 +11,7 @@ typedef struct { uint64_t id; } WindFfiHandle;
 WindFfiHandle wind_ffi_open(void *ptr, unsigned type, const char *operation);
 void *wind_ffi_pin(WindFfiHandle handle, unsigned type, const char *operation);
 void wind_ffi_unpin(WindFfiHandle handle);
+void wind_ffi_unpin_guard(void *context);
 void *wind_ffi_take(WindFfiHandle handle, unsigned type, const char *operation);
 void wind_ffi_retire(WindFfiHandle handle);
 
