@@ -131,10 +131,10 @@ static int parse_build(const toml_table_t *table, WpkPackage *package, int in_lo
     WpkSourceBuild *info = &package->build;
     if (!*package->ffi.target || !build || !(in_lock ? KEYS(build, lock_keys) : KEYS(build, keys)) ||
         !string(build, "system", info->system, sizeof info->system, 1) ||
-        !string(build, "output", info->output, sizeof info->output, 1) || !wpk_build_valid(info)) return 0;
-    if (!in_lock) return 1;
+        !string(build, "output", info->output, sizeof info->output, 1)) return 0;
+    if (!in_lock) return wpk_build_valid(info);
     if (!string(build, "source", info->source, sizeof info->source, 1) || !wpk_digest_valid(info->source) ||
-        !string(build, "target", info->target, sizeof info->target, 1) ||
+        !string(build, "target", info->target, sizeof info->target, 1) || !wpk_build_valid(info) ||
         package->nartifacts != (size_t)(1 + (wpk_shared(info->output) && strstr(info->target, "-windows-")))) return 0;
     char generated[WPK_PATH];
     if (wpk_shared(info->output)) {
@@ -151,7 +151,7 @@ static int parse_ffi(const toml_table_t *item, WpkPackage *p) {
     char abi[32], profile[16], provider[16], linkage[16];
     if (!t || !KEYS(t, keys) ||
         !string(t, "target", f->target, sizeof f->target, 1) || !wpk_component(f->target) ||
-        !string(t, "abi", abi, sizeof abi, 1) || strcmp(abi, WPK_API_ABI) ||
+        !string(t, "abi", abi, sizeof abi, 1) || !wpk_target_abi(f->target) || strcmp(abi, wpk_target_abi(f->target)) ||
         !string(t, "profile", profile, sizeof profile, 1) || strcmp(profile, "hosted") ||
         !string(t, "interface", f->api, sizeof f->api, 1) || !wpk_digest_valid(f->api) ||
         !string(t, "plan", f->plan, sizeof f->plan, 1) || !wpk_digest_valid(f->plan) || !parse_artifacts(item, p) ||
@@ -174,7 +174,8 @@ static int parse_ffi(const toml_table_t *item, WpkPackage *p) {
         (!string(t, "system_version", f->system_version, sizeof f->system_version, 1) ||
          !wpk_library_name(f->system_version))) return 0;
     return f->count && string(t, "capability", f->capability, sizeof f->capability, 1) &&
-           !strcmp(f->libraries[0], wpk_capability_library(f->capability));
+           !strcmp(f->libraries[0], !strcmp(f->capability, "libc") ?
+               (strstr(f->target, "-windows-") ? "ucrt" : "c") : wpk_capability_library(f->capability));
 }
 
 static int parse_package(const toml_table_t *table, WpkPackage *p, int version) {
@@ -239,11 +240,9 @@ static int read_roots(WpkSelection *selection, const toml_table_t *table) {
     return 1;
 }
 
-static WpkStatus load(WpkSelection *selection, const WpkEnvironment *env, int catalog, WpkError *error) {
+static WpkStatus read_graph(WpkSelection *selection, const WpkEnvironment *env, int catalog,
+                            const toml_table_t *table, WpkError *error) {
     *selection = (WpkSelection){.env = *env};
-    toml_table_t *table = NULL;
-    WpkStatus status = wpk_read_toml(env->lock, &table, error);
-    if (status != WPK_OK) return status;
     const char *const flat[] = {"schema", "package"};
     const char *const graph[] = {"schema", "package", "roots", "managed", "sdk"};
     const toml_array_t *array = toml_array_in(table, "package");
@@ -272,12 +271,63 @@ static WpkStatus load(WpkSelection *selection, const WpkEnvironment *env, int ca
         if (!read_roots(selection, table) || !string(table, "managed", selection->managed, sizeof selection->managed, 0) ||
             (*selection->managed && strspn(selection->managed, "0123456789abcdef") != WPK_STORE_ID - 1)) goto invalid;
     }
-    toml_free(table);
     return WPK_OK;
 invalid:
-    toml_free(table);
     wpk_selection_free(selection);
     return wpk_error(error, "Invalid or unsupported wndpkg lock: %s", env->lock);
+}
+
+static const char *graph_target(const WpkSelection *s) {
+    if (s->schema != 4 || *s->managed || s->multi) return NULL;
+    const char *target = NULL;
+    for (size_t i = 0; i < s->count; i++) {
+        const char *t = s->items[i].ffi.target;
+        if (!*t) continue;
+        if (target && strcmp(t, target)) return NULL;
+        target = t;
+    }
+    return target;
+}
+
+static int same_roots(const WpkSelection *a, const WpkSelection *b) {
+    if (a->nroots != b->nroots) return 0;
+    for (size_t i = 0; i < a->nroots; ++i)
+        if (strcmp(a->roots[i].name, b->roots[i].name)) return 0;
+    return 1;
+}
+
+static WpkStatus load(WpkSelection *selection, const WpkEnvironment *env, int catalog, WpkError *error) {
+    *selection = (WpkSelection){.env = *env};
+    toml_table_t *table = NULL;
+    WpkStatus status = wpk_read_toml(env->lock, &table, error);
+    if (status != WPK_OK) return status;
+    const toml_table_t *variants = toml_table_in(table, "variants");
+    if (!variants || catalog) {
+        status = read_graph(selection, env, catalog, table, error);
+    } else {
+        const char *const keys[] = {"schema", "variants"};
+        const char *target = wpk_native_target();
+        int n = toml_table_ntab(variants);
+        int ok = target && schema(table) == 4 && KEYS(table, keys) && n >= 2 && n <= 7 &&
+                 !toml_table_narr(variants) && !toml_table_nkval(variants);
+        const toml_table_t *active = ok ? toml_table_in(variants, target) : NULL;
+        ok = active && read_graph(selection, env, 0, active, error) == WPK_OK;
+        for (int i = 0; ok && i < n; ++i) {
+            const char *key = toml_key_in(variants, i);
+            WpkSelection other = {0};
+            const toml_table_t *t = toml_table_in(variants, key);
+            ok = t && read_graph(&other, env, 0, t, error) == WPK_OK &&
+                 graph_target(&other) && !strcmp(key, graph_target(&other)) && same_roots(selection, &other);
+            wpk_selection_free(&other);
+        }
+        if (ok) selection->multi = 1;
+        else {
+            wpk_selection_free(selection);
+            status = wpk_error(error, "Invalid lock variants or missing native target: %s", env->lock);
+        }
+    }
+    toml_free(table);
+    return status;
 }
 
 WpkStatus wpk_selection_load(WpkSelection *selection, const WpkEnvironment *env, WpkError *error) {
@@ -305,7 +355,8 @@ void wpk_selection_free(WpkSelection *selection) {
     *selection = (WpkSelection){0};
 }
 
-static WpkStatus write_selection(FILE *out, const WpkSelection *selection, int catalog, WpkError *error) {
+static WpkStatus write_selection(FILE *out, const WpkSelection *selection, int catalog, const char *prefix, WpkError *error) {
+    if (selection->multi) return wpk_error(error, "Combined locks are read-only");
     if (selection->count > WPK_MAX_PACKAGES) return wpk_error(error, "Too many selected packages");
     int version = catalog ? 2 : selection->schema;
     for (size_t i = 0; i < selection->count; ++i)
@@ -314,13 +365,13 @@ static WpkStatus write_selection(FILE *out, const WpkSelection *selection, int c
     if (!catalog && version == 4 && *selection->sdk) fprintf(out, "sdk = \"%s\"\n", selection->sdk);
     if (version >= 2 && !catalog && *selection->managed) fprintf(out, "managed = \"%s\"\n", selection->managed);
     if (version >= 2 && !catalog) {
-        fputs("\n[roots]\n", out);
+        fprintf(out, "\n[%sroots]\n", prefix);
         for (size_t i = 0; i < selection->nroots; ++i)
             fprintf(out, "%s = \"%s\"\n", selection->roots[i].name, selection->roots[i].range);
     }
     for (size_t i = 0; i < selection->count; ++i) {
         const WpkPackage *p = &selection->items[i];
-        fprintf(out, "\n[[package]]\nname = \"%s\"\n", p->name);
+        fprintf(out, "\n[[%spackage]]\nname = \"%s\"\n", prefix, p->name);
         if (*p->version) fprintf(out, "version = \"%s\"\n", p->version);
         if (*p->source) fprintf(out, "source = \"%s\"\n", p->source);
         else fprintf(out, "source = \"local:sha256:%s\"\n", p->digest);
@@ -330,7 +381,7 @@ static WpkStatus write_selection(FILE *out, const WpkSelection *selection, int c
             const WpkFfiPlan *f = &p->ffi;
             fprintf(out, "ffi = { target = \"%s\", abi = \"%s\", profile = \"hosted\", provider = \"%s\", "
                     "linkage = \"%s\", interface = \"%s\", plan = \"%s\", libraries = [",
-                    f->target,WPK_API_ABI,p->nartifacts?"bundled":"system",
+                    f->target,wpk_target_abi(f->target),p->nartifacts?"bundled":"system",
                     !p->nartifacts?"system":wpk_shared(p->artifacts[0].path)?"shared":"static",f->api,f->plan);
             for (size_t j=0; j<f->count; j++) fprintf(out,"%s\"%s\"",j?", ":"",f->libraries[j]);
             fputc(']',out);
@@ -370,11 +421,43 @@ static WpkStatus write_selection(FILE *out, const WpkSelection *selection, int c
 }
 
 WpkStatus wpk_selection_write(FILE *out, const WpkSelection *selection, WpkError *error) {
-    return write_selection(out, selection, 0, error);
+    return write_selection(out, selection, 0, "", error);
 }
 
 WpkStatus wpk_catalog_write(FILE *out, const WpkSelection *catalog, WpkError *error) {
-    return write_selection(out, catalog, 1, error);
+    return write_selection(out, catalog, 1, "", error);
+}
+
+WpkStatus wpk_combine(FILE *out, int count, char **paths, WpkError *error) {
+    if (count < 2 || count > 7) return wpk_error(error, "Expected two to seven native locks");
+    WpkSelection *graphs = calloc(count, sizeof *graphs);
+    if (!graphs) return wpk_error(error, "Cannot allocate lock variants");
+    int ok = 1;
+    for (int i = 0; ok && i < count; ++i) {
+        WpkEnvironment env = {0};
+        ok = wpk_fullpath(paths[i], env.lock, error) == WPK_OK &&
+             wpk_selection_load(graphs + i, &env, error) == WPK_OK &&
+             graph_target(graphs + i) && same_roots(graphs, graphs + i);
+        for (int j = i; ok && j > 0; --j) {
+            int order = strcmp(graph_target(graphs + j - 1), graph_target(graphs + j));
+            if (!order) ok = 0;
+            if (order <= 0) break;
+            WpkSelection tmp = graphs[j];
+            graphs[j] = graphs[j - 1];
+            graphs[j - 1] = tmp;
+        }
+    }
+    if (ok) fputs("schema = 4\n", out);
+    for (int i = 0; ok && i < count; ++i) {
+        char prefix[WPK_TARGET + 12];
+        const char *target = graph_target(graphs + i);
+        snprintf(prefix, sizeof prefix, "variants.%s.", target);
+        fprintf(out, "\n[variants.%s]\n", target);
+        ok = write_selection(out, graphs + i, 0, prefix, error) == WPK_OK;
+    }
+    for (int i = 0; i < count; ++i) wpk_selection_free(graphs + i);
+    free(graphs);
+    return ok ? WPK_OK : wpk_error(error, "Expected distinct unmanaged native targets with matching root names");
 }
 
 WpkStatus wpk_manifest_open(const WpkDir *dir, const char *root, const char *default_name,

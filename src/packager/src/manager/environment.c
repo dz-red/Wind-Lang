@@ -411,6 +411,10 @@ static WpkStatus transact(Session *s, WpkCommand command, const char *argument, 
     }
     roots = calloc(WPK_MAX_PACKAGES, sizeof *roots);
     if (!roots) { status = wpk_error(error, "Cannot allocate environment requirements"); goto done; }
+    if (previous.multi) {
+        status = wpk_error(error, "Combined locks are read-only; update the individual target lock");
+        goto done;
+    }
     nroots = previous.nroots;
     if (nroots) memcpy(roots, previous.roots, nroots * sizeof *roots);
     if (command == WPK_INSTALL_GIT) {

@@ -20,8 +20,8 @@ suffix = ".dll" if windows else ".dylib"
 app = "app.exe" if windows else "app"
 
 with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
-    root = Path(tmp)
-    env = dict(os.environ, HOME=tmp, WNDPKG_STORE=str(root / "store"))
+    root = Path(tmp).resolve()
+    env = dict(os.environ, HOME=str(root), WNDPKG_STORE=str(root / "store"))
     def run(*cmd, cwd=root, settings=env, fail=False):
         p = subprocess.run(cmd, cwd=cwd, env=settings, capture_output=True, text=True, timeout=420)
         assert bool(p.returncode) == fail, p
@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
         lock = work / "wind.lock"
         original = lock.read_bytes()
         assert target.encode() in original
+        if prepared and kind == "static" and cc in ("gcc", "clang") and gc == "wgc" and os.getenv("WIND_TEST_LOCK"):
+            Path(os.environ["WIND_TEST_LOCK"]).write_bytes(original)
         lock.write_bytes(original.replace(target.encode(), b"incompatible-target"))
         run(wind, "check", "main.wnd", cwd=work, fail=True)
         assert lock.read_bytes() == original.replace(target.encode(), b"incompatible-target")

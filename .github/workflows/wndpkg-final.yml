@@ -53,6 +53,12 @@ jobs:
               --clearenv --setenv HOME /tmp --setenv PATH /usr/bin:/bin:/usr/sbin:/sbin \
               -- bash packaging/ci/qualification.sh musl
           fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('native.lock') != '' }}
+        with:
+          name: lock-${{ matrix.runner }}-${{ matrix.libc }}
+          path: native.lock
+          retention-days: 1
 
   windows:
     runs-on: windows-2025
@@ -161,6 +167,7 @@ jobs:
         shell: pwsh
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          WIND_TEST_LOCK: ${{ github.workspace }}/native.lock
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
@@ -172,6 +179,12 @@ jobs:
               python src/packager/tests/desktop.py $wind $pkg $cc $gc --prepared
             }
           }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('native.lock') != '' }}
+        with:
+          name: lock-ucrt64
+          path: native.lock
+          retention-days: 1
 
   macos:
     name: macOS (${{ matrix.arch }})
@@ -262,6 +275,8 @@ jobs:
           python3 src/packager/tests/stage4.py "$wind" "$wndpkg" --cc clang
       - name: Native ABI and library relocation
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          WIND_TEST_LOCK: ${{ github.workspace }}/native.lock
         run: |
           gc=$(brew --prefix bdw-gc)
           export CPATH="$gc/include" LIBRARY_PATH="$gc/lib"
@@ -271,6 +286,12 @@ jobs:
             python3 src/packager/tests/desktop.py "$wind" "$wndpkg" clang "$gc" --prepared
           done
           python3 packaging/smoke.py "$wind" clang --wgc --boehm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() && hashFiles('native.lock') != '' }}
+        with:
+          name: lock-mac-${{ matrix.arch }}
+          path: native.lock
+          retention-days: 1
       - name: Package verified prefix
         id: package
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -301,3 +322,22 @@ jobs:
           dest=$(mktemp -d)
           tar -xf "artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.tar.gz" -C "$dest"
           python3 packaging/smoke.py "$dest/bin/wind" clang --wgc
+
+  variants:
+    needs: [linux, windows, macos]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: lock-*
+          path: locks
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libcurl4-openssl-dev libarchive-dev libcjson-dev libssl-dev
+          make -j4 wndpkg
+          python3 src/packager/tests/variants.py ./wind ./wndpkg local.lock locks

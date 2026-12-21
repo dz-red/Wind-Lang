@@ -11,6 +11,7 @@ make install PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
 wind="$prefix/bin/wind"
 pkg="$prefix/bin/wndpkg"
 "$pkg" doctor | grep 'bubblewrap probe passed'
+python3 src/packager/tests/variants.py "$wind" "$pkg" native.lock
 python3 src/packager/tests/artifacts.py "$pkg"
 cc -shared -fPIC src/packager/tests/activation_fault.c -o /tmp/fault.so -ldl
 python3 src/packager/tests/recovery.py "$pkg" /tmp/fault.so

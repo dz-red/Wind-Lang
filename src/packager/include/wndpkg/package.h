@@ -69,6 +69,7 @@ typedef struct {
     WpkRequirement *roots;
     size_t nroots;
     int schema;
+    int multi;
     char managed[WPK_STORE_ID];
     char sdk[WPK_SHA256];
 } WpkSelection;

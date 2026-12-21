@@ -9,6 +9,13 @@ static unsigned elf_machine(const char *target) {
     return 0;
 }
 
+const char *wpk_target_abi(const char *target) {
+    if (!strcmp(target, "x86_64-windows-ucrt")) return "c-llp64-le-v1";
+    if (elf_machine(target) || !strcmp(target, "x86_64-apple-darwin") ||
+        !strcmp(target, "aarch64-apple-darwin")) return "c-lp64-le-v1";
+    return NULL;
+}
+
 const char *wpk_native_target(void) {
 #if defined(_WIN64) && defined(__x86_64__) && defined(__MINGW32__) && defined(_UCRT)
     return "x86_64-windows-ucrt";
@@ -104,7 +111,7 @@ int wpk_artifact_valid(const WpkArtifact *artifact) {
 }
 
 int wpk_build_valid(const WpkSourceBuild *build) {
-    const char *target = wpk_native_target();
+    const char *target = *build->target ? build->target : wpk_native_target();
     if (wpk_shared(build->output) && (!target || !ends(build->output,
         strstr(target, "-windows-") ? ".dll" : strstr(target, "-apple-") ? ".dylib" : ".so"))) return 0;
     if (wpk_import_library(build->output)) return 0;
