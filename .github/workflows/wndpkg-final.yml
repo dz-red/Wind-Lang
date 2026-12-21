@@ -29,7 +29,7 @@ jobs:
           set -eu
           test "$(uname -m)" = "${{ matrix.runner == 'ubuntu-24.04-arm' && 'aarch64' || 'x86_64' }}"
           sudo apt-get update -qq
-          sudo apt-get install -y bubblewrap libgc-dev libclang-dev libcurl4-openssl-dev libarchive-dev libcjson-dev libssl-dev meson ninja-build
+          sudo apt-get install -y bubblewrap libgc-dev libclang-dev libcurl4-openssl-dev libarchive-dev libcjson-dev libssl-dev cmake meson ninja-build
           if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
@@ -47,6 +47,7 @@ jobs:
             trap 'docker rm "$cid"' EXIT
             mkdir "$RUNNER_TEMP/alpine"
             docker export "$cid" | tar --no-same-owner -xf - -C "$RUNNER_TEMP/alpine"
+            mkdir -p "$RUNNER_TEMP/alpine/wind"
             bwrap --unshare-user --unshare-net --unshare-pid --ro-bind "$RUNNER_TEMP/alpine" / \
               --dev /dev --proc /proc --tmpfs /tmp --bind "$PWD" /wind --chdir /wind \
               --clearenv --setenv HOME /tmp --setenv PATH /usr/bin:/bin:/usr/sbin:/sbin \
@@ -70,6 +71,7 @@ jobs:
           update: true
           install: git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-gc mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-libarchive mingw-w64-ucrt-x86_64-cjson mingw-w64-ucrt-x86_64-openssl
       - name: Build and stage Wind
+        id: build
         shell: msys2 {0}
         run: |
           set -eu
@@ -106,6 +108,7 @@ jobs:
             python packaging/smoke.py (Join-Path $unicode 'bin/wind.exe') $cc --boehm
           }
       - name: Build and test the installer and user PATH
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -141,6 +144,7 @@ jobs:
           }
           Pop-Location
       - name: UCRT64 package checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: pwsh
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -152,6 +156,16 @@ jobs:
           foreach ($test in @('stage1','stage2','stage3','stage4')) {
             python "src/packager/tests/$test.py" $wind $pkg --cc gcc --boehm
           }
+      - name: Native ABI and DLL relocation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
+          $wind = (Resolve-Path 'stage/Wind stage/bin/wind.exe').Path
+          $pkg = (Resolve-Path 'stage/Wind stage/bin/wndpkg.exe').Path
           foreach ($cc in @('gcc','clang')) {
             python packaging/smoke.py $wind $cc --wgc
             foreach ($gc in @('wgc','boehm')) {
@@ -202,6 +216,7 @@ jobs:
             -DENABLE_TEST=OFF -DENABLE_TAR=OFF -DENABLE_CPIO=OFF -DENABLE_CAT=OFF -DENABLE_UNZIP=OFF
           cmake --build archive-build --parallel 3 --target install
       - name: Build and stage native executables
+        id: build
         env:
           ARCH: ${{ matrix.arch }}
         run: |
@@ -245,11 +260,20 @@ jobs:
             python3 "src/packager/tests/$test.py" "$wind" "$wndpkg" --cc clang
           done
           python3 src/packager/tests/stage4.py "$wind" "$wndpkg" --cc clang
+      - name: Native ABI and library relocation
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          gc=$(brew --prefix bdw-gc)
+          export CPATH="$gc/include" LIBRARY_PATH="$gc/lib"
+          wind="$RUNNER_TEMP/Wind stage/bin/wind"
+          wndpkg="$RUNNER_TEMP/Wind stage/bin/wndpkg"
           for gc in wgc boehm; do
             python3 src/packager/tests/desktop.py "$wind" "$wndpkg" clang "$gc" --prepared
           done
           python3 packaging/smoke.py "$wind" clang --wgc --boehm
       - name: Package verified prefix
+        id: package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           mkdir artifacts
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct)
@@ -258,6 +282,7 @@ jobs:
           python3 packaging/archive.py "$RUNNER_TEMP/Wind stage" artifacts 'macos-${{ matrix.arch }}'
           (cd artifacts && shasum -a 256 -c SHA256SUMS)
       - name: Install PKG, run the installed binary and remove the receipt
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: |
           pkg="artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.pkg"
           sudo installer -pkg "$pkg" -target /
@@ -271,6 +296,7 @@ jobs:
           test ! -e /usr/local/share/wind/runtime/hosted.c
           ! pkgutil --pkg-info io.github.dz-red.wind
       - name: Test the macOS archive after extraction
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: |
           dest=$(mktemp -d)
           tar -xf "artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.tar.gz" -C "$dest"

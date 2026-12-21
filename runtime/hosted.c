@@ -14,6 +14,9 @@
 #include <errno.h>
 #include <float.h>
 #include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
