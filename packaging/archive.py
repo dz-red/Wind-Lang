@@ -22,6 +22,7 @@ RUNTIME = (
     "hosted_control.h", "hosted_http.c", "hosted_http.h", "hosted_json.c", "hosted_json.h",
     "hosted_numeric.h", "strings_gc.c", "strings_gc.h", "memcheck.c", "memcheck.h", "wind_path.h",
     "wind_fs_memcheck.c", "wind_fs_memcheck_internal.h", "wind_fs_memcheck_v1.h",
+    "hosted_stdlib.c", "hosted_stdlib.h", "math.wnd", "STDLIB.md",
 )
 WINDOWS_NOTICES = ("COPYING.MinGW-w64-runtime.txt", "GCC-COPYING.RUNTIME.txt", "GCC-COPYING3.txt")
 LICENSE_FILES = ("GPL-3.0-only.txt", "MIT.txt", "Wind-Output-and-Runtime-Exception.txt")
@@ -76,14 +77,14 @@ def source_file(name):
         r"src/packager/tests/[A-Za-z0-9_-]+\.(?:py|c)",
         r"src/packager/(?:include/wndpkg|src(?:/(?:manager|core|platform))?)/[A-Za-z0-9_-]+\.[ch]",
         r"src/packager/vendor/tomlc99/(?:toml\.[ch]|LICENSE|UPSTREAM\.md)",
-        r"runtime/[A-Za-z0-9_-]+\.[ch]", r"runtime/README\.md",
+        r"runtime/[A-Za-z0-9_-]+\.[ch]", r"runtime/math\.wnd", r"runtime/(?:README|STDLIB)\.md",
         r"examples/(?:hosted|freestanding)/[A-Za-z0-9_-]+\.(?:wnd|md|ld|S|c)",
         r"logos/wind_[0-9]+x[0-9]+\.png",
         r"packaging/(?:macos|branding)/[a-z0-9-]+\.(?:sh|html|xml|md)",
         r"packaging/branding/render\.py",
         r"packaging/arch/wind-lang(?:-bin)?/(?:PKGBUILD|\.SRCINFO)",
         r"packaging/ci/(?:fetch-release|native|smoke-linux|file-types|smoke-freestanding)\.sh",
-        r"packaging/ci/(?:candidate-source|materialize|checksums)\.py",
+        r"packaging/ci/(?:candidate-source|materialize|checksums|stdlib)\.py",
         r"packaging/ci/ffi/(?:(?:manual|cases|fetch|link)\.py|manual\.toml|probe\.[ch]|codec\.c)",
         r"packaging/ci/releases/v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\.sha256",
         r"packaging/deb/debian/(?:changelog|control|copyright|rules)",

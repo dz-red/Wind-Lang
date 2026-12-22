@@ -10,6 +10,7 @@
 #include "sema/signature.h"
 #include "sema/nominal.h"
 #include "sema/expression.h"
+#include "sema/hostedstdlib.h"
 
 struct HostedTypes {
     const Program *program;
@@ -381,7 +382,8 @@ int hosted_resolve_qualified_call(const HostedTypeQuery *q, const Expr *call, co
     memcpy(owner, name, (size_t)(dot - name));
     owner[dot - name] = '\0';
     HostedReceiver receiver = hosted_resolve_receiver(q->types->names, q->types->program, owner);
-    if (receiver.value || receiver.binding || !strcmp(owner, "json") || !strcmp(owner, "file") ||
+    if (receiver.value || receiver.binding || stdlib_function(owner, dot + 1) ||
+        !strcmp(owner, "json") || !strcmp(owner, "file") ||
         !strcmp(owner, "http") || !strcmp(owner, "time") || !strcmp(owner, "console")) {
         type_error(q, "ambiguous qualifier '%s'", owner);
         return 0;
@@ -455,6 +457,11 @@ static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
     const char *method = callee->as.dot.field;
     if (receiver->kind == EX_IDENT) {
         const char *name = receiver->as.ident;
+        const StdlibFunction *standard = stdlib_function(name, method);
+        if (standard) {
+            HostedReceiver resolved = hosted_resolve_receiver(q->types->names, q->types->program, name);
+            if (!resolved.value && !resolved.binding) return standard->result;
+        }
         if (!strcmp(name, "console")) return !strcmp(method, "input") ? WT_STR : WT_VOID;
         if (!strcmp(name, "file")) {
             if (!strcmp(method, "read")) return WT_STR;

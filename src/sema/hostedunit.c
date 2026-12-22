@@ -6,6 +6,7 @@
 #include "sema/hostedanalysis.h"
 #include "sema/nominal.h"
 #include "sema/expression.h"
+#include "sema/hostedstdlib.h"
 
 typedef struct {
     const Program *program;
@@ -124,6 +125,15 @@ static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
     if (binding) return binding_call(u, q, call, binding);
     const char *module = obj->kind == EX_IDENT ? obj->as.ident : "";
     int n = call->as.call.nargs;
+    const StdlibFunction *standard = stdlib_function(module, name);
+    if (standard && !hosted_has_value(u->names, module)) {
+        if (n != standard->nargs)
+            return hosted_check_error(q, "%s.%s expects %d argument(s)", module, name, standard->nargs);
+        for (int i = 0; i < n; i++)
+            if (!plain(q, call->as.call.args[i], "as arguments to non-binding functions", "as arguments to methods") ||
+                !init_value(u, q, call->as.call.args[i], standard->args[i])) return 0;
+        return runtime_call(call, NULL, standard->entry, n, WIND_CALL_DIRECT);
+    }
     if (!strcmp(module, "console")) {
         if (!strcmp(name, "clear") || !strcmp(name, "flush")) {
             if (n) return hosted_check_error(q, "console.%s expects no arguments", name);
@@ -152,7 +162,8 @@ static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
                 return 0;
     if (!strcmp(module, "time")) {
         if (!strcmp(name, "now") || !strcmp(name, "clock"))
-            return runtime_call(call, NULL, !strcmp(name, "now") ? "_wtime_now" : "_wtime_clock", 0, WIND_CALL_DIRECT);
+            return argc_is(q, call, 0, "time.now and time.clock expect no arguments") &&
+                   runtime_call(call, NULL, !strcmp(name, "now") ? "_wtime_now" : "_wtime_clock", 0, WIND_CALL_DIRECT);
         if (!strcmp(name, "sleep"))
             return argc_is(q, call, 1, "time.sleep expects 1 argument") && args(u, q, call) &&
                    runtime_call(call, NULL, "_wtime_sleep", 1, WIND_CALL_DIRECT);

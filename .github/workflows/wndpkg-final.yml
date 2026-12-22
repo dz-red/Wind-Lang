@@ -176,6 +176,7 @@ jobs:
           foreach ($cc in @('gcc','clang')) {
             python packaging/smoke.py $wind $cc --wgc
             foreach ($gc in @('wgc','boehm')) {
+              python packaging/ci/stdlib.py $wind $cc $gc
               python src/packager/tests/desktop.py $wind $pkg $cc $gc --prepared
             }
           }
@@ -283,6 +284,7 @@ jobs:
           wind="$RUNNER_TEMP/Wind stage/bin/wind"
           wndpkg="$RUNNER_TEMP/Wind stage/bin/wndpkg"
           for gc in wgc boehm; do
+            python3 packaging/ci/stdlib.py "$wind" clang "$gc"
             python3 src/packager/tests/desktop.py "$wind" "$wndpkg" clang "$gc" --prepared
           done
           python3 packaging/smoke.py "$wind" clang --wgc --boehm

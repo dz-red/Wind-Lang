@@ -28,6 +28,7 @@ for cc in gcc clang; do
   for gc in wgc boehm; do
     flags=()
     if test "$gc" = boehm; then flags+=(--boehm); fi
+    python3 packaging/ci/stdlib.py "$wind" "$cc" "$gc"
     python3 src/packager/tests/stage4.py "$wind" "$pkg" --cc "$cc" "${flags[@]}" --build make --build cmake --build meson
     python3 src/packager/tests/shared.py "$wind" "$pkg" "$cc" "$gc"
     python3 src/packager/tests/shared_graph.py "$wind" "$pkg" "$cc" "$gc"

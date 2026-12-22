@@ -1,0 +1,13 @@
+func.min(int.a, int.b) -> int {
+    if (a < b) { return a }
+    return b
+}
+
+func.max(int.a, int.b) -> int {
+    if (a > b) { return a }
+    return b
+}
+
+func.clamp(int.value, int.lower, int.upper) -> int {
+    return min(max(value, lower), upper)
+}
