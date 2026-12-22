@@ -4,6 +4,9 @@
 #define _CRT_RAND_S
 #else
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #endif
 #include "hosted_stdlib.h"
 #include "hosted_alloc.h"

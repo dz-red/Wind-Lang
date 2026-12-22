@@ -217,7 +217,11 @@ jobs:
           else
             deps=(bdw-gc curl libarchive cjson openssl@3)
           fi
-          brew install "${deps[@]}"
+          for dep in "${deps[@]}"; do
+            if ! brew list --versions "$dep" >/dev/null; then
+              brew install "$dep"
+            fi
+          done
       - name: Build libarchive for Intel macOS
         if: matrix.arch == 'x86_64'
         run: |
