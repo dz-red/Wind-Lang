@@ -13,7 +13,7 @@ parser.add_argument("gc", choices=("wgc", "boehm"))
 args = parser.parse_args()
 
 with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
+    root = Path(tmp).resolve()
     env = dict(os.environ, WNDPKG_STORE=str(root / "store"), WGC_STRESS="1")
     source = root / "main.wnd"
     source.write_text('''use math as m
