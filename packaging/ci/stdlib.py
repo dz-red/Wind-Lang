@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,7 @@ args = parser.parse_args()
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
+    env = dict(os.environ, WNDPKG_STORE=str(root / "store"), WGC_STRESS="1")
     source = root / "main.wnd"
     source.write_text('''use math as m
 console.print(m.clamp(45, 0, 42))
@@ -43,7 +45,7 @@ console.print(bytes.hex("Wind"))
 
     def run(*options):
         return subprocess.run([args.wind, *options, source], cwd=root, capture_output=True,
-                              text=True, timeout=90)
+                              text=True, timeout=90, env=env)
 
     p = run("run", f"--cc={args.cc}", f"--{args.gc}")
     assert p.returncode == 0, p.stderr
@@ -57,8 +59,18 @@ console.print(bytes.hex("Wind"))
     source.write_text('console.print(bytes.at("x", 1))\n')
     p = run("run", f"--cc={args.cc}", f"--{args.gc}")
     assert p.returncode != 0 and "out of bounds" in p.stderr, p
-    source.write_text('target freestanding\nconsole.print(thread.cpu_count())\n')
+    source.write_text('target freestanding\nuse math as m\n')
     p = run("check", "--target=x86_64-elf")
     assert p.returncode != 0, p
+    package = root / "answer"
+    package.mkdir()
+    (package / "answer.wnd").write_text("use math as m\nfunc.answer() -> int { return m.max(21, 42) }\n")
+    manager = args.wind.with_name("wndpkg" + args.wind.suffix)
+    p = subprocess.run([manager, "install", "--offline", "--local", package], cwd=root,
+                       env=env, text=True, capture_output=True, timeout=90)
+    assert p.returncode == 0, p.stderr
+    source.write_text("use answer as a\nconsole.print(a.answer())\n")
+    p = run("run", f"--cc={args.cc}", f"--{args.gc}")
+    assert p.returncode == 0 and p.stdout.strip() == "42", p
 
 print(f"Hosted stdlib: {args.cc}/{args.gc} OK")

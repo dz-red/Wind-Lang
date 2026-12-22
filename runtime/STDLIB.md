@@ -8,7 +8,7 @@
 | Модуль | API |
 |---|---|
 | `math` | `min(int,int)`, `max(int,int)`, `clamp(int,int,int)`; нижняя граница `clamp` не должна превышать верхнюю |
-| `time` | Существующие `now()`, `clock()`, `sleep(ms)` |
+| `time` | Существующие `now()`, `clock()`, `sleep(seconds)` |
 | `random` | `int_below(int) -> int`, равномерное число от нуля до исключённой положительной границы, системный источник |
 | `strings` | `size(str) -> int`, `contains(str,str) -> bool`, `slice(str,int,int) -> str` |
 | `fs` | `exists(str)`, `is_dir(str)`, `mkdir(str)`, `remove_file(str)` возвращают `bool`; папки создаются по одной, удаление нерекурсивное |

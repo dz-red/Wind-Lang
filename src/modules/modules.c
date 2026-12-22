@@ -353,7 +353,8 @@ static int hosted_discover(HostedModules *m) {
             return hosted_import_error(m, owner, im, "module ID space exhausted");
         FILE *input = NULL;
         const WpkPackage *package = NULL;
-        if (m->target == WIND_TARGET_HOSTED && !strcmp(im->module, "math")) {
+        if ((m->target == WIND_TARGET_HOSTED || m->validation_root || m->validating_plan) &&
+            !strcmp(im->module, "math")) {
             char runtime[WIND_PATH_CAP];
             if (wind_runtime_path(runtime)) {
                 int n = snprintf(path, sizeof path, "%s/math.wnd", runtime);
