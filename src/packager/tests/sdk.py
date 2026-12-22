@@ -11,10 +11,16 @@ with tempfile.TemporaryDirectory() as tmp:
     sdk = root / "profile.toml"
     env = dict(PATH="/usr/bin:/bin", HOME=tmp, WNDPKG_STORE=str(root / "store"), WNDPKG_SDK=str(sdk))
     gcc = Path("/usr/bin/gcc").resolve()
-    def library(name):
-        return Path(subprocess.check_output([gcc, "-print-file-name=" + name], text=True, env=env).strip()).resolve()
+    triple = subprocess.check_output([gcc, "-dumpmachine"], text=True).strip()
+    musl = "musl" in triple
+    target = triple.split("-")[0] + ("-linux-musl" if musl else "-linux-gnu")
+    def locate(name, option="-print-file-name="):
+        return Path(subprocess.check_output([gcc, option + name], text=True, env=env).strip()).resolve()
     files = dict(compiler=gcc, linker=Path("/usr/bin/ld").resolve(), headers=Path("/usr/include/math.h"),
-                 libc=library("libc.so"), lib_m=library("libm.so"))
+                 assembler=Path("/usr/bin/as").resolve(), frontend=locate("cc1", "-print-prog-name="),
+                 libc=locate("libc.so"), lib_m=locate("libm.a" if musl else "libm.so"))
+    if not musl:
+        files.update(runtime_c=locate("libc.so.6"), runtime_m=locate("libm.so.6"))
     sdk.write_text("[files]\n" + "".join(f'{k}="{v}"\n' for k,v in files.items()) +
                    "[versions]\n" + "".join(f'{k}="1.0"\n' for k in files))
     def run(*cmd, fail=False):
@@ -24,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "main.wnd").write_text("use cmath\nconsole.print(cmath.pow(2.0,8.0))\n")
     pkg = root / "cmath"
     pkg.mkdir()
-    spec = Path("examples/ffi/cmath/wind.toml").read_text()
+    spec = Path("examples/ffi/cmath/wind.toml").read_text().replace("x86_64-linux-gnu", target)
     install = [manager, "install", "--offline", "--local", pkg]
     for version in ("2.0", "1.0"):
         (pkg / "wind.toml").write_text(spec.replace('capability="libm"', f'capability="libm"\nsystem_version="{version}"'))
@@ -34,7 +40,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run(*install, fail=True)
     env["WNDPKG_SDK"] = str(sdk)
     original = sdk.read_text()
-    for role in ("compiler", "linker", "lib_m"):
+    for role in files:
         sdk.write_text(original.replace(str(files[role]), "/usr/bin/true"))
         run(*install, fail=True)
         assert not (root / "wind.lock").exists()

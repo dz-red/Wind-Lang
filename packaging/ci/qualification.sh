@@ -15,12 +15,12 @@ python3 src/packager/tests/variants.py "$wind" "$pkg" native.lock
 python3 src/packager/tests/artifacts.py "$pkg"
 cc -shared -fPIC src/packager/tests/activation_fault.c -o /tmp/fault.so -ldl
 python3 src/packager/tests/recovery.py "$pkg" /tmp/fault.so
+python3 src/packager/tests/sdk.py "$wind" "$pkg"
 if test "$1" = gnu; then
   for test in stage1 stage2 stage3; do
     python3 "src/packager/tests/$test.py" "$wind" "$pkg"
   done
   if test "$(uname -m)" = x86_64; then
-    python3 src/packager/tests/sdk.py "$wind" "$pkg"
     sh packaging/ci/smoke-freestanding.sh "$wind"
   fi
 fi

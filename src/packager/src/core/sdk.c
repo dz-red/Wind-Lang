@@ -9,9 +9,20 @@ static int installed(const char *key, const char *path) {
     char expected[WPK_PATH];
     if (!strcmp(key, "compiler")) strcpy(expected, "/usr/bin/gcc");
     else if (!strcmp(key, "linker")) strcpy(expected, "/usr/bin/ld");
+    else if (!strcmp(key, "assembler")) strcpy(expected, "/usr/bin/as");
+    else if (!strcmp(key, "frontend"))
+        return (!strncmp(path, "/usr/lib/gcc/", 13) || !strncmp(path, "/usr/libexec/gcc/", 17)) &&
+               !strcmp(strrchr(path, '/') + 1, "cc1");
     else if (!strncmp(key, "build_", 6)) snprintf(expected, sizeof expected, "/usr/bin/%s", key + 6);
     else if (!strcmp(key, "headers")) return !strncmp(path, "/usr/include/", 13);
-    else if (!strncmp(key, "lib_", 4) || !strcmp(key, "libc")) {
+    else if (!strcmp(key, "libc") && strstr(wpk_native_target(), "-musl"))
+        strcpy(expected, "/usr/lib/libc.so");
+    else if (!strcmp(key, "lib_m") && strstr(wpk_native_target(), "-musl"))
+        strcpy(expected, "/usr/lib/libm.a");
+    else if (!strcmp(key, "runtime_c") || !strcmp(key, "runtime_m")) {
+        return (!strncmp(path, "/usr/lib/", 9) || !strncmp(path, "/lib/", 5)) &&
+               !strcmp(strrchr(path, '/') + 1, !strcmp(key, "runtime_c") ? "libc.so.6" : "libm.so.6");
+    } else if (!strncmp(key, "lib_", 4) || !strcmp(key, "libc")) {
         const char *name = !strcmp(key, "libc") ? "c" : key + 4;
         snprintf(expected, sizeof expected, "lib%s.so", name);
         const char *base = strrchr(path, '/') + 1;
@@ -58,6 +69,11 @@ WpkStatus wpk_sdk(WpkSelection *plan, int preparing, WpkReader *reader, WpkError
         toml_table_nkval(files) == toml_table_nkval(versions) && toml_table_nkval(files) <= 256 &&
         has(files, "", "compiler") && has(files, "", "linker") && has(files, "", "headers") &&
         has(files, "", "libc");
+#ifdef __linux__
+    valid = valid && has(files, "", "assembler") && has(files, "", "frontend");
+    if (valid && strstr(wpk_native_target(), "-gnu"))
+        valid = has(files, "", "runtime_c") && (!has(files, "", "lib_m") || has(files, "", "runtime_m"));
+#endif
     if (valid) used = strlen(strcpy(data, wpk_native_target()));
     for (size_t i = 0; valid && i < plan->count; i++) {
         WpkPackage *p = plan->items + i;
