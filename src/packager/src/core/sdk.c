@@ -3,7 +3,19 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef __linux__
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+static FILE *open_sdk_file(const char *path) {
+    /* Доверенный SDK может поставлять GCC под несколькими именами. */
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat s;
+    FILE *stream = !fstat(fd, &s) && S_ISREG(s.st_mode) ? fdopen(fd, "rb") : NULL;
+    if (!stream) close(fd);
+    return stream;
+}
 
 static int installed(const char *key, const char *path) {
     char expected[WPK_PATH];
@@ -33,6 +45,8 @@ static int installed(const char *key, const char *path) {
     struct stat a, b;
     return !stat(path, &a) && !stat(expected, &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
 }
+#else
+#define open_sdk_file wpk_open_read
 #endif
 
 static int has(const toml_table_t *files, const char *role, const char *name) {
@@ -63,6 +77,7 @@ WpkStatus wpk_sdk(WpkSelection *plan, int preparing, WpkReader *reader, WpkError
     toml_table_t *versions = toml_table_in(sdk, "versions");
     char *data = calloc(1, 65536), digest[WPK_SHA256];
     size_t used = 0;
+    const char *invalid_file = NULL;
     int valid = data && files && versions && wpk_native_target() && toml_table_ntab(sdk) == 2 &&
         !toml_table_narr(sdk) && !toml_table_nkval(sdk) && !toml_table_narr(files) && !toml_table_ntab(files) &&
         !toml_table_narr(versions) && !toml_table_ntab(versions) &&
@@ -94,7 +109,7 @@ WpkStatus wpk_sdk(WpkSelection *plan, int preparing, WpkReader *reader, WpkError
         char hash[WPK_SHA256];
         FILE *input = NULL;
         valid = wpk_library_name(key) && path.ok && version.ok && wpk_library_name(version.u.s) &&
-            wpk_absolute(path.u.s) && strlen(path.u.s) < WPK_PATH && (input = wpk_open_read(path.u.s));
+            wpk_absolute(path.u.s) && strlen(path.u.s) < WPK_PATH && (input = open_sdk_file(path.u.s));
 #ifdef __linux__
         if (valid) valid = installed(key, path.u.s);
 #endif
@@ -108,10 +123,14 @@ WpkStatus wpk_sdk(WpkSelection *plan, int preparing, WpkReader *reader, WpkError
         }
         if (path.ok) free(path.u.s);
         if (version.ok) free(version.u.s);
+        if (!valid) invalid_file = key;
     }
+    if (invalid_file) wpk_error(error, "Invalid SDK file for role '%s'", invalid_file);
     valid = valid && wpk_digest(NULL, data, digest) && (preparing || !strcmp(plan->sdk, digest));
     if (valid && preparing) strcpy(plan->sdk, digest);
     free(data);
     toml_free(sdk);
-    return valid ? WPK_OK : wpk_error(error, "SDK profile is incomplete or differs from the locked fingerprint");
+    if (valid) return WPK_OK;
+    if (invalid_file) return WPK_ERROR;
+    return wpk_error(error, "SDK profile is incomplete or differs from the locked fingerprint");
 }
