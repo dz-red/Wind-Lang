@@ -14,7 +14,7 @@ typedef struct {
     HostedTypes *types;
     WindDiagnostics *diags;
     const Stmt *function;
-    int wgc, has_try, loop_depth, block_depth;
+    int wgc, has_try, loop_depth, block_depth, defer_depth;
 } HostedUnit;
 
 static int expr(HostedUnit *u, const HostedTypeQuery *q, const Expr *e, WType expected);
@@ -101,31 +101,55 @@ static int conversion(HostedUnit *u, const HostedTypeQuery *q, const Expr *call,
     return 1;
 }
 
+static int binding_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *call, const WindCFunction *binding) {
+    /* Разрешение вложенного вызова может расширить таблицу привязки. */
+    HostedBindingCall resolved = {.function = *binding};
+    HostedBindingPlan *plan = &resolved.plan;
+    if (!hosted_check_binding_call(q, u->names, call, &resolved.function, u->has_try, plan)) return 0;
+    hosted_analysis_record(u->analysis, HA_BINDING, call, &resolved, sizeof resolved);
+    for (int i = 0; i < resolved.function.nargs; i++) {
+        if (plan->arg_index[i] < 0) continue;
+        Expr *arg = call->as.call.args[plan->arg_index[i]];
+        if (plan->callback[i] < 0 && !expr(u, q, arg, WT_UNKNOWN)) return 0;
+    }
+    return 1;
+}
+
 static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
     const Expr *callee = call->as.call.callee;
     const Expr *obj = callee->as.dot.obj;
     const char *name = callee->as.dot.field;
     const WindCFunction *binding;
     if (!hosted_binding_function(q, callee, &binding)) return 0;
-    if (binding) {
-        /* Разрешение вложенного вызова может расширить таблицу привязки. */
-        HostedBindingCall resolved = {.function = *binding};
-        HostedBindingPlan *plan = &resolved.plan;
-        if (!hosted_check_binding_call(q, u->names, call, &resolved.function, u->has_try, plan)) return 0;
-        hosted_analysis_record(u->analysis, HA_BINDING, call, &resolved, sizeof resolved);
-        for (int i = 0; i < resolved.function.nargs; i++) {
-            if (plan->arg_index[i] < 0) continue;
-            Expr *arg = call->as.call.args[plan->arg_index[i]];
-            if (plan->callback[i] < 0 && !expr(u, q, arg, WT_UNKNOWN)) return 0;
+    if (binding) return binding_call(u, q, call, binding);
+    const char *module = obj->kind == EX_IDENT ? obj->as.ident : "";
+    int n = call->as.call.nargs;
+    if (!strcmp(module, "console")) {
+        if (!strcmp(name, "clear") || !strcmp(name, "flush")) {
+            if (n) return hosted_check_error(q, "console.%s expects no arguments", name);
+            return runtime_call(call, NULL, !strcmp(name, "clear") ? "_wc_clear" : "_wc_flush", 0, WIND_CALL_DIRECT);
         }
-        return 1;
+        if (!strcmp(name, "input")) {
+            if (n > 1) return hosted_check_error(q, "console.input expects zero or one argument");
+            if (n && !args(u, q, call)) return 0;
+            if (n && hosted_expr_type(q, call->as.call.args[0], WT_UNKNOWN) != WT_STR)
+                return hosted_check_error(q, "console.input expects a str prompt");
+            return runtime_call(call, NULL, n ? "_wc_input" : "_wc_read", n, WIND_CALL_DIRECT);
+        }
+        int print = !strcmp(name, "print");
+        if (!print && strcmp(name, "write") && strcmp(name, "error"))
+            return hosted_check_error(q, "console has no method .%s", name);
+        if (n > 1 || (!print && !n))
+            return hosted_check_error(q, "console.%s expects %s", name, print ? "zero or one argument" : "one argument");
+        if (n && !args(u, q, call)) return 0;
+        if (n && !hosted_printable(hosted_expr_type(q, call->as.call.args[0], WT_UNKNOWN)))
+            return hosted_check_error(q, "console.%s expects a printable scalar", name);
+        return runtime_call(call, NULL, name, n, WIND_CALL_CONSOLE);
     }
     if (strcmp(name, "add") || hosted_collection_type(q, obj).ck != CK_LIST)
         for (int i = 0; i < call->as.call.nargs; i++)
             if (!plain(q, call->as.call.args[i], "as arguments to non-binding functions", "as arguments to methods"))
                 return 0;
-    const char *module = obj->kind == EX_IDENT ? obj->as.ident : "";
-    int n = call->as.call.nargs;
     if (!strcmp(module, "time")) {
         if (!strcmp(name, "now") || !strcmp(name, "clock"))
             return runtime_call(call, NULL, !strcmp(name, "now") ? "_wtime_now" : "_wtime_clock", 0, WIND_CALL_DIRECT);
@@ -266,6 +290,9 @@ static int check_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *call)
     const Stmt *function;
     if (!hosted_resolve_call(q, call, name, &function)) return 0;
     if (function) return user_call(u, q, call, function, NULL);
+    const WindCFunction *foreign;
+    if (!hosted_binding_function(q, callee, &foreign)) return 0;
+    if (foreign) return binding_call(u, q, call, foreign);
     cast = hosted_base_type(wind_fixed_integer_type(name));
     if (hosted_is_fixed(cast)) return conversion(u, q, call, cast);
     if (hosted_native_return_type(name) == WT_UNKNOWN)
@@ -356,9 +383,28 @@ static int check_expression(HostedUnit *u, const HostedTypeQuery *q, const Expr 
                 return hosted_check_error(q, "indexing requires a string, array, list or dictionary");
             if (v.ck != CK_DICT && !hosted_check_index(q, idx, v.ck)) return 0;
             if (!expr(u, q, obj, WT_UNKNOWN)) return 0;
-            return v.ck == CK_DICT ?
-                dictionary_value(u, q, e->as.index.idx, v.key, "dictionary key") :
-                expr(u, q, idx, WT_UNKNOWN);
+            if (v.ck == CK_DICT) return dictionary_value(u, q, e->as.index.idx, v.key, "dictionary key");
+            if (!expr(u, q, idx, WT_UNKNOWN)) return 0;
+            if (v.ck == CK_ARRAY) {
+                while (obj->kind == EX_GROUP) obj = obj->as.group.inner;
+                const Stmt *decl = obj->global_slot;
+                if (!decl) {
+                    const char *name = obj->kind == EX_IDENT ? obj->as.ident :
+                        obj->kind == EX_TYPED ? obj->as.typed.name :
+                        obj->kind == EX_DOT ? obj->as.dot.field : NULL;
+                    const HostedSymbol *symbol = name ? hosted_names_local(u->names, name) : NULL;
+                    if (symbol && symbol->id == obj->symbol) decl = symbol->decl;
+                }
+                if (!decl || !decl->scalar_count) return hosted_check_error(q, "missing array bound");
+                int64_t value;
+                if (wind_constant_integer(idx, &value) && (value < 0 || (uint64_t)value >= decl->scalar_count)) {
+                    HostedTypeQuery site = *q;
+                    site.site = (WindRange){.line = idx->line, .col = idx->col};
+                    return hosted_check_error(&site, "constant array index is out of bounds");
+                }
+                ((Expr *)e)->array_bound = decl->scalar_count;
+            }
+            return 1;
         }
         case EX_DOT: {
             int static_field = wind_resolve_static(u->program, q->source, u->function, (Expr *)e, hosted_has_value, u->names);
@@ -433,12 +479,12 @@ static int expr(HostedUnit *u, const HostedTypeQuery *q, const Expr *e, WType ex
     return wind_check_expression(&context, (Expr *)e, expected);
 }
 
-static int add_local(HostedUnit *u, const HostedTypeQuery *q, const char *name, VType type, int is_const) {
+static int add_local(HostedUnit *u, const HostedTypeQuery *q, const char *name, VType type, int is_const, const Stmt *decl) {
     if (u->function && u->function->as.func.owner_type < 0 && !strcmp(name, "self") &&
         hosted_names_local(u->names, name)) return hosted_check_error(q, "cannot shadow self");
     if (hosted_names_current(u->names, name))
         return hosted_check_error(q, "variable '%s' is already declared in this scope", name);
-    return hosted_names_add_local(u->names, name, type, is_const) || hosted_check_error(q, "too many variables");
+    return hosted_names_add_local(u->names, name, type, is_const, decl) || hosted_check_error(q, "too many variables");
 }
 
 static int initializer(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s, VType type) {
@@ -522,9 +568,9 @@ static int local_decl(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
     if (!u->function && !u->block_depth && !s->as.decl.is_global &&
         !hosted_names_current(u->names, s->as.decl.name) && hosted_names_symbol(u->names, s->as.decl.name))
         return hosted_check_error(q, "variable '%s' is already declared in this scope", s->as.decl.name);
-    if (!hosted_local_decl_type(q, u->names, s, u->program->nc_imports != 0,
+    if (!hosted_local_decl_type(q, u->names, s, u->program->nnative != 0,
                                                  &type)) return 0;
-    if (!initializer(u, q, s, type) || !add_local(u, q, s->as.decl.name, type, s->as.decl.is_const))
+    if (!initializer(u, q, s, type) || !add_local(u, q, s->as.decl.name, type, s->as.decl.is_const, s))
         return 0;
     ((Stmt *)s)->symbol = hosted_names_current(u->names, s->as.decl.name)->id;
     if (u->function && u->function->as.func.object_receiver && u->function->as.func.constructor &&
@@ -548,7 +594,7 @@ static int body(HostedUnit *u, const Block *b, const WindSource *source) {
 static int block(HostedUnit *u, const HostedTypeQuery *q, const Block *b, const char *name, WType type, SymbolId *symbol) {
     HostedScope scope = hosted_names_enter(u->names);
     u->block_depth++;
-    int ok = !name || add_local(u, q, name, hosted_type_view(q->types, type), 0);
+    int ok = !name || add_local(u, q, name, hosted_type_view(q->types, type), 0, NULL);
     if (ok && name) *symbol = hosted_names_current(u->names, name)->id;
     if (ok) ok = body(u, b, q->source);
     u->block_depth--;
@@ -598,6 +644,7 @@ static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
                    loop_body(u, q, &s->as.loopl.body, s->as.loopl.var, v.ck == CK_LIST ? v.elem : v.key, &((Stmt *)s)->symbol);
         }
         case ST_RETURN: {
+            if (u->defer_depth) return hosted_check_error(q, "return cannot leave a defer block");
             if (u->function) {
                 if (s->as.ret.value && !expr(u, q, s->as.ret.value, u->function->as.func.result_type)) return 0;
                 return wind_check_hosted_return(q, u->function, s);
@@ -610,19 +657,22 @@ static int stmt(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
         case ST_THROW:
             return plain(q, s->as.throwc.value, "as exceptions", "as an exception") &&
                    expr(u, q, s->as.throwc.value, WT_UNKNOWN);
+        case ST_DEFER: {
+            if (s->as.defer.function_scope) {
+                if (u->defer_depth) return hosted_check_error(q, "defer.func is not allowed inside a defer block");
+                if (!u->function) return hosted_check_error(q, "defer.func requires an enclosing function");
+            }
+            int loops = u->loop_depth;
+            u->loop_depth = 0;
+            ++u->defer_depth;
+            int ok = block(u, q, &s->as.defer.body, NULL, WT_UNKNOWN, NULL);
+            --u->defer_depth;
+            u->loop_depth = loops;
+            return ok;
+        }
         case ST_BREAK: case ST_CONTINUE:
             return u->loop_depth || hosted_check_error(q, "%s is only allowed inside a loop",
                                                         s->kind == ST_BREAK ? "break" : "continue");
-        case ST_OUTPUT: {
-            const Expr *t = s->as.output.target, *value = s->as.output.value;
-            if (t->kind != EX_DOT || t->as.dot.obj->kind != EX_IDENT ||
-                strcmp(t->as.dot.obj->as.ident, "terminal") || strcmp(t->as.dot.field, "paste"))
-                return hosted_check_error(q, "only terminal.paste is supported for output");
-            if (!expr(u, q, value, WT_UNKNOWN)) return 0;
-            WType type = hosted_expr_type(q, value, WT_UNKNOWN);
-            return type != WT_ERROR && (hosted_printable(type) ||
-                hosted_check_error(q, "terminal.paste: cannot determine value type"));
-        }
         case ST_EXPR: return expr(u, q, s->as.expr.expr, WT_UNKNOWN);
         case ST_HTTP_SERVE:
             if (!expr(u, q, s->as.serve.port, WT_UNKNOWN)) return 0;
@@ -658,12 +708,12 @@ static int unit(HostedUnit *u) {
         HostedTypeQuery q = stmt_query(u, f);
         HostedScope scope = hosted_names_enter(u->names);
         if (f->as.func.owner_type < 0 && !f->as.func.constructor && !(f->as.func.flags & WIND_STATIC) &&
-            !add_local(u, &q, "self", vt_scalar(f->as.func.owner_type), 0)) return 0;
+            !add_local(u, &q, "self", vt_scalar(f->as.func.owner_type), 0, NULL)) return 0;
         if (f->as.func.owner_type < 0 && !f->as.func.constructor && !(f->as.func.flags & WIND_STATIC))
             ((Stmt *)f)->as.func.self_symbol = hosted_names_current(u->names, "self")->id;
         for (int j = 0; j < f->as.func.nparams; j++) {
             const Param *p = &f->as.func.params[j];
-            if (!add_local(u, &q, p->name, hosted_type_view(q.types, p->resolved), 0)) return 0;
+            if (!add_local(u, &q, p->name, hosted_type_view(q.types, p->resolved), 0, NULL)) return 0;
             ((Param *)p)->symbol = hosted_names_current(u->names, p->name)->id;
         }
         if (!body(u, &f->as.func.body, q.source)) return 0;

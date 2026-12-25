@@ -20,9 +20,10 @@ typedef struct {
 #endif
 } _wl;
 typedef struct _wde { struct _wde *next; uint64_t key, val; } _wde;
-typedef struct { _wde **b; int nb, count, ks, vs, iterators; } _wd;
+typedef struct { _wde **b, **index; size_t capacity; int count, ks, vs, iterators; } _wd;
 
 _wl *_wl_new(int esz, WindListStorage storage);
+void _wl_init_literal(_wl *l, const void *values, int count);
 void _wl_push_value(_wl *l, const void *value);
 void _wl_set_value(_wl *l, int i, const void *value);
 void *_wl_at(_wl *l, int i);

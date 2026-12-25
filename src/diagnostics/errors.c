@@ -58,9 +58,6 @@ static const DiagStyle *diag_style(void) {
 
 static const char *explanation(WindDiagCode code) {
     switch (code) {
-        case WD_TERMINAL:
-            return "`terminal.paste` displays a value. Write the expression to display\n"
-                   "  after `->`.";
         case WD_PARSE:
             return "The source does not match Wind syntax at the reported location.\n"
                    "  The highlighted position is where parsing stopped. A required token\n"
@@ -75,22 +72,14 @@ static const char *explanation(WindDiagCode code) {
                    "  If present, it must match the variable's declared type.";
         case WD_UNINITIALIZED:
             return "A variable must be assigned on every reachable path before it is read.";
-        case WD_C_IMPORT:
-            return "`c.import` enables a named C binding, not an arbitrary C header.\n"
-                   "  Each binding defines the functions available in its namespace.";
-        case WD_C_NOT_FOUND:
-            return "A C library needs a Wind binding that declares its functions, types, and ownership rules.";
-        case WD_C_BINDING:
-            return "A `.windbind` file declares a header and a library. Functions may be discovered from the header.";
+        case WD_NATIVE_CALL:
+            return "Use a function exported by the installed native package with its declared argument types.";
         case WD_C_HEADER:
-            return "GCC could not include the C header declared by the binding.";
+            return "The generated C declarations must agree with the target ABI.";
         case WD_C_LIBRARY:
-            return "The linker could not find the library declared by the binding.";
+            return "The linker could not find a library required by the native package.";
         case WD_C_SIGNATURE:
-            return "The binding's C function signature must exactly match the declaration in its header.";
-        case WD_C_HEADER_DISCOVERY:
-            return "Automatic C bindings use libclang to read function declarations. String pointers,\n"
-                   "  buffers and synchronous callbacks require explicit borrowing or copying rules.";
+            return "The C signature must match the prepared native interface.";
         case WD_TARGET_MODE:
             return "An entry file can declare one target at the start of the file.\n"
                    "  A target flag must agree with the declaration; imported modules inherit the target.";
@@ -111,8 +100,8 @@ static const char *explanation(WindDiagCode code) {
 }
 
 int wind_diag_explain(const char *code) {
-    const WindDiagCode codes[] = {WD_TERMINAL, WD_PARSE, WD_RETURN, WD_INTERPOLATION, WD_UNINITIALIZED, WD_C_IMPORT,
-        WD_C_NOT_FOUND, WD_C_BINDING, WD_C_HEADER, WD_C_LIBRARY, WD_C_SIGNATURE, WD_C_HEADER_DISCOVERY,
+    const WindDiagCode codes[] = {WD_PARSE, WD_RETURN, WD_INTERPOLATION, WD_UNINITIALIZED, WD_NATIVE_CALL,
+        WD_C_HEADER, WD_C_LIBRARY, WD_C_SIGNATURE,
         WD_TARGET_MODE, WD_TARGET_FEATURE, WD_TARGET_TYPE, WD_TARGET_PROFILE, WD_TARGET_OBJECT};
     for (size_t i = 0; i < sizeof codes / sizeof *codes; i++) {
         WindDiagCode id = codes[i];
@@ -122,15 +111,14 @@ int wind_diag_explain(const char *code) {
         snprintf(name, sizeof name, "W%04d", id);
         if (strcmp(name, code) == 0) {
             printf("%s\n  %s\n", name, text);
-            if (id == WD_TERMINAL) puts("\n  Example: terminal.paste -> \"Hello\"");
             if (id == WD_PARSE)
-                puts("\n  Example: `terminal.paste value` is missing `->`.\n"
-                     "  Write `terminal.paste -> value`.");
+                puts("\n  Example: `console.print(value` is missing `)`.\n"
+                     "  Write `console.print(value)`.");
             if (id == WD_RETURN) puts("\n  Example:\n    func.price() -> int {\n        return 100\n    }");
             if (id == WD_INTERPOLATION)
-                puts("\n  Example:\n    str.title = \"Wind\"\n    terminal.paste -> \"=== ${title} ===\"");
-            if (id == WD_C_IMPORT)
-                puts("\n  Example:\n    c.import <math>\n    terminal.paste -> math.sqrt(81.0)");
+                puts("\n  Example:\n    str.title = \"Wind\"\n    console.print(\"=== ${title} ===\")");
+            if (id == WD_NATIVE_CALL)
+                puts("\n  Example:\n    use cmath\n    console.print(cmath.pow(2.0, 8.0))");
             return 1;
         }
     }

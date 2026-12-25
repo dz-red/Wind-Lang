@@ -6,9 +6,9 @@ pkgdesc='Wind programming language compiler, official release binaries'
 arch=('x86_64')
 url='https://github.com/dz-red/Wind-Lang'
 license=('GPL-3.0-only AND MIT' 'LicenseRef-Wind-Output-and-Runtime-Exception')
-depends=('glibc>=__WIND_GLIBC__' 'gcc' 'shared-mime-info' 'hicolor-icon-theme')
+depends=('glibc>=__WIND_GLIBC__' 'gcc' 'shared-mime-info' 'hicolor-icon-theme' 'curl' 'openssl' 'libarchive' 'cjson')
 optdepends=('gc: Boehm collector for --boehm'
-            'clang: automatic WindBind and alternative Hosted C backend'
+            'clang: wndpkg-clang header generation and alternative Hosted C backend'
             'zlib: FFI example')
 provides=("wind-lang=$pkgver")
 conflicts=('wind-lang' 'wind')
@@ -22,8 +22,8 @@ check() {
 
 package() {
     install -d "$pkgdir/usr/bin" "$pkgdir/usr/share"
-    install -m755 "$srcdir/bin/wind" "$pkgdir/usr/bin/wind"
-    cp -a "$srcdir/share/"{wind,doc,licenses,mime,icons} "$pkgdir/usr/share/"
+    install -m755 "$srcdir/bin/"{wind,wndpkg,wndpkg-clang} "$pkgdir/usr/bin/"
+    cp -R "$srcdir/share/"{wind,doc,licenses,mime,icons} "$pkgdir/usr/share/"
     mv "$pkgdir/usr/share/licenses/wind" "$pkgdir/usr/share/licenses/$pkgname"
     ln -s "$pkgname" "$pkgdir/usr/share/licenses/wind"
 }

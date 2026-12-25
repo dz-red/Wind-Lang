@@ -16,7 +16,6 @@ $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
 $classes = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Classes', $true)
 $types = @{
     '.wnd' = @{ ProgID = 'WindLang.Source'; Icon = 'wind.ico' }
-    '.windbind' = @{ ProgID = 'WindLang.Binding'; Icon = 'windbind.ico' }
 }
 $sentinel = 'WindTest.ExistingEditor'
 
@@ -54,7 +53,7 @@ function Assert-UserPath($Expected) {
 
 function Remove-Wind {
     Invoke-Installer (Join-Path $prefix 'unins000.exe') $silent
-    foreach ($path in @('bin/wind.exe', 'share/wind/runtime/hosted.c', 'share/licenses/wind/Inno-Setup.txt')) {
+    foreach ($path in @('bin/wind.exe', 'bin/wndpkg.exe', 'share/wind/runtime/hosted.c', 'share/licenses/wind/Inno-Setup.txt')) {
         if (Test-Path (Join-Path $prefix $path)) { throw "Installer left $path behind" }
     }
     foreach ($type in $types.Values) {
@@ -77,6 +76,7 @@ try {
     $wind = (Get-Command wind.exe).Source
     if ($wind -ne (Join-Path $bin 'wind.exe')) { throw 'Unexpected Wind on PATH' }
     if ((wind.exe --version) -ne "Wind $Version") { throw 'Unexpected Wind version' }
+    if ((& (Join-Path $bin 'wndpkg.exe') --version) -ne "wndpkg (Wind $Version)") { throw 'Unexpected manager version' }
     if (!(Test-Path (Join-Path $prefix 'share/licenses/wind/Inno-Setup.txt'))) { throw 'Missing Inno Setup license' }
     python packaging/smoke.py $wind gcc --boehm
     Remove-Wind
@@ -109,7 +109,7 @@ try {
     Set-ExtensionValue '.windbind' 'WindTestSentinel' 'keep'
     Set-ExtensionValue '.windbind' 'PerceivedType' 'document'
     if ($PreviousSetup) {
-        Invoke-Installer $PreviousSetup "$silent /TASKS=addtopath /DIR=`"$prefix`""
+        Invoke-Installer $PreviousSetup "$silent /TASKS=addtopath,filetypes /DIR=`"$prefix`""
         if ((& (Join-Path $bin 'wind.exe') --version) -ne "Wind $PreviousVersion") { throw 'Unexpected previous version' }
         Assert-UserPath "$baseline;$bin"
     }
@@ -119,13 +119,17 @@ try {
         Assert-UserPath "$baseline;$bin"
         Assert-DocumentIcons
         Assert-ClassValue '.wnd' '' $sentinel
-        Assert-ClassValue '.windbind' '' $types['.windbind'].ProgID
+        Assert-ClassValue '.windbind' '' $null
+        Assert-ClassValue 'WindLang.Binding\DefaultIcon' '' $null
+        foreach ($old in @('icons/windbind.ico','examples/ffi/bindings/math.windbind','examples/ffi/bindings/zlib.windbind')) {
+            if (Test-Path (Join-Path $prefix "share/wind/$old")) { throw "Obsolete file: $old" }
+        }
         Assert-ClassValue '.windbind' 'PerceivedType' 'document'
     }
     Invoke-Installer $Setup "$silent /MERGETASKS=!filetypes /DIR=`"$prefix`""
     Assert-ClassValue '.windbind' '' $null
     Invoke-Installer $Setup "$silent /TASKS=filetypes /DIR=`"$prefix`""
-    Assert-ClassValue '.windbind' '' $types['.windbind'].ProgID
+    Assert-ClassValue '.windbind' '' $null
     Remove-Wind
     Assert-ClassValue '.wnd' '' $sentinel
     Assert-ClassValue '.windbind' '' $null
@@ -137,7 +141,7 @@ try {
     Remove-Wind
     Assert-ClassValue '.windbind' '' $sentinel
 } finally {
-    foreach ($ext in $types.Keys) {
+    foreach ($ext in @('.wnd', '.windbind')) {
         $key = $classes.OpenSubKey($ext, $true)
         if ($null -ne $key) {
             if ($key.GetValue('') -ceq $sentinel) { $key.DeleteValue('') }

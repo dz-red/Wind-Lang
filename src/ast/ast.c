@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include <stdio.h>
+#include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -184,6 +185,7 @@ void ast_free_stmt(Stmt *s) {
             ast_free_block(&s->as.tryc.body); free(s->as.tryc.catch_var);
             ast_free_block(&s->as.tryc.catch_b); break;
         case ST_THROW: ast_free_expr(s->as.throwc.value); break;
+        case ST_DEFER: ast_free_block(&s->as.defer.body); break;
         case ST_HTTP_SERVE:
             ast_free_expr(s->as.serve.port);
             for (int i = 0; i < s->as.serve.nroutes; i++) {
@@ -193,8 +195,6 @@ void ast_free_stmt(Stmt *s) {
             free(s->as.serve.routes);
             ast_free_block(&s->as.serve.body);
             break;
-        case ST_OUTPUT:
-            ast_free_expr(s->as.output.target); ast_free_expr(s->as.output.value); break;
         case ST_EXPR: ast_free_expr(s->as.expr.expr); break;
     }
     free(s);
@@ -206,22 +206,106 @@ void ast_free_block(Block *b) {
     free(b->items); b->items = NULL; b->n = 0;
 }
 
+/* Sparse sorted sets: memory scales with actual imports, not the highest module ID.
+ * Sets have stable addresses and are freed together with the entry Program. */
+struct WindVisibility {
+    unsigned *ids;
+    size_t count, capacity;
+    struct WindVisibility *next;
+};
+
+static size_t visibility_lower_bound(const WindVisibility *set, unsigned module) {
+    size_t lo = 0, hi = set ? set->count : 0;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (set->ids[mid] < module) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+int wind_visibility_has(const WindVisibility *set, unsigned module) {
+    size_t i = visibility_lower_bound(set, module);
+    return set && i < set->count && set->ids[i] == module;
+}
+
+int wind_visibility_intersects(const WindVisibility *a, const WindVisibility *b) {
+    if (!a || !b) return 0;
+    if (a->count > b->count) { const WindVisibility *tmp = a; a = b; b = tmp; }
+    for (size_t i = 0; i < a->count; i++)
+        if (wind_visibility_has(b, a->ids[i])) return 1;
+    return 0;
+}
+
+void wind_visibility_add(Program *p, WindVisibility **slot, unsigned module) {
+    WindVisibility *set = *slot;
+    if (!set) {
+        set = calloc(1, sizeof *set);
+        if (!set) { perror("allocate visibility set"); exit(1); }
+        set->next = p->visibility_sets;
+        p->visibility_sets = set;
+        *slot = set;
+    }
+    size_t i = visibility_lower_bound(set, module);
+    if (i < set->count && set->ids[i] == module) return;
+    if (set->count == set->capacity) {
+        if (set->capacity > SIZE_MAX / 2 / sizeof *set->ids) {
+            fputs("module visibility set too large\n", stderr); exit(1);
+        }
+        size_t capacity = set->capacity ? set->capacity * 2 : 4;
+        unsigned *ids = realloc(set->ids, capacity * sizeof *ids);
+        if (!ids) { perror("grow visibility set"); exit(1); }
+        set->ids = ids;
+        set->capacity = capacity;
+    }
+    memmove(set->ids + i + 1, set->ids + i, (set->count - i) * sizeof *set->ids);
+    set->ids[i] = module;
+    set->count++;
+}
+
+void wind_visibility_union(Program *p, WindVisibility **dst, const WindVisibility *src) {
+    if (!src || *dst == src) return;
+    for (size_t i = 0; i < src->count; i++) wind_visibility_add(p, dst, src->ids[i]);
+}
+
+unsigned wind_module_for_source(const Program *p, const WindSource *source) {
+    if (source)
+        for (unsigned i = 1; i < p->nmodules; i++)
+            if (p->module_sources[i] == source) return i;
+    return 0;
+}
+
+static void visibility_destroy(Program *p) {
+    while (p->visibility_sets) {
+        WindVisibility *set = p->visibility_sets;
+        p->visibility_sets = set->next;
+        free(set->ids);
+        free(set);
+    }
+    free(p->module_sources);
+    p->module_sources = NULL;
+    p->nmodules = 0;
+}
+
 void ast_free_program(Program *p) {
-    free(p->globals);
     if (!p) return;
+    free(p->globals);
+    free(p->function_names.items);
+    free(p->nominal_names.items);
     ast_free_block(&p->body);
-    for (int i = 0; i < p->nlinks; i++) free(p->links[i]);
     for (int i = 0; i < p->nimports; i++) {
         Import *im = &p->imports[i];
         free(im->module);
         for (int j = 0; j < im->nnames; j++) free(im->names[j]);
         free(im->names);
     }
-    for (int i = 0; i < p->nc_imports; i++) {
-        wind_c_free(p->c_imports[i].binding);
-        free(p->c_imports[i].name);
+    for (int i = 0; i < p->nnative; i++) {
+        wind_c_free(p->native_imports[i].api);
+        free(p->native_imports[i].name);
     }
     for (int i = 0; i < p->nimports; i++) free(p->imports[i].alias);
+    free(p->imports);
+    p->imports = NULL;
     for (int i = 0; i < p->naliases; i++) {
         free(p->aliases[i].name);
         free(p->aliases[i].member);
@@ -244,7 +328,8 @@ void ast_free_program(Program *p) {
     }
     free(p->structures);
     wind_type_table_destroy(&p->type_table);
-    p->nlinks = p->nimports = p->nc_imports = p->naliases = 0;
+    visibility_destroy(p);
+    p->nimports = p->nnative = p->naliases = 0;
 }
 
 int ast_qualified_name(const Expr *e, char *out, size_t capacity) {
@@ -260,39 +345,6 @@ int ast_qualified_name(const Expr *e, char *out, size_t capacity) {
     out[n] = '.';
     memcpy(out + n + 1, e->as.dot.field, part + 1);
     return 1;
-}
-
-int ast_has_link(const Program *p, const char *name) {
-    size_t length = strlen(name);
-    for (int i = 0; i < p->nlinks; i++) {
-        const char *link = p->links[i];
-        if (!strcmp(link, name) ||
-            (link[0] == '"' && strlen(link) == length + 2 && !strncmp(link + 1, name, length) &&
-             link[length + 1] == '"'))
-            return 1;
-    }
-    return 0;
-}
-
-int ast_add_c_import(Program *p, const char *name, const WindSource *source, WindRange range) {
-    for (int i = 0; i < p->nc_imports; i++)
-        if (!strcmp(p->c_imports[i].name, name)) return 1;
-    if (p->nc_imports == WIND_MAX_C_IMPORTS) return 0;
-    char *copy = malloc(strlen(name) + 1);
-    if (!copy) { perror("malloc"); exit(1); }
-    strcpy(copy, name);
-    p->c_imports[p->nc_imports++] = (CImport){.name = copy, .source = source, .range = range};
-    return 1;
-}
-
-int ast_resolve_c_imports(Program *p, const WindSource *entry, WindDiagnostics *diags) {
-    int ok = 1;
-    for (int i = 0; i < p->nc_imports; i++) {
-        CImport *im = &p->c_imports[i];
-        im->binding = wind_c_load(im->name, entry, im->source, im->range, diags);
-        if (!im->binding) ok = 0;
-    }
-    return ok;
 }
 
 static void indent(FILE *o, int d) { for (int i = 0; i < d; i++) fputs("  ", o); }
@@ -329,7 +381,11 @@ static void dump_expr(FILE *o, const Expr *e, int d) {
                 dump_expr(o, e->as.structure.values[i], d + 2);
             }
             break;
-        case EX_INT:   fprintf(o, "Int %ld\n", e->as.ival); break;
+        case EX_INT:
+            if (e->integer.is_bool) fprintf(o, "Int %ld\n", e->as.ival);
+            else if (e->integer.overflow) fputs("Int <out of range>\n", o);
+            else fprintf(o, "Int %" PRIu64 "\n", e->integer.magnitude);
+            break;
         case EX_FRAC:  fprintf(o, "Frac %g\n", e->as.fval); break;
         case EX_STR:   fprintf(o, "Str \"%s\"\n", e->as.sval ? e->as.sval : ""); break;
         case EX_INTERP:
@@ -476,6 +532,10 @@ static void dump_stmt(FILE *o, const Stmt *s, int d) {
             break;
         case ST_THROW:
             fprintf(o, "Throw\n"); dump_expr(o, s->as.throwc.value, d + 1); break;
+        case ST_DEFER:
+            fprintf(o, "%s\n", s->as.defer.function_scope ? "DeferFunc" : "Defer");
+            dump_block(o, &s->as.defer.body, d + 1);
+            break;
         case ST_HTTP_SERVE:
             fprintf(o, "HttpServe (%d routes)\n", s->as.serve.nroutes);
             indent(o, d + 1); fprintf(o, "port:\n"); dump_expr(o, s->as.serve.port, d + 2);
@@ -485,11 +545,6 @@ static void dump_stmt(FILE *o, const Stmt *s, int d) {
                 indent(o, d + 1); fprintf(o, "route %d handler:\n", i);
                 dump_expr(o, s->as.serve.routes[i].handler, d + 2);
             }
-            break;
-        case ST_OUTPUT:
-            fprintf(o, "Output\n");
-            indent(o, d + 1); fprintf(o, "target:\n"); dump_expr(o, s->as.output.target, d + 2);
-            indent(o, d + 1); fprintf(o, "value:\n");  dump_expr(o, s->as.output.value, d + 2);
             break;
         case ST_EXPR:
             fprintf(o, "ExprStmt\n"); dump_expr(o, s->as.expr.expr, d + 1); break;
@@ -516,8 +571,6 @@ void ast_dump_program(const Program *p, FILE *out) {
     fprintf(out, "Program [%d top-level]:\n", p->body.n);
     if (p->target.mode != WIND_TARGET_UNSPECIFIED)
         fprintf(out, "  Target %s\n", p->target.mode == WIND_TARGET_HOSTED ? "hosted" : "freestanding");
-    for (int i = 0; i < p->nc_imports; i++)
-        fprintf(out, "  C import <%s>\n", p->c_imports[i].name);
     for (int i = 0; i < p->nimports; i++) {
         const Import *im = &p->imports[i];
         if (im->names == NULL) {

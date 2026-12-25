@@ -1,0 +1,17 @@
+schema=2
+[package]
+name="zlib"
+type="native"
+
+[native]
+schema=1
+mode="clang"
+headers=["zlib.h"]
+functions=[
+  {name="zlibVersion", symbol="zlibVersion", result_policy="copy_cstr"}
+]
+
+[[native.providers]]
+target="x86_64-linux-gnu"
+kind="system"
+capability="zlib"

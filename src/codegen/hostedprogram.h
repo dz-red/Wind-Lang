@@ -7,11 +7,13 @@
 
 typedef struct {
     int wgc;
+    int memcheck;
     void (*signature)(FILE *, const Stmt *);
     void (*callbacks)(FILE *);
     void (*objects)(FILE *);
     const char *(*ctype)(WType);
     void (*function)(FILE *, const Stmt *);
+    void (*main_helpers)(FILE *, const Block *);
     void (*enter_main)(FILE *, const Block *);
     void (*global_init)(FILE *, const Stmt *, VType);
     void (*statement)(FILE *, const Stmt *, int);

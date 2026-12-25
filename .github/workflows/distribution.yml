@@ -17,13 +17,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme libgtk-3-bin
+      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libssl-dev libcurl4-openssl-dev libarchive-dev libcjson-dev bubblewrap libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme libgtk-3-bin
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
       - run: |
           test "$(uname -m)" = x86_64
-          make -j2
+          make -j2 wndpkg
       - run: make install PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
       - name: Test document types on install, reinstall, and uninstall
         run: |
@@ -37,13 +37,12 @@ jobs:
           cp /usr/share/icons/hicolor/index.theme "$theme/"
           printf '[Default Applications]\ntext/plain=sentinel.desktop;\n' > "$XDG_CONFIG_HOME/mimeapps.list"
           cp "$XDG_CONFIG_HOME/mimeapps.list" "$work/original"
-          printf 'plain text\n' | tee "$work/source.wnd" > "$work/bindings.windbind"
+          printf 'plain text\n' > "$work/source.wnd"
           for pass in install reinstall; do
             make install PREFIX="$prefix"
             sh packaging/ci/file-types.sh installed "$prefix/share"
             test -s "$theme/icon-theme.cache"
             LC_ALL=C gio info -a standard::content-type "$work/source.wnd" | grep -Fx '  standard::content-type: text/x-wind'
-            LC_ALL=C gio info -a standard::content-type "$work/bindings.windbind" | grep -Fx '  standard::content-type: text/x-windbind'
           done
           make uninstall PREFIX="$prefix"
           sh packaging/ci/file-types.sh removed "$prefix/share"
@@ -82,6 +81,7 @@ jobs:
           mkdir artifacts
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct)
           python3 packaging/ci/candidate-source.py artifacts/wind-source.tar.gz
+          python3 packaging/ci/distribution.py --inventory-only artifacts/wind-source.tar.gz
           python3 packaging/archive.py "$RUNNER_TEMP/Wind stage" artifacts linux-x86_64
           (cd artifacts && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -106,7 +106,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: brew install bdw-gc
+      - run: brew install bdw-gc curl libarchive openssl@3 cjson
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: wind-linux-x86_64
@@ -116,7 +116,12 @@ jobs:
           python-version: '3.12'
       - run: |
           test "$(uname -m)" = '${{ matrix.arch }}'
-          make -j2 CC=clang
+          for dep in curl libarchive openssl@3 cjson; do
+            export CPATH="$(brew --prefix "$dep")/include:${CPATH:-}"
+            export LIBRARY_PATH="$(brew --prefix "$dep")/lib:${LIBRARY_PATH:-}"
+          done
+          make -j2 wndpkg CC=clang
+          ./wndpkg --version
           make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
           lipo "$RUNNER_TEMP/Wind stage/bin/wind" -verify_arch '${{ matrix.arch }}'
           deps=$(otool -L "$RUNNER_TEMP/Wind stage/bin/wind" | awk 'NR > 1 {print $1}')
@@ -145,6 +150,7 @@ jobs:
           sudo installer -pkg "$pkg" -target /
           test "$(/usr/local/bin/wind --version)" = "Wind $(cat VERSION)"
           sudo sh packaging/macos/uninstall.sh
+          test ! -e /usr/local/bin/wndpkg
           test ! -e /usr/local/bin/wind
           test ! -e /usr/local/share/wind/runtime/hosted.c
           ! pkgutil --pkg-info io.github.dz-red.wind
@@ -175,7 +181,7 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-gc
+          install: make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-gc mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-libarchive mingw-w64-ucrt-x86_64-cjson mingw-w64-ucrt-x86_64-openssl
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: wind-linux-x86_64
@@ -185,9 +191,10 @@ jobs:
         run: |
           set -eu
           test "$(uname -m)" = x86_64
-          make -j2
+          make -j2 wndpkg
           make install PREFIX='/Wind stage' DESTDIR="$PWD/stage"
-          strip --strip-debug 'stage/Wind stage/bin/wind.exe'
+          strip --strip-debug 'stage/Wind stage/bin/wind.exe' 'stage/Wind stage/bin/wndpkg.exe'
+          'stage/Wind stage/bin/wndpkg.exe' --version
           objdump -f 'stage/Wind stage/bin/wind.exe' | grep -F 'file format pei-x86-64'
           deps=$(objdump -p 'stage/Wind stage/bin/wind.exe' | awk '/DLL Name:/ {print tolower($3)}')
           test -n "$deps"
@@ -308,7 +315,7 @@ jobs:
           wind=$(realpath result/bin/wind)
           work=$(mktemp -d)
           cd "$work"
-          printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
+          printf 'console.print("Wind from Nix")\n' > smoke.wnd
           test "$(env PATH=/nonexistent "$wind" run --wgc smoke.wnd)" = 'Wind from Nix'
 
   public-smoke:
@@ -322,7 +329,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libgc-dev zlib1g-dev
+      - run: sudo apt-get update && sudo apt-get install -y gcc clang libclang-dev libssl-dev libcurl4-openssl-dev libarchive-dev libcjson-dev bubblewrap libgc-dev zlib1g-dev
       - env:
           MODE: ${{ matrix.mode }}
         run: |
@@ -334,18 +341,21 @@ jobs:
             export WIND_TEST_SANITIZED_EMIT=1
           else
             backend=$MODE
-            make -j2 CC="$backend"
+            make -j2 wndpkg CC="$backend"
           fi
           WGC_STRESS=1 python3 packaging/smoke.py ./wind "$backend" --wgc --boehm
           sh packaging/ci/smoke-freestanding.sh ./wind
-      - name: Test WindFetch with automatic WindBind
+      - name: Test WindFetch with local native packages
         if: matrix.mode == 'gcc'
         run: |
           root="$PWD"
           work=$(mktemp -d)
+          python3 packaging/ci/candidate-source.py "$work/source.tar.gz"
+          python3 packaging/ci/distribution.py "$work/source.tar.gz"
           cd "$work"
           for gc in --wgc --boehm; do
-            timeout 60 "$root/wind" run "$gc" "$root/examples/WindFetch/windfetch.wnd" > fetch.out
+            timeout 60 sh "$root/examples/WindFetch/build-native.sh" "$gc"
+            timeout 60 ./app > fetch.out
             test -s fetch.out
           done
 

@@ -11,7 +11,7 @@ typedef struct {
     const char *qualifier;
     void (*expression)(FILE *, const Expr *);
     int (*needs_temps)(const Expr *);
-    void (*body)(FILE *, const Block *, int, const char *iteration_var);
+    void (*body)(FILE *, const Block *, int, SymbolId iteration_var);
 } HostedFlow;
 
 void wind_emit_hosted_flow(FILE *out, const HostedFlow *flow, const Stmt *stmt, int depth);

@@ -14,6 +14,9 @@ typedef struct WindStrRoot {
     size_t count;
     WindRootTrace trace;
     struct WindStrRoot *prev;
+#if WIND_MEMCHECK >= 3
+    const char *name;
+#endif
 } WindStrRoot;
 
 typedef struct WindStrTemps {
@@ -31,6 +34,8 @@ typedef struct {
 void wind_str_root_enter(WindStrRoot *root, const volatile void *slot, size_t count, WindRootTrace trace);
 void wind_str_root_leave(WindStrRoot *root);
 void wind_str_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit, void *context);
+void wind_ref_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit, void *context);
+void wind_cstr_trace_slots(const volatile void *slot, size_t count, WindGcVisit visit, void *context);
 void wind_str_temps_enter(WindStrTemps *scope);
 void wind_str_temps_leave(WindStrTemps *scope);
 void *wind_str_keep(void *value);
@@ -41,12 +46,21 @@ char *wind_str_at(const char *s, int index);
 extern int wind_str_needs_collection;
 void wind_str_collect(void);
 void wind_str_destroy(void);
+#if WIND_MEMCHECK
+int wind_str_memcheck_finish(int status, const char *reason);
+#endif
 WindStrState wind_str_snapshot(void);
 void wind_str_unwind(WindStrState state);
 
+#if WIND_MEMCHECK >= 3
+#define WIND_MC_ROOT_NAME(id, text) _wind_root_##id.name = text
+#else
+#define WIND_MC_ROOT_NAME(id, text) ((void)0)
+#endif
 #define WIND_ROOT(slot, id, count, trace) \
     WindStrRoot _wind_root_##id __attribute__((cleanup(wind_str_root_leave))); \
-    wind_str_root_enter(&_wind_root_##id, (slot), (count), (trace))
+    wind_str_root_enter(&_wind_root_##id, (slot), (count), (trace)); \
+    WIND_MC_ROOT_NAME(id, #slot)
 
 #define WIND_STR_ROOT(name, id) WIND_ROOT(&(name), id, 1, wind_str_trace_slots)
 

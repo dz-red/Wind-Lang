@@ -1,0 +1,90 @@
+str.home = file.read("/tmp/wind_cursor_home")
+
+str.list.shades = ["@", "#", "$", "*", "+"]
+
+frac.depth[2400]
+int.pixels[2400]
+
+frac.a = 0.0
+
+console.clear()
+
+while true {
+    for i in 0..2400 {
+        depth[i] = 100.0
+        pixels[i] = -1
+    }
+
+    frac.ca = cos(a)
+    frac.sa = sin(a)
+
+    for triangle in 0..2 {
+        for edge in 0..3 {
+            frac.p = edge * 2.094395 + 1.570796
+            p += triangle * 3.141593
+
+            frac.q = p + 2.094395
+
+            frac.x1 = cos(p) * 2.8
+            frac.y1 = sin(p) * 2.8
+
+            frac.x2 = cos(q) * 2.8
+            frac.y2 = sin(q) * 2.8
+
+            frac.t = 0.0
+
+            while t <= 1.0 {
+                frac.x = x1 + (x2 - x1) * t
+                frac.y = y1 + (y2 - y1) * t
+
+                for layer in 0..5 {
+                    frac.z = (layer - 2) * 0.12
+
+                    frac.rx = x * ca + z * sa
+                    frac.rz = 7.0 - x * sa + z * ca
+
+                    int.sx = int(40.0 + rx * 65.0 / rz)
+                    int.sy = int(15.0 - y * 32.0 / rz)
+
+                    if sx >= 0 && sx < 80 && sy >= 0 && sy < 30 {
+                        int.idx = sx + sy * 80
+
+                        if rz < depth[idx] {
+                            depth[idx] = rz
+                            pixels[idx] = layer
+                        }
+                    }
+                }
+
+                t += 0.006
+            }
+        }
+    }
+
+    str.frame = ""
+
+    for row in 0..30 {
+        for col in 0..80 {
+            int.pixel = pixels[row * 80 + col]
+
+            if pixel == -1 {
+                frame = frame + " "
+            } else {
+                frame = frame + shades[pixel]
+            }
+        }
+
+        frame = frame + "\n"
+    }
+
+    console.write(home + frame)
+    console.flush()
+
+    a += 0.025
+
+    if a >= 6.283185 {
+        a -= 6.283185
+    }
+
+    time.sleep(0.033)
+}

@@ -1,0 +1,22 @@
+schema=2
+[package]
+name="fetchio"
+type="native"
+
+[native]
+schema=1
+mode="manual"
+headers=["stdio.h"]
+resources=[{name="file",c_name="_IO_FILE",create="fopen",close="fclose"}]
+functions=[
+  {name="fopen", symbol="fopen", params=["const char*", "const char*"], result="handle:file", args=[{index=1,policy="borrow_cstr"},{index=2,policy="borrow_cstr"}]},
+  {name="fclose", symbol="fclose", params=["handle:file"], result="int"},
+  {name="fgetc", symbol="fgetc", params=["handle:file"], result="int", args=[{index=1,policy="borrow_handle",type="file"}]},
+  {name="ferror", symbol="ferror", params=["handle:file"], result="int", args=[{index=1,policy="borrow_handle",type="file"}]},
+  {name="putchar", symbol="putchar", params=["int"], result="int"}
+]
+
+[[native.providers]]
+target="x86_64-linux-gnu"
+kind="system"
+capability="libc"

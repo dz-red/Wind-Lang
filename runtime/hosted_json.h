@@ -11,7 +11,7 @@ _wj *_wj_parse(const char *text);
 _wj *_wj_get(_wj *json, const char *key);
 _wj *_wj_at(_wj *json, int index);
 int _wj_has(_wj *json, const char *key);
-long _wj_int(_wj *json);
+int _wj_int(_wj *json);
 double _wj_frac(_wj *json);
 int _wj_bool(_wj *json);
 int _wj_len(_wj *json);

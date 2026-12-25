@@ -17,12 +17,12 @@ func.is_prime(int.n) -> bool {
     return true
 }
 
-terminal.paste -> "Простые числа до 30:"
+console.print("Простые числа до 30:")
 
 int.num = 2
 while int.num <= 30 {
     if is_prime(int.num) {
-        terminal.paste -> "${int.num}"
+        console.print("${int.num}")
     }
     num += 1
 }

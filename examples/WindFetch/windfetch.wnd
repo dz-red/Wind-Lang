@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-c.import <fetchio>
-c.import <fetchsys>
-c.import <fetchcmd>
+use fetchio
+use fetchsys
+use fetchcmd
+use fetchnative
 
 global bool.helpers = true
 
@@ -236,10 +237,11 @@ func.display_mode() -> str {
 }
 
 func.package_count() -> str {
-    if helpers && file.exists("/usr/bin/pacman") {
-        return fallback(run_helper("packages=$(pacman -Qq 2>/dev/null) && echo \"$packages\" | awk 'NF {n++} END {print n+0}'"), "unknown") + " (pacman)"
+    int.count = fetchnative.packages("/var/lib/pacman/local")
+    if count < 0 {
+        return "unknown"
     }
-    return "unknown"
+    return "${count} (pacman)"
 }
 
 func.uptime_text() -> str {
@@ -295,7 +297,7 @@ func.show(int.line, str.info) -> void {
     if line == 1 {
         color(36)
     }
-    terminal.paste -> info
+    console.print(info)
     color(0)
 }
 
@@ -323,7 +325,7 @@ func.bar(int.percent) -> void {
         color(36)
         fetchio.putchar(93)
         color(0)
-        terminal.paste -> " ${percent}%"
+        console.print(" ${percent}%")
     }
 }
 
@@ -335,7 +337,7 @@ func.palette() -> void {
         color(0)
         spaces(1)
     }
-    terminal.paste -> ""
+    console.print("")
 }
 
 // Collect first, render second.
@@ -357,7 +359,7 @@ str.shell = fallback(read_env("SHELL"), "unknown")
 str.gpu = gpu_name()
 str.display = display_mode()
 str.packages = package_count()
-str.disk = fallback(run_helper("LC_ALL=C df -hP / 2>/dev/null | awk 'NR==2 {print $3, \"/\", $2, \"(\" $5 \" used)\"}'"), "unknown")
+str.disk = fetchnative.disk("/")
 str.load = fallback(first_line("/proc/loadavg"), "unknown")
 str.temperature = cpu_temperature()
 str.uptime = uptime_text()
@@ -381,7 +383,7 @@ if cpu_percent >= 0 {
     usage = "${cpu_percent}%"
 }
 
-terminal.paste -> ""
+console.print("")
 show(0, "${user_name}@${host}")
 show(1, "----------------------------------------")
 show(2, "OS:       ${os}")
@@ -402,6 +404,6 @@ show(8, "DE:       ${de}")
 show(8, "Session:  ${session}")
 show(8, "Shell:    ${shell}")
 show(8, "Packages: ${packages}")
-terminal.paste -> ""
+console.print("")
 palette()
 color(0)

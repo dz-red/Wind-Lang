@@ -14,6 +14,10 @@ Comment: The separately installed Wind Output and Runtime Exception is
  and the project's support code incorporated into independent programs.
  Its full text is in /usr/share/licenses/wind/Wind-Output-and-Runtime-Exception.txt.
 
+Files: src/packager/vendor/tomlc99/*
+Copyright: CK Tan
+License: MIT
+
 Files: debian/*
 Copyright: 2026 Wind project
 License: MIT

@@ -6,8 +6,11 @@
 #endif
 #include "hosted_http.h"
 #include "hosted_alloc.h"
+#include "memcheck.h"
 #include "collections_gc.h"
 #include <stdio.h>
+#include <limits.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,7 +19,15 @@
 typedef int SocketCount;
 static void socket_init(void) {
     static int ready;
-    if (!ready) { WSADATA data; WSAStartup(MAKEWORD(2, 2), &data); ready = 1; }
+    if (!ready) {
+        WSADATA data;
+        if (WSAStartup(MAKEWORD(2, 2), &data) != 0) _wt_throw("http: cannot initialize Winsock");
+        if (data.wVersion != MAKEWORD(2, 2)) {
+            WSACleanup();
+            _wt_throw("http: Winsock 2.2 is unavailable");
+        }
+        ready = 1;
+    }
 }
 #define socket_close closesocket
 #define socket_read(fd, buf, len) recv((fd), (buf), (int)(len), 0)
@@ -33,13 +44,45 @@ static void socket_init(void) {}
 #define socket_write write
 #endif
 
-static void write_all(WindSocket socket, const char *data, size_t size) {
+void _wh_close_socket(void *context) {
+    WindSocket *socket = context;
+    if (*socket != WIND_INVALID_SOCKET) {
+        WIND_MC_CLOSE("socket", *socket);
+        socket_close(*socket);
+        *socket = WIND_INVALID_SOCKET;
+    }
+}
+
+static void release_address(void *context) { WIND_MC_CLOSE("address-info", context); freeaddrinfo(context); }
+
+static int write_all(WindSocket socket, const char *data, size_t size) {
     while (size) {
-        SocketCount n = socket_write(socket, data, size);
-        if (n <= 0) break;
+        size_t chunk = size > INT_MAX ? INT_MAX : size;
+        SocketCount n = socket_write(socket, data, chunk);
+#ifdef _WIN32
+        if (n < 0 && WSAGetLastError() == WSAEINTR) continue;
+#else
+        if (n < 0 && errno == EINTR) continue;
+#endif
+        if (n <= 0) return 0;
         data += n;
         size -= (size_t)n;
     }
+    return 1;
+}
+
+static WindSocket connect_socket(const char *host, const char *port) {
+    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *result;
+    if (getaddrinfo(host, port, &hints, &result)) _wt_throw("http: cannot resolve host");
+    WIND_MC_OPEN("address-info", result);
+    WIND_CLEANUP(address_guard, release_address, result);
+    WindSocket fd = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
+    if (fd == WIND_INVALID_SOCKET) _wt_throw("http: cannot open socket");
+    WIND_MC_OPEN("socket", fd);
+    WIND_CLEANUP(socket_guard, _wh_close_socket, &fd);
+    if (connect(fd, result->ai_addr, result->ai_addrlen)) _wt_throw("http: cannot connect");
+    wind_cleanup_disarm(&socket_guard);
+    return fd;
 }
 
 static char *request(const char *method, const char *url, const char *body) {
@@ -57,17 +100,8 @@ static char *request(const char *method, const char *url, const char *body) {
     snprintf(path, sizeof path, "%s", slash ? slash : "/");
     snprintf(port_text, sizeof port_text, "%d", port);
 
-    struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *result;
-    if (getaddrinfo(host, port_text, &hints, &result)) {
-        fprintf(stderr, "http: cannot resolve %s\n", host);
-        exit(1);
-    }
-    WindSocket fd = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-    if (fd == WIND_INVALID_SOCKET || connect(fd, result->ai_addr, result->ai_addrlen)) {
-        fprintf(stderr, "http: cannot connect %s:%d\n", host, port);
-        exit(1);
-    }
-    freeaddrinfo(result);
+    WindSocket fd = connect_socket(host, port_text);
+    WIND_CLEANUP(socket_guard, _wh_close_socket, &fd);
 
     WindTextBuffer rq = {0}, rs = {0};
     wind_text_append(&rq, method);
@@ -89,7 +123,7 @@ static char *request(const char *method, const char *url, const char *body) {
     SocketCount count;
     while ((count = socket_read(fd, buf, sizeof buf)) > 0)
         for (SocketCount i = 0; i < count; i++) wind_text_char(&rs, buf[i]);
-    socket_close(fd);
+    wind_cleanup_leave(&socket_guard);
     wind_text_char(&rs, '\0');
     const char *separator = strstr(rs.p, "\r\n\r\n");
     return wstr_dup(separator ? separator + 4 : rs.p);
@@ -101,25 +135,26 @@ char *_wh_post(const char *url, const char *body) { return request("POST", url, 
 WindSocket _wh_listen(int port) {
     socket_init();
     WindSocket server = socket(AF_INET, SOCK_STREAM, 0);
-    if (server == WIND_INVALID_SOCKET) { perror("socket"); exit(1); }
+    if (server == WIND_INVALID_SOCKET) _wt_throw("http.serve: cannot open socket");
+    WIND_MC_OPEN("socket", server);
+    WIND_CLEANUP(server_guard, _wh_close_socket, &server);
     int yes = 1;
     setsockopt(server, SOL_SOCKET, SO_REUSEADDR, (char *)&yes, sizeof yes);
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = INADDR_ANY;
     addr.sin_port = htons((unsigned short)port);
-    if (bind(server, (struct sockaddr *)&addr, sizeof addr) < 0) {
-        fprintf(stderr, "http.serve: cannot bind port %d\n", port);
-        exit(1);
-    }
-    if (listen(server, 16) < 0) { perror("listen"); exit(1); }
+    if (bind(server, (struct sockaddr *)&addr, sizeof addr) < 0) _wt_throw("http.serve: cannot bind port");
+    if (listen(server, 16) < 0) _wt_throw("http.serve: cannot listen");
     fprintf(stderr, "http.serve: listening on port %d\n", port);
+    wind_cleanup_disarm(&server_guard);
     return server;
 }
 
 WindSocket _wh_accept(WindSocket server, char *path, size_t cap) {
     WindSocket client = accept(server, NULL, NULL);
     if (client == WIND_INVALID_SOCKET) return WIND_INVALID_SOCKET;
+    WIND_MC_OPEN("socket", client);
     char request_line[8192];
     SocketCount n = socket_read(client, request_line, sizeof request_line - 1);
     if (n < 0) n = 0;
@@ -139,6 +174,5 @@ void _wh_respond(WindSocket client, const char *body) {
     size_t len = strlen(body);
     int n = snprintf(header, sizeof header, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
                      "Content-Length: %zu\r\nConnection: close\r\n\r\n", len);
-    if (socket_write(client, header, (size_t)n) >= 0) write_all(client, body, len);
-    socket_close(client);
+    if (n > 0 && (size_t)n < sizeof header && write_all(client, header, (size_t)n)) write_all(client, body, len);
 }

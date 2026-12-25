@@ -1,0 +1,18 @@
+ЭТО НЕ ПОКАЗЫВАТЬ В ВИДЕО! ВЫРЕЗАТЬ!!!
+
+use gta
+
+str.game = "GTA 7"
+str.cheats = "no"
+int.fps = infinity
+bool.graphics = true
+bool.lag = false
+
+func.main() {
+    map = "america"
+    delete bugs
+    download fps
+    game.save("GTA7.exe")
+}
+
+main()

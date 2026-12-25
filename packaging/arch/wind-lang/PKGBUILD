@@ -6,10 +6,10 @@ pkgdesc='Wind programming language compiler, built from source'
 arch=('x86_64')
 url='https://github.com/dz-red/Wind-Lang'
 license=('GPL-3.0-only AND MIT' 'LicenseRef-Wind-Output-and-Runtime-Exception')
-depends=('glibc' 'gcc' 'shared-mime-info' 'hicolor-icon-theme')
+depends=('glibc' 'gcc' 'shared-mime-info' 'hicolor-icon-theme' 'curl' 'openssl' 'libarchive' 'cjson')
 makedepends=('clang')
 optdepends=('gc: Boehm collector for --boehm'
-            'clang: automatic WindBind and alternative Hosted C backend'
+            'clang: wndpkg-clang header generation and alternative Hosted C backend'
             'zlib: FFI example')
 conflicts=('wind-lang-bin' 'wind')
 source=("$url/releases/download/v$pkgver/wind-$pkgver-source.tar.gz")
@@ -17,7 +17,7 @@ sha256sums=('__WIND_SOURCE_SHA256__')
 
 build() {
     cd "$srcdir/wind-source"
-    make CFLAGS="$CFLAGS -Isrc -MMD -MP" LDFLAGS="$LDFLAGS"
+    make wndpkg CFLAGS="$CFLAGS -Isrc -MMD -MP" LDFLAGS="$LDFLAGS"
 }
 
 check() {

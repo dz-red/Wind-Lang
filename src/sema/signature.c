@@ -10,7 +10,7 @@
 
 static int member_function(const Stmt *f) { return f->as.func.owner_type != WT_UNKNOWN; }
 
-static int member_candidate(const Program *p, WindCallableName key, const Stmt *f) {
+static int member_candidate(const Program *p, WindCallableName key, WindNameRange range, const Stmt *f) {
     if (f->kind != ST_FUNC || !member_function(f)) return 0;
     TypeId owner = f->as.func.owner_type;
     if (!key.name) return f->as.func.constructor && owner == key.owner;
@@ -18,8 +18,8 @@ static int member_candidate(const Program *p, WindCallableName key, const Stmt *
         !!(f->as.func.flags & WIND_STATIC) != key.static_member) return 0;
     for (const WindStruct *s = wind_nominal_by_id(p, key.owner); s; s = wind_nominal_by_id(p, s->base)) {
         if (s->id == owner) return 1;
-        for (int i = 0; i < p->body.n; i++) {
-            const Stmt *g = p->body.items[i];
+        for (int i = range.begin; i < range.end; i++) {
+            const Stmt *g = p->body.items[p->function_names.items[i].ordinal];
             if (g->kind == ST_FUNC && g->as.func.owner_type == s->id && !g->as.func.constructor &&
                 !strcmp(g->as.func.name, key.name) && wind_same_parameters(f, g)) return 0;
         }
@@ -33,9 +33,12 @@ static int family(const Program *p, unsigned module, const Stmt *scope, WindCall
     const char *name = key.name;
     if (key.owner != WT_UNKNOWN) {
         int count = 0;
-        for (int i = 0; i < p->body.n; i++) {
-            const Stmt *f = p->body.items[i];
-            if (!member_candidate(p, key, f)) continue;
+        const WindStruct *owner = name ? NULL : wind_nominal_by_id(p, key.owner);
+        if (!name && !owner) return 0;
+        WindNameRange range = wind_name_range(&p->function_names, NULL, 0, name ? name : owner->name);
+        for (int i = range.begin; i < range.end; i++) {
+            const Stmt *f = p->body.items[p->function_names.items[i].ordinal];
+            if (!member_candidate(p, key, range, f)) continue;
             if (count < capacity) result[count] = f;
             count++;
         }
@@ -52,10 +55,10 @@ static int family(const Program *p, unsigned module, const Stmt *scope, WindCall
         if (end) {
             int count = 0;
             size_t len = (size_t)(end - ns + 1);
-            for (int i = 0; i < p->body.n; i++) {
-                const Stmt *f = p->body.items[i];
-                if (f->kind != ST_FUNC || member_function(f) || f->as.func.hosted_module != module || strncmp(f->as.func.name, ns, len) ||
-                    strcmp(f->as.func.name + len, name)) continue;
+            WindNameRange range = wind_name_range(&p->function_names, ns, len, name);
+            for (int i = range.begin; i < range.end; i++) {
+                const Stmt *f = p->body.items[p->function_names.items[i].ordinal];
+                if (member_function(f) || f->as.func.hosted_module != module) continue;
                 if (count < capacity) result[count] = f;
                 count++;
             }
@@ -63,10 +66,11 @@ static int family(const Program *p, unsigned module, const Stmt *scope, WindCall
         }
     }
     int count = 0;
-    for (int i = 0; i < p->body.n; i++) {
-        const Stmt *f = p->body.items[i];
-        if (f->kind != ST_FUNC || member_function(f) || strcmp(f->as.func.name, name)) continue;
-        if (alias ? f->as.func.hosted_module != owner : !(f->as.func.hosted_visible & (UINT64_C(1) << module))) continue;
+    WindNameRange range = wind_name_range(&p->function_names, NULL, 0, name);
+    for (int i = range.begin; i < range.end; i++) {
+        const Stmt *f = p->body.items[p->function_names.items[i].ordinal];
+        if (member_function(f)) continue;
+        if (alias ? f->as.func.hosted_module != owner : !wind_visibility_has(f->as.func.hosted_visible, module)) continue;
         if (count < capacity) result[count] = f;
         count++;
     }
@@ -90,26 +94,35 @@ int wind_check_function_names(const Program *p, WindDiagnostics *diags, int host
         const Stmt *f = p->body.items[i];
         if (f->kind != ST_FUNC) continue;
         const char *name = f->as.func.name;
-        for (int j = 0; j < i; j++) {
+        const char *dot = f->as.func.constructor ? NULL : strchr(name, '.');
+        WindNameRange range = dot ? wind_name_range(&p->function_names, name, (size_t)(dot - name + 1), NULL) :
+            wind_name_range(&p->function_names, NULL, 0, f->as.func.constructor ? f->as.func.member_owner : name);
+        int earliest = i;
+        char message[256];
+        for (int k = range.begin; k < range.end; k++) {
+            int j = p->function_names.items[k].ordinal;
+            if (j >= earliest) continue;
             const Stmt *g = p->body.items[j];
             if (g->kind != ST_FUNC || f->as.func.owner_type != g->as.func.owner_type) continue;
             int same_unit = f->as.func.hosted_module == g->as.func.hosted_module;
-            int visible = (f->as.func.hosted_visible & g->as.func.hosted_visible) != 0;
-            char msg[256];
+            int visible = wind_visibility_intersects(f->as.func.hosted_visible, g->as.func.hosted_visible);
             if (f->as.func.constructor != g->as.func.constructor) continue;
             if (f->as.func.constructor || !strcmp(name, g->as.func.name)) {
                 if (same_unit ? !wind_same_parameters(f, g) : (!visible && !member_function(f))) continue;
-                snprintf(msg, sizeof msg, same_unit ? "duplicate function name `%.140s` with the same parameter types" :
+                snprintf(message, sizeof message, same_unit ? "duplicate function name `%.140s` with the same parameter types" :
                          "name conflict: function `%.140s` is visible from multiple modules", name);
             } else {
                 const char *end = strchr(name, '.'), *other = strchr(g->as.func.name, '.');
                 if (same_unit || !visible || !end || !other || end - name != other - g->as.func.name ||
                     strncmp(name, g->as.func.name, (size_t)(end - name))) continue;
-                snprintf(msg, sizeof msg, "name conflict: namespace `%.*s` is visible from multiple modules",
+                snprintf(message, sizeof message, "name conflict: namespace `%.*s` is visible from multiple modules",
                          (int)(end - name) > 140 ? 140 : (int)(end - name), name);
             }
+            earliest = j;
+        }
+        if (earliest != i) {
             wind_diag_emit(diags, &(WindDiagnostic){.code = hosted ? WD_CODEGEN : WD_TARGET_TYPE, .source = f->source,
-                .primary = hosted ? (WindRange){.line = f->line, .col = f->col} : f->as.func.name_range, .message = msg});
+                .primary = hosted ? (WindRange){.line = f->line, .col = f->col} : f->as.func.name_range, .message = message});
             return 0;
         }
     }
@@ -258,20 +271,33 @@ static int better(const Program *p, const Stmt *a, const Stmt *b, const WindOver
     return strict;
 }
 
-static const Stmt *wind_select_overload(const Stmt *const *family, int count,
+static const Stmt *wind_select_overload(const Stmt **family, int count,
                                  const WindOverloadArg *args, int nargs,
                                  const Program *program, int *ambiguous) {
-    const Stmt *winner = NULL;
     *ambiguous = 0;
+    int nviable = 0;
+    const Stmt *winner = NULL;
+    int winner_index = -1;
+    /* better() is strict Pareto dominance over the ranks of argument leaves.
+       A unique undominated candidate must dominate every other viable one. */
     for (int i = 0; i < count; i++) {
-        if (!viable(program, family[i], args, nargs)) continue;
-        int dominated = 0;
-        for (int j = 0; j < count && !dominated; j++)
-            if (i != j && viable(program, family[j], args, nargs))
-                dominated = better(program, family[j], family[i], args, nargs);
-        if (dominated) continue;
-        if (winner) { *ambiguous = 1; return NULL; }
-        winner = family[i];
+        const Stmt *candidate = family[i];
+        if (!viable(program, candidate, args, nargs)) continue;
+        family[nviable] = candidate;
+        if (!winner || better(program, candidate, winner, args, nargs)) {
+            winner = candidate;
+            winner_index = nviable;
+        }
+        nviable++;
+    }
+    if (!winner) return NULL;
+    /* A first pass alone cannot distinguish incomparable overloads. */
+    for (int i = 0; i < nviable; i++) {
+        if (i == winner_index) continue;
+        if (!better(program, winner, family[i], args, nargs)) {
+            *ambiguous = 1;
+            return NULL;
+        }
     }
     return winner;
 }

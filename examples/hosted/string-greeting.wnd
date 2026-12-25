@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MIT
 
 func.greet(str.name) -> str {
-    return "Привет, " + name + "!"
+    console.print(name)
+    console.print(name.len)
+    return "Привет, ${name}!"
 }
 
-str.message = greet("Wind")
-terminal.paste -> message // Присваивание чужих значений допускается //
-message = "Длина сообщения: ${message.len} байт" // .len считает байты //
-terminal.paste -> message
+str.name = console.input("Ввод: ")
+console.print(name.len)
+
+str.result = greet(name)
+console.print(result)
+console.print(result.len)
+console.print(name.len)

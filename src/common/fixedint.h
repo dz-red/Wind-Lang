@@ -57,11 +57,11 @@ static inline void wind_emit_checked_int(FILE *out, int hosted) {
           "    case '*': if (!__builtin_mul_overflow(a, b, &result)) return result; break;\n", out);
     if (hosted)
         fputs("    case '/': case '%':\n"
-              "        if (!b) { fputs(\"Wind: integer division by zero\\n\", stderr); exit(EXIT_FAILURE); }\n"
+              "        if (!b) _wt_throw(\"integer division by zero\");\n"
               "        if (a != INT32_MIN || b != -1) return op == '/' ? a / b : a % b;\n"
               "        break;\n", out);
     fputs("    }\n", out);
-    fputs(hosted ? "    fputs(\"Wind: integer overflow\\n\", stderr); exit(EXIT_FAILURE);\n"
+    fputs(hosted ? "    _wt_throw(\"integer overflow\");\n"
                  : "    __builtin_trap();\n", out);
     fputs("}\n\n", out);
 }
@@ -69,7 +69,7 @@ static inline void wind_emit_checked_int(FILE *out, int hosted) {
 static inline void wind_emit_range_bound(FILE *out, int hosted) {
     fputs("static inline __attribute__((unused)) int _wind_range_bound(long long x) {\n"
           "    if (x >= (-__INT_MAX__ - 1LL) && x <= __INT_MAX__) return (int)x;\n", out);
-    fputs(hosted ? "    fputs(\"Wind: range bound does not fit in int\\n\", stderr); exit(EXIT_FAILURE);\n"
+    fputs(hosted ? "    _wt_throw(\"range bound does not fit in int\");\n"
                  : "    __builtin_trap();\n", out);
     fputs("}\n\n", out);
 }

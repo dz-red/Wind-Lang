@@ -10,8 +10,12 @@ pkgbase = wind-lang-bin
 	depends = gcc
 	depends = shared-mime-info
 	depends = hicolor-icon-theme
+	depends = curl
+	depends = openssl
+	depends = libarchive
+	depends = cjson
 	optdepends = gc: Boehm collector for --boehm
-	optdepends = clang: automatic WindBind and alternative Hosted C backend
+	optdepends = clang: wndpkg-clang header generation and alternative Hosted C backend
 	optdepends = zlib: FFI example
 	provides = wind-lang=3.0.0
 	conflicts = wind-lang

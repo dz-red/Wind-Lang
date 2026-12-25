@@ -25,17 +25,22 @@ def digest(path, algorithm):
 
 sha = digest(source, 'sha256')
 with tarfile.open(binary) as tar, NamedTemporaryFile() as temp:
-    member = tar.getmember('./bin/wind')
-    if not member.isfile():
-        raise SystemExit('missing Linux executable')
-    with tar.extractfile(member) as elf:
-        shutil.copyfileobj(elf, temp)
-    temp.flush()
-    info = subprocess.check_output(['readelf', '--version-info', temp.name], text=True,
-                                   env=dict(os.environ, LC_ALL='C'))
-versions = re.findall(r'Name: GLIBC_(\d+(?:\.\d+)+)\b', info)
-if not versions:
-    raise SystemExit('cannot determine the Linux executable’s glibc requirement')
+    versions = []
+    for name in ('wind', 'wndpkg', 'wndpkg-clang'):
+        member = tar.getmember('./bin/' + name)
+        if not member.isfile():
+            raise SystemExit('missing Linux executable: ' + name)
+        temp.seek(0)
+        temp.truncate()
+        with tar.extractfile(member) as elf:
+            shutil.copyfileobj(elf, temp)
+        temp.flush()
+        info = subprocess.check_output(['readelf', '--version-info', temp.name], text=True,
+                                       env=dict(os.environ, LC_ALL='C'))
+        required = re.findall(r'Name: GLIBC_(\d+(?:\.\d+)+)\b', info)
+        if not required:
+            raise SystemExit('cannot determine glibc requirement: ' + name)
+        versions.extend(required)
 values = {'__WIND_SOURCE_SHA256__': sha.hexdigest(),
           '__WIND_SOURCE_SHA512__': digest(source, 'sha512').hexdigest(),
           '__WIND_SOURCE_SRI__': 'sha256-' + base64.b64encode(sha.digest()).decode(),

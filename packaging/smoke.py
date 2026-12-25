@@ -27,7 +27,7 @@ with TemporaryDirectory(prefix="wind work ") as temp, chdir(temp):
     source = "проба with spaces.wnd"
     Path(source).write_text('''file.write("данные file.txt", "Wind")
 file.append("данные file.txt", "!")
-terminal.paste -> file.read("данные file.txt")
+console.print(file.read("данные file.txt"))
 ''', encoding="utf-8")
     assert run("--version").stdout.strip() == f"Wind {version}"
     assert "Usage:" in run("--help").stdout
@@ -39,7 +39,7 @@ terminal.paste -> file.read("данные file.txt")
     run("check", "--cc=wind-no-such-compiler", source)
     for mode in ("check", "--check"):
         check = run(mode, "--stdin", "--diag-json", source, expected=1,
-                    source="terminal.paste 42\n")
+                    source="console.print(42\n")
         diagnostic, = map(json.loads, check.stderr.splitlines())
         assert not check.stdout and diagnostic["code"] == "W1002" and diagnostic["file"] == source
     assert not Path(app).exists() and not Path("output_ast.c").exists()
@@ -55,12 +55,32 @@ class.Box : Measure {
     func.get() -> int { return self.n }
 }
 Measure.box = Box(42)
-terminal.paste -> box.get()
+console.print(box.get())
+''', encoding="utf-8")
+    Path("seed.wnd").write_text('''global int.digit = 1
+func.mark(int.next) -> int {
+    digit = digit * 10 + next
+    return digit
+}
+''', encoding="utf-8")
+    for arm, digit in (("left", 2), ("right", 3)):
+        Path(f"{arm}.wnd").write_text(f"use seed as s\nglobal int.value = s.mark({digit})\n", encoding="utf-8")
+    leaves = [f"leaf{i}" for i in range(20)]
+    for leaf in leaves:
+        Path(f"{leaf}.wnd").write_text("// No declarations\n", encoding="utf-8")
+    imports = "use left as l\n" + "".join(f"use {leaf}\n" for leaf in leaves)
+    Path("order.wnd").write_text(imports + '''use right as r
+use seed as s
+global int.last = s.mark(4)
+console.print(l.value)
+console.print(r.value)
+console.print(last)
 ''', encoding="utf-8")
     for gc in modes:
         Path("output_ast.c").unlink(missing_ok=True)
         assert run("run", f"--cc={cc}", gc, source).stdout.strip() == "Wind!"
         assert run("run", f"--cc={cc}", gc, "objects.wnd").stdout.strip() == "42"
+        assert run("run", f"--cc={cc}", gc, "order.wnd").stdout.splitlines() == ["12", "123", "1234"]
         assert not Path("output_ast.c").exists()
     manifest.write_text(f"# tests\n{source}\n", encoding="utf-8")
     assert "1 passed, 0 failed" in run("test").stderr
@@ -72,40 +92,11 @@ terminal.paste -> box.get()
     assert "Wind-Output-and-Runtime-Exception.txt" in Path("output_ast.c").read_text(encoding="utf-8")
     assert run("-s", f"--cc={cc}", source).stdout.strip() == "Wind!"
 
-    Path("bindings").mkdir()
-    Path("bindings/fixture.windbind").write_text(
-        'header <stdlib.h>\nlink "m"\nfunc stop(int.code) -> void = exit\n', encoding="utf-8")
-    Path("exit.wnd").write_text("c.import <fixture>\nfixture.stop(23)\n", encoding="utf-8")
+    Path("exit.wnd").write_text("return 23\n", encoding="utf-8")
     for gc in modes:
         run("run", f"--cc={cc}", gc, "exit.wnd", expected=23)
     manifest.write_text(f"exit.wnd\n{source}\n", encoding="utf-8")
     assert "1 passed, 1 failed" in run("test", expected=1).stderr
-
-    flags = ["-shared", "-fPIC", "-o", "libwindprobe.so"]
-    if windows:
-        flags = ["-shared", "-o", "windprobe.dll", "-Wl,--out-implib,libwindprobe.dll.a"]
-    elif sys.platform == "darwin":
-        dylib = Path("libwindprobe.dylib").resolve()
-        flags = ["-dynamiclib", "-Xlinker", "-install_name", "-Xlinker", str(dylib), "-o", str(dylib)]
-    Path("windprobe.h").write_text("int wind_probe(int);\n", encoding="utf-8")
-    Path("windprobe.c").write_text("int wind_probe(int value) { return value + 1; }\n", encoding="utf-8")
-    subprocess.run([cc, *flags, "windprobe.c"], check=True)
-    Path("bindings/windprobe.windbind").write_text(
-        'header <windprobe.h>\nlink "windprobe"\nfunc probe(int.value) -> int = wind_probe\n', encoding="utf-8")
-    Path("shared.wnd").write_text("c.import <windprobe>\nterminal.paste -> windprobe.probe(41)\n", encoding="utf-8")
-    native_env = os.environ.copy()
-    work = str(Path.cwd())
-    for key in ("CPATH", "LIBRARY_PATH", "PATH" if windows else "LD_LIBRARY_PATH"):
-        os.environ[key] = work + (os.pathsep + native_env[key] if native_env.get(key) else "")
-    try:
-        for gc in modes:
-            assert run("run", f"--cc={cc}", gc, "shared.wnd").stdout.strip() == "42"
-    finally:
-        for key in ("CPATH", "LIBRARY_PATH", "PATH" if windows else "LD_LIBRARY_PATH"):
-            if key in native_env:
-                os.environ[key] = native_env[key]
-            else:
-                os.environ.pop(key)
 
     helper = Path("compiler with spaces" + (".exe" if windows else "")).resolve()
     Path("argv_probe.c").write_text(r'''

@@ -20,19 +20,18 @@ void wind_emit_hosted_flow(FILE *o, const HostedFlow *flow, const Stmt *s, int d
                 fputs(i == 0 ? "if (!!(" : "else if (!!(", o);
                 flow->expression(o, s->as.iff.clauses[i].cond);
                 fputs(")) {\n", o);
-                flow->body(o, &s->as.iff.clauses[i].body, depth + 1, NULL);
+                flow->body(o, &s->as.iff.clauses[i].body, depth + 1, 0);
                 indent(o, depth); fputs("}\n", o);
             }
             if (s->as.iff.has_else) {
                 indent(o, depth); fputs("else {\n", o);
-                flow->body(o, &s->as.iff.else_b, depth + 1, NULL);
+                flow->body(o, &s->as.iff.else_b, depth + 1, 0);
                 indent(o, depth); fputs("}\n", o);
             }
             return;
         case ST_WHILE:
             indent(o, depth); fputs("while (!!(", o);
             flow->expression(o, s->as.whilel.cond); fputs(")) {\n", o);
-            checkpoint(o, flow, s->as.whilel.cond, depth + 1);
             body = &s->as.whilel.body;
             break;
         case ST_REPEAT: {
@@ -69,6 +68,10 @@ void wind_emit_hosted_flow(FILE *o, const HostedFlow *flow, const Stmt *s, int d
         }
         default: return;
     }
-    flow->body(o, body, depth + 1, NULL);
+    if (flow->wgc) {
+        indent(o, depth + 1);
+        fputs("WIND_CHECKPOINT();\n", o);
+    }
+    flow->body(o, body, depth + 1, s->kind == ST_FOR ? s->symbol : 0);
     indent(o, depth); fputs("}\n", o);
 }

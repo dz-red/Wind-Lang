@@ -7,17 +7,17 @@
 #include "modules/modules.h"
 
 static int find(const Program *p, const char *name, const WindSource *source) {
-    unsigned owner = 0;
-    for (unsigned i = 1; i < 64; i++) if (p->module_sources[i] && p->module_sources[i] == source) owner = i;
+    unsigned owner = wind_module_for_source(p, source);
     char renamed[1024];
     unsigned target;
     int alias = wind_expand_alias(p, owner, name, renamed, sizeof renamed, &target);
     if (alias < 0) return -1;
     if (alias) name = renamed;
-    for (int i = 0; i < p->nstructures; i++) {
+    WindNameRange range = wind_name_range(&p->nominal_names, NULL, 0, name);
+    for (int j = range.begin; j < range.end; j++) {
+        int i = p->nominal_names.items[j].ordinal;
         const WindStruct *s = &p->structures[i];
-        if (strcmp(s->name, name)) continue;
-        if (alias ? s->module == target : !s->visible || (s->visible & (UINT64_C(1) << owner))) return i;
+        if (alias ? s->module == target : !s->visible || wind_visibility_has(s->visible, owner)) return i;
     }
     return -1;
 }
@@ -276,6 +276,20 @@ static int visit(Program *p, WindDiagnostics *diags, unsigned char *color, int i
 }
 
 int wind_register_nominals(Program *p, WindDiagnostics *diags, int hosted) {
+    p->nominal_names.items = wind_name_entries(p->nstructures);
+    p->nominal_names.count = p->nstructures;
+    for (int i = 0; i < p->nstructures; i++)
+        p->nominal_names.items[i] = (WindNameEntry){p->structures[i].name, i};
+    wind_name_sort(&p->nominal_names);
+    int functions = 0;
+    for (int i = 0; i < p->body.n; i++) functions += p->body.items[i]->kind == ST_FUNC;
+    p->function_names.items = wind_name_entries(functions);
+    for (int i = 0; i < p->body.n; i++) {
+        const Stmt *f = p->body.items[i];
+        if (f->kind == ST_FUNC) p->function_names.items[p->function_names.count++] =
+            (WindNameEntry){f->as.func.constructor ? f->as.func.member_owner : f->as.func.name, i};
+    }
+    wind_name_sort(&p->function_names);
     for (int i = 0; i < p->nstructures; i++) {
         WindStruct *s = &p->structures[i];
         if (wind_builtin_type((TypeSyntax){.spelling = s->name}) != WT_UNKNOWN)
@@ -283,18 +297,24 @@ int wind_register_nominals(Program *p, WindDiagnostics *diags, int hosted) {
         size_t root = strcspn(s->name, ".");
         for (int j = 0; j < p->naliases; j++) {
             const ModuleAlias *a = &p->aliases[j];
-            if ((s->visible & (UINT64_C(1) << a->owner)) && strlen(a->name) == root &&
+            if (wind_visibility_has(s->visible, a->owner) && strlen(a->name) == root &&
                 !strncmp(a->name, s->name, root))
                 return error(diags, s, s->range, "type path conflicts with an import alias");
         }
-        for (int j = 0; j < i; j++)
-            if (!strcmp(s->name, p->structures[j].name) &&
-                (s->module == p->structures[j].module || (s->visible & p->structures[j].visible)))
+        WindNameRange types = wind_name_range(&p->nominal_names, NULL, 0, s->name);
+        for (int k = types.begin; k < types.end; k++) {
+            int j = p->nominal_names.items[k].ordinal;
+            if (j >= i) break;
+            if (s->module == p->structures[j].module || wind_visibility_intersects(s->visible, p->structures[j].visible))
                 return error(diags, s, s->range, "duplicate or reserved type name");
-        for (int j = 0; j < p->body.n; j++)
-            if (p->body.items[j]->kind == ST_FUNC && !p->body.items[j]->as.func.member_owner && !strcmp(p->body.items[j]->as.func.name, s->name) &&
-                (s->module == p->body.items[j]->as.func.hosted_module || (s->visible & p->body.items[j]->as.func.hosted_visible)))
+        }
+        WindNameRange family = wind_name_range(&p->function_names, NULL, 0, s->name);
+        for (int k = family.begin; k < family.end; k++) {
+            const Stmt *f = p->body.items[p->function_names.items[k].ordinal];
+            if (!f->as.func.member_owner &&
+                (s->module == f->as.func.hosted_module || wind_visibility_intersects(s->visible, f->as.func.hosted_visible)))
                 return error(diags, s, s->range, "structure name conflicts with a function");
+        }
         WindTypeKind shape = s->kind == WIND_NOMINAL_STRUCT ? WIND_TYPE_STRUCT :
             s->kind == WIND_NOMINAL_CLASS ? WIND_TYPE_CLASS : WIND_TYPE_INTERFACE;
         s->id = wind_intern_type(&p->type_table, (WindTypeShape){.kind = shape, .declaration = s});

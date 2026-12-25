@@ -6,10 +6,4 @@
     <sub-class-of type="text/plain"/>
     <glob pattern="*.wnd"/>
   </mime-type>
-  <mime-type type="text/x-windbind">
-    <comment>WindBind bindings</comment>
-    <comment xml:lang="ru">Файл привязок WindBind</comment>
-    <sub-class-of type="text/plain"/>
-    <glob pattern="*.windbind"/>
-  </mime-type>
 </mime-info>

@@ -8,8 +8,6 @@
 
 enum { WIND_C_MAX_PARAMS = 16 };
 
-typedef struct WindCHeader WindCHeader;
-typedef struct WindCOwnership WindCOwnership;
 typedef struct WindCResource WindCResource;
 typedef struct WindCSubscription WindCSubscription;
 
@@ -36,7 +34,6 @@ typedef struct {
 
 struct WindCSubscription {
     char *start, *stop;
-    int validated;
     WindCCallback callback;
     WindCSubscription *next;
 };
@@ -50,6 +47,7 @@ typedef struct {
     const char *name, *symbol;
     TokenKind result;
     int copy_string;
+    int private_member;
     int nargs;
     TokenKind args[WIND_C_MAX_PARAMS];
     unsigned char buffer_lengths[WIND_C_MAX_PARAMS];
@@ -64,16 +62,16 @@ typedef struct {
 } WindCFunction;
 
 typedef struct {
-    const char *name, *header, *library;
+    const char *name;
     const char *runtime_header, *runtime_source;
     const WindCFunction *functions;
     const WindSource *source;
-    WindRange header_range, library_range;
-    int auto_header;
-    WindCHeader *parsed_header;
-    WindCOwnership *ownership;
     WindCResource *resources;
     WindCSubscription *subscriptions;
+    WindCRecord *records;
+    int nrecords, nlinks;
+    char **links;
+    char (*digests)[65];
 } WindCModule;
 
 const WindCFunction *wind_c_function(const WindCModule *module, const char *name);
@@ -81,10 +79,6 @@ TokenKind wind_c_buffer_element(TokenKind type);
 int wind_c_byte_buffer(TokenKind type);
 int wind_c_has_callbacks(const WindCModule *module);
 const char *wind_c_resource_name(const WindCResource *resource);
-const WindCFunction *wind_c_resolve(const WindCModule *module, const char *name,
-                                   WindDiagnostics *diags, const WindSource *source, WindRange range);
-const WindCModule *wind_c_load(const char *name, const WindSource *entry,
-                               const WindSource *source, WindRange range, WindDiagnostics *diags);
 void wind_c_free(const WindCModule *module);
 void wind_c_emit_header(FILE *out, const WindCModule *module, int import_index);
 void wind_c_emit_checks(FILE *out, const WindCModule *module, int import_index);

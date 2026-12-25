@@ -1,0 +1,21 @@
+schema=2
+[package]
+name="fetchnative"
+type="native"
+
+[build]
+system="make"
+output="libwindfetch_native.a"
+
+[native]
+schema=1
+mode="manual"
+headers=["windfetch_native.h"]
+functions=[
+  {name="packages", symbol="windfetch_packages", params=["const char*"], result="int", args=[{index=1,policy="borrow_cstr"}]},
+  {name="disk", symbol="windfetch_disk", params=["const char*"], result="const char*", result_policy="copy_cstr", args=[{index=1,policy="borrow_cstr"}]}
+]
+
+[[native.providers]]
+target="x86_64-linux-gnu"
+kind="source"

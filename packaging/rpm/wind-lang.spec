@@ -8,6 +8,8 @@ Source0:        %{url}/releases/download/v%{version}/wind-%{version}-source.tar.
 ExclusiveArch:  x86_64
 BuildRequires:  gcc
 BuildRequires:  make
+BuildRequires:  pkgconfig(libcurl) pkgconfig(libcrypto) pkgconfig(libarchive) pkgconfig(libcjson)
+Suggests:       bubblewrap
 %if 0%{?suse_version}
 BuildRequires:  clang
 BuildRequires:  clang-devel
@@ -27,14 +29,14 @@ Requires:       hicolor-icon-theme
 %description
 Wind checks Wind source code and translates it to C. A system C compiler
 then emits native executables. The package includes the Hosted runtime,
-WGC, example C bindings and the Wind Output and Runtime Exception.
+WGC, wndpkg, its Linux header reader and the Wind Output and Runtime Exception.
 
 %prep
 printf '%%s  %%s\n' __WIND_SOURCE_SHA256__ '%{SOURCE0}' | sha256sum -c -
 %autosetup -n wind-source
 
 %build
-%make_build CFLAGS="%{optflags} -Isrc -MMD -MP" LDFLAGS="%{?build_ldflags}"
+%make_build wndpkg CFLAGS="%{optflags} -Isrc -MMD -MP" LDFLAGS="%{?build_ldflags}"
 
 %install
 %make_install PREFIX=%{_prefix} UPDATE_DESKTOP_CACHES=no
@@ -55,10 +57,12 @@ fi
 
 %files
 %{_bindir}/wind
+%{_bindir}/wndpkg
+%{_bindir}/wndpkg-clang
 %{_datadir}/wind/
 %{_docdir}/wind/
 %{_datadir}/mime/packages/wind-lang.xml
-%{_datadir}/icons/hicolor/*/mimetypes/text-x-wind*.png
+%{_datadir}/icons/hicolor/*/mimetypes/text-x-wind.png
 %dir %{_datadir}/licenses/wind
 %license %{_datadir}/licenses/wind/*
 

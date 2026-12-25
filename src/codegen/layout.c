@@ -20,7 +20,7 @@ static void object_header(FILE *out, const Program *p, const char *(*ctype)(Type
     }
     fputs("};\nstruct wind$object { const struct wind$dispatch *dispatch; };\n"
           "static inline __attribute__((unused)) void *wind$nonnull(void *p) { if (!p) { ", out);
-    fputs(hosted ? "fputs(\"Wind: null object reference\\n\", stderr); exit(EXIT_FAILURE);" : "__builtin_trap();", out);
+    fputs(hosted ? "_wt_throw(\"null object reference\");" : "__builtin_trap();", out);
     fputs(" } return p; }\n", out);
 }
 
@@ -121,7 +121,8 @@ void wind_emit_dispatch(FILE *out, const Program *p, const char *function_prefix
 }
 
 void wind_emit_object_call(FILE *out, const Expr *e, void (*expression)(FILE *, const Expr *),
-                           const char *(*ctype)(TypeId), const char *prefix) {
+                           const char *(*ctype)(TypeId), const char *prefix,
+                            void (*allocation_site)(FILE *, const Expr *), const char *storage) {
     WindCallPlan c = e->call_plan;
     int id = -1 - (int)c.target->as.func.owner_type;
     fputs("({ ", out);
@@ -135,7 +136,13 @@ void wind_emit_object_call(FILE *out, const Expr *e, void (*expression)(FILE *, 
         expression(out, e->as.call.args[i]);
         fputs("; ", out);
     }
-    if (c.form == WIND_CALL_OBJECT_NEW) fprintf(out, "void *wind$recv = wind$new%d(); ", id);
+    if (storage) {
+        fprintf(out, "void *wind$recv = wind$init%d(&%s); ", id, storage);
+    } else if (c.form == WIND_CALL_OBJECT_NEW) {
+        fprintf(out, "void *wind$recv = wind$new%d(", id);
+        if (allocation_site) allocation_site(out, e);
+        fputs("); ", out);
+    }
     if (c.form == WIND_CALL_DISPATCH)
         fprintf(out, "((struct wind$object *)wind$recv)->dispatch->wind$call%u(", c.dispatch);
     else fprintf(out, "%s%u(", prefix, c.target->symbol);

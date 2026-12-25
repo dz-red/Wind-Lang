@@ -4,6 +4,7 @@
   fetchurl,
   makeWrapper,
   coreutils,
+  curl, openssl, libarchive, cjson, llvmPackages,
 }:
 
 stdenv.mkDerivation (finalAttrs: {
@@ -16,7 +17,8 @@ stdenv.mkDerivation (finalAttrs: {
   };
 
   nativeBuildInputs = [ makeWrapper ];
-  makeFlags = [ "WIND_CLANG_INCLUDE=" "UPDATE_DESKTOP_CACHES=no" ];
+  buildInputs = [ curl openssl libarchive cjson llvmPackages.libclang ];
+  makeFlags = [ "UPDATE_DESKTOP_CACHES=no" ];
   enableParallelBuilding = true;
 
   preInstall = ''
@@ -32,7 +34,7 @@ stdenv.mkDerivation (finalAttrs: {
     work=$(mktemp -d)
     cd "$work"
     test "$("$out/bin/wind" --version)" = 'Wind ${finalAttrs.version}'
-    printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
+    printf 'console.print("Wind from Nix")\n' > smoke.wnd
     test "$(PATH=/nonexistent "$out/bin/wind" run --wgc smoke.wnd)" = 'Wind from Nix'
     runHook postInstallCheck
   '';

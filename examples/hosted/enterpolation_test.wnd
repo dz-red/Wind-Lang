@@ -1,0 +1,9 @@
+func.echo(str.s) -> str {
+    return s
+}
+
+func.join(str.a, str.b) -> str {
+    return a + b
+}
+
+console.print("START ${join("${echo("A{B}")}", "${join("C", "${echo("D")}")}")} END")

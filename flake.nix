@@ -15,7 +15,8 @@
             version = pkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
             src = self;
             nativeBuildInputs = [ pkgs.makeWrapper ];
-            makeFlags = [ "WIND_CLANG_INCLUDE=" "UPDATE_DESKTOP_CACHES=no" ];
+            buildInputs = with pkgs; [ curl openssl libarchive cjson llvmPackages.libclang ];
+            makeFlags = [ "UPDATE_DESKTOP_CACHES=no" ];
             enableParallelBuilding = true;
             preInstall = ''
               installFlagsArray+=("PREFIX=$out")
@@ -36,7 +37,7 @@
           hosted = pkgs.runCommand "wind-hosted-check" { } ''
             mkdir work
             cd work
-            printf 'terminal.paste -> "Wind from Nix"\n' > smoke.wnd
+            printf 'console.print("Wind from Nix")\n' > smoke.wnd
             wind=${self.packages.${system}.wind}/bin/wind
             test "$("$wind" check smoke.wnd)" = ""
             test "$("$wind" run --wgc smoke.wnd)" = 'Wind from Nix'

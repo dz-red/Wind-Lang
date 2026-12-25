@@ -9,7 +9,7 @@ test ! -L /usr/local
 while IFS= read -r name; do
     case "$name" in ''|/*|../*|*/../*|*/..) continue ;; esac
     case "$name" in
-        bin/wind|share/wind/*|share/doc/wind/*|share/licenses/wind/*)
+        bin/wind|bin/wndpkg|share/wind/*|share/doc/wind/*|share/licenses/wind/*)
             path=/usr/local/$name
             parent=$(dirname "$path")
             while test "$parent" != /usr/local; do
@@ -21,7 +21,7 @@ while IFS= read -r name; do
 done <<EOF
 $files
 EOF
-for dir in share/wind/examples/ffi/bindings share/wind/examples/ffi share/wind/examples share/wind/runtime share/wind share/doc/wind share/licenses/wind; do
+for dir in share/wind/examples/ffi/cmath share/wind/examples/ffi/zlib share/wind/examples/ffi/zlib-manual share/wind/examples/ffi share/wind/examples share/wind/runtime share/wind share/doc/wind share/licenses/wind; do
     rmdir "/usr/local/$dir" 2>/dev/null || :
 done
 pkgutil --forget "$receipt"

@@ -5,6 +5,7 @@
 
 #include "codegen/freestanding.h"
 #include "codegen/layout.h"
+#include "codegen/defer.h"
 #include "common/fixedint.h"
 #include "sema/nominal.h"
 
@@ -70,6 +71,50 @@ static void emit_operation(FILE *out, TypeId type, TokenKind op, const char *lef
 }
 
 static void emit_expr(FILE *out, const Expr *expr);
+
+static void mc_string(FILE *out, const char *text) {
+    if (!text) { fputs("0", out); return; }
+    fputc('"', out);
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        unsigned char c = *p++;
+        if (c < 128) { fprintf(out, "\\%03o", (unsigned)c); continue; }
+        unsigned n = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 : c >= 0xf0 && c <= 0xf4 ? 3 : 0;
+        if ((c == 0xe0 && *p < 0xa0) || (c == 0xed && *p > 0x9f) ||
+            (c == 0xf0 && *p < 0x90) || (c == 0xf4 && *p > 0x8f)) n = 0;
+        unsigned i = 0;
+        while (i < n && (p[i] & 0xc0) == 0x80) ++i;
+        if (!n || i != n) fputs("\\357\\277\\275", out);
+        else {
+            fprintf(out, "\\%03o", (unsigned)c);
+            for (i = 0; i < n; ++i) fprintf(out, "\\%03o", (unsigned)*p++);
+        }
+    }
+    fputc('"', out);
+}
+
+static void mc_site(FILE *out, const WindSource *source, int line, int col) {
+    if (!source && cg_function) source = cg_function->source;
+    /* Строковые литералы Clang иначе попадают в секцию слияния .rodata.str1.1. */
+    const char *file = source ? source->path : NULL;
+    const char *func = cg_function ? cg_function->as.func.name : NULL;
+    fputs("({ ", out);
+    if (file) {
+        fputs("static const char wind$file[] __attribute__((section(\".rodata\"), aligned(1))) = ", out);
+        mc_string(out, file);
+        fputs("; ", out);
+    }
+    if (func) {
+        fputs("static const char wind$func[] __attribute__((section(\".rodata\"), aligned(1))) = ", out);
+        mc_string(out, func);
+        fputs("; ", out);
+    }
+    fprintf(out, "WIND_FS_MC_SITE(%s, %s, %d, %d); })", file ? "wind$file" : "0",
+            func ? "wind$func" : "0", line > 0 ? line : 0, col > 0 ? col : 0);
+}
+
+static void mc_expr(FILE *out, const Expr *e) { mc_site(out, NULL, e->line, e->col); }
+static void mc_stmt(FILE *out, const Stmt *s) { mc_site(out, s->source, s->line, s->col); }
 
 static void emit_raw_expr(FILE *out, const Expr *expr) {
     if (expr->null_literal) { fputs("((void *)0)", out); return; }
@@ -160,13 +205,18 @@ static void emit_raw_expr(FILE *out, const Expr *expr) {
         case EX_CALL:
             if (expr->call_plan.form == WIND_CALL_OBJECT || expr->call_plan.form == WIND_CALL_SUPER ||
                 expr->call_plan.form == WIND_CALL_DISPATCH || expr->call_plan.form == WIND_CALL_OBJECT_NEW) {
-                wind_emit_object_call(out, expr, emit_expr, scalar_c_type, "wind_f_");
+                 wind_emit_object_call(out, expr, emit_expr, scalar_c_type, "wind_f_",
+                                        cg_program->freestanding_memcheck ? mc_expr : NULL, NULL);
                 break;
             }
             if (expr->call_plan.form == WIND_CALL_RELEASE) {
                 const Expr *arg = expr->as.call.args[0];
                 fputs(arg->resolved_type == WT_NULL ? "(void)(" : "wind$release(", out);
-                emit_expr(out, arg);
+                 emit_expr(out, arg);
+                 if (cg_program->freestanding_memcheck && arg->resolved_type != WT_NULL) {
+                     fputs(", ", out);
+                     mc_expr(out, expr);
+                 }
                 fputc(')', out);
                 break;
             }
@@ -215,6 +265,7 @@ static void indent(FILE *out, int depth) {
 }
 
 static void emit_block(FILE *out, const Block *block, int depth);
+static WindDeferEmitter cg_defer;
 
 static void emit_stmt(FILE *out, const Stmt *stmt, int depth) {
     indent(out, depth);
@@ -222,13 +273,13 @@ static void emit_stmt(FILE *out, const Stmt *stmt, int depth) {
         case ST_VAR_DECL:
             if (cg_function && cg_function->as.func.object_receiver && cg_function->as.func.constructor &&
                 stmt == cg_function->as.func.body.items[0]) { fputs("\n", out); break; }
-            fprintf(out, "%s __attribute__((unused)) wind_v_%u",
-                    scalar_c_type(stmt->scalar_type), stmt->symbol);
+            fprintf(out, "%s __attribute__((unused)) wind_v_%u", scalar_c_type(stmt->scalar_type), stmt->symbol);
             if (stmt->as.decl.init) {
                 fputs(" = ", out);
                 emit_expr(out, stmt->as.decl.init);
-            }
+            } else if (wind_defer_extended_slot(&cg_defer, stmt->symbol)) fputs(" = {0}", out);
             fputs(";\n", out);
+            wind_emit_defer_extend(out, &cg_defer, stmt->symbol);
             break;
         case ST_ASSIGN: {
             const Expr *target = stmt->as.assign.target;
@@ -288,6 +339,7 @@ static void emit_stmt(FILE *out, const Stmt *stmt, int depth) {
                   "for (int wind_i = _wind_range_bound(wind_begin); wind_i < wind_limit; ++wind_i) {\n", out);
             indent(out, depth + 1);
             fprintf(out, "int __attribute__((unused)) wind_v_%u = wind_i;\n", stmt->symbol);
+            wind_emit_defer_extend(out, &cg_defer, stmt->symbol);
             for (int i = 0; i < stmt->as.forr.body.n; i++)
                 emit_stmt(out, stmt->as.forr.body.items[i], depth + 1);
             indent(out, depth);
@@ -308,15 +360,35 @@ static void emit_stmt(FILE *out, const Stmt *stmt, int depth) {
             break;
         case ST_BREAK: fputs("break;\n", out); break;
         case ST_CONTINUE: fputs("continue;\n", out); break;
+        case ST_DEFER: wind_emit_defer_registration(out, &cg_defer, stmt); break;
         default: abort();
     }
 }
 
+static void emit_block_items(FILE *out, const Block *block, int depth) {
+    for (int i = 0; i < block->n; i++) emit_stmt(out, block->items[i], depth);
+}
+
 static void emit_block(FILE *out, const Block *block, int depth) {
     fputs("{\n", out);
-    for (int i = 0; i < block->n; i++) emit_stmt(out, block->items[i], depth + 1);
+    emit_block_items(out, block, depth + 1);
     indent(out, depth);
     fputc('}', out);
+}
+
+static const char *defer_type(const WindDeferSlot *slot) {
+    if (cg_function && slot->symbol == cg_function->as.func.self_symbol && !cg_function->as.func.object_receiver) {
+        static char receiver_type[256];
+        snprintf(receiver_type, sizeof receiver_type, "%s *", scalar_c_type(slot->type));
+        return receiver_type;
+    }
+    return scalar_c_type(slot->type);
+}
+
+static void defer_name(char *name, size_t size, const WindDeferSlot *slot) {
+    if (cg_function && slot->symbol == cg_function->as.func.self_symbol)
+        snprintf(name, size, "%s", cg_function->as.func.object_receiver ? "wind$self" : "wind_self");
+    else snprintf(name, size, "wind_v_%u", slot->symbol);
 }
 
 static void emit_signature(FILE *out, const Stmt *stmt) {
@@ -376,8 +448,12 @@ static void emit_source_line(FILE *out, const Stmt *stmt) {
 static void emit_object_storage(FILE *out, const Program *p) {
     if (p->freestanding_services & WIND_FS_ALLOC) {
         fputs("extern void *" WIND_FS_ALLOC_SYMBOL "(__SIZE_TYPE__, __SIZE_TYPE__);\n"
-              "static inline void *wind$allocate(const struct wind$dispatch *d) {\n"
-              "    void *p = " WIND_FS_ALLOC_SYMBOL "(d->wind$size, d->wind$align);\n"
+              "static inline void *wind$allocate(const struct wind$dispatch *d", out);
+        if (p->freestanding_memcheck) fputs(", const WindFsMcSite *site) {\n    wind_fs_mc_before_alloc();\n", out);
+        else fputs(") {\n", out);
+        fputs("    void *p = " WIND_FS_ALLOC_SYMBOL "(d->wind$size, d->wind$align);\n", out);
+        if (p->freestanding_memcheck) fputs("    wind_fs_mc_after_alloc(p, d->wind$size, d->wind$align, site, 0);\n", out);
+        fputs(
               "    if (!p || (__UINTPTR_TYPE__)p % d->wind$align) __builtin_trap();\n"
               "    volatile unsigned char *bytes = p;\n"
               "    for (__SIZE_TYPE__ i = 0; i < d->wind$size; ++i) bytes[i] = 0;\n"
@@ -388,23 +464,38 @@ static void emit_object_storage(FILE *out, const Program *p) {
             const WindStruct *s = &p->structures[i];
             if (s->kind != WIND_NOMINAL_CLASS || s->abstract) continue;
             int id = -1 - (int)s->id;
-            fprintf(out, "static inline __attribute__((unused)) void *wind$new%d(void) { return wind$allocate(&wind$table%d); }\n", id, id);
+            fprintf(out, "static inline __attribute__((unused)) void *wind$new%d(%s) { return wind$allocate(&wind$table%d%s); }\n",
+                    id, p->freestanding_memcheck ? "const WindFsMcSite *site" : "void", id, p->freestanding_memcheck ? ", site" : "");
         }
     }
-    if (p->freestanding_services & WIND_FS_FREE)
+    if (p->freestanding_services & WIND_FS_FREE) {
         fputs("extern void " WIND_FS_FREE_SYMBOL "(void *, __SIZE_TYPE__, __SIZE_TYPE__);\n"
-              "static inline void wind$release(void *p) {\n"
+              "static inline void wind$release(void *p", out);
+        if (p->freestanding_memcheck) fputs(", const WindFsMcSite *site) {\n"
+              "    if (!p) return;\n"
+              "    uintptr_t address = (uintptr_t)p; size_t shape[2];\n"
+              "    if (!wind_fs_mc_before_free(address, shape, site, 0)) {\n"
+              "        const struct wind$dispatch *d = ((struct wind$object *)p)->dispatch;\n"
+              "        shape[0] = d->wind$size; shape[1] = d->wind$align;\n"
+              "    }\n"
+              "    " WIND_FS_FREE_SYMBOL "(p, shape[0], shape[1]);\n"
+              "    wind_fs_mc_after_free(address, shape[0], shape[1], site, 0);\n}\n", out);
+        else fputs(") {\n"
               "    if (!p) return;\n"
               "    const struct wind$dispatch *d = ((struct wind$object *)p)->dispatch;\n"
               "    " WIND_FS_FREE_SYMBOL "(p, d->wind$size, d->wind$align);\n"
               "}\n", out);
+    }
 }
 
 int wind_emit_freestanding_c(FILE *out, const Program *program, const WindTargetSpec *profile) {
     cg_program = program;
     cg_function = NULL;
+    cg_defer = (WindDeferEmitter){.body = emit_block_items, .type = defer_type, .name = defer_name,
+                                 .site = program->freestanding_memcheck ? mc_stmt : NULL};
     fprintf(out, "/* Wind Freestanding: %s */\n", profile->name);
     wind_emit_output_notice(out);
+    if (program->freestanding_memcheck) fputs("#include \"wind_fs_memcheck_internal.h\"\n", out);
     fputs("#if !defined(__x86_64__) || !defined(__ELF__)\n"
           "#error This Wind source requires the x86_64 ELF target\n"
           "#endif\n"
@@ -441,15 +532,24 @@ int wind_emit_freestanding_c(FILE *out, const Program *program, const WindTarget
     }
     wind_emit_dispatch(out, program, "wind_f_", 0);
     emit_object_storage(out, program);
+    wind_emit_defer_freestanding_support(out, program->freestanding_services & WIND_FS_DEFER_ALLOC,
+                                         program->freestanding_memcheck);
     for (int i = 0; i < program->body.n; i++) {
         const Stmt *stmt = program->body.items[i];
         if (stmt->kind != ST_FUNC || stmt->as.func.linkage == WIND_FUNC_EXTERN || stmt->as.func.no_body) continue;
         cg_function = stmt;
+        cg_defer.owner = stmt->symbol;
+        wind_plan_defer(&cg_defer.plan, &stmt->as.func.body, stmt);
+        wind_emit_defer_helpers(out, &cg_defer);
         emit_source_line(out, stmt);
         emit_signature(out, stmt);
-        fputc(' ', out);
-        emit_block(out, &stmt->as.func.body, 0);
+        fputs(" {\n", out);
+        wind_emit_defer_function_stack(out, &cg_defer);
+        emit_block_items(out, &stmt->as.func.body, 1);
+        fputc('}', out);
         fputs("\n\n", out);
+        wind_emit_defer_function_end(out, &cg_defer);
+        wind_defer_plan_destroy(&cg_defer.plan);
     }
     return fflush(out) == 0 && !ferror(out);
 }

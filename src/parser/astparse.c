@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
 
 #include "parser/astparse.h"
 #include "common/typebridge.h"
@@ -960,6 +961,9 @@ static Stmt *parse_try(P *p, int line, int col) {
 
 static Stmt *parse_throw(P *p, int line, int col) {
     expect(p, TK_KW_THROW, "throw");
+    if (!accept(p, TK_ARROW))
+        parse_error_detail(p, tok(p), "expected '->' after 'throw'; use 'throw -> expression'",
+                           NULL, "Insert '->' between 'throw' and the exception expression.");
     Expr *v = parse_expr(p);
     expect_eol(p);
     Stmt *s = node(p, stmt, ST_THROW, line, col);
@@ -967,46 +971,19 @@ static Stmt *parse_throw(P *p, int line, int col) {
     return s;
 }
 
-static Stmt *parse_output(P *p, int line, int col) {
-    Token *obj = expect(p, TK_IDENT, "terminal");
-    expect(p, TK_DOT, ".");
-    Token *field = expect(p, TK_IDENT, "paste");
-    if (strcmp(field->text, "paste")) {
-        char message[256];
-        snprintf(message, sizeof message, "unknown terminal method `%.160s`", field->text);
-        wind_diag_emit(p->diags, &(WindDiagnostic){
-            .code = WD_TERMINAL, .source = p->source, .primary = token_range(field),
-            .message = message,
-            .suggestions = "Use `terminal.paste` to display a value:\n    terminal.paste -> \"Hello\""
-        });
-    }
-    if (!accept(p, TK_ARROW)) {
-        Token at = *tok(p);
-        if (at.problem) parse_error(p, &at, at.problem);
-        if (at.kind == TK_NEWLINE || at.kind == TK_EOF) {
-            at.line = field->end_line;
-            at.col = field->end_col;
-        }
-        at.end_line = at.line;
-        at.end_col = at.col;
-        char example[256];
-        const char *suggestion = "Write `terminal.paste -> expression`, for example:\n"
-                                 "    terminal.paste -> \"Hello\"";
-        if (at.kind == TK_IDENT && (peekk(p, 1) == TK_NEWLINE || peekk(p, 1) == TK_EOF)) {
-            snprintf(example, sizeof example, "Use `terminal.paste -> %.160s`.", at.text);
-            suggestion = example;
-        }
-        parse_error_detail(p, &at, "expected `->` after `terminal.paste`",
-                           "`terminal.paste` requires `->` before the expression to display.",
-                           suggestion);
-    }
-    Expr *val = parse_expr(p);
+static Stmt *parse_defer(P *p, int line, int col) {
+    adv(p);
+    int function_scope = cur(p) == TK_DOT;
+    if (function_scope) { adv(p); expect(p, TK_KW_FUNC, "func"); }
+    int constructor = p->constructor;
+    p->constructor = 0;
+    Block body = parse_block(p);
+    p->constructor = constructor;
     expect_eol(p);
-    Stmt *s = node(p, stmt, ST_OUTPUT, line, col);
-    Expr *receiver = node(p, ident, dup_s(p, obj->text), line, col);
-    s->as.output.target = node(p, dot, receiver, dup_s(p, field->text), line, col);
-    s->as.output.value = val;
-    return s;
+    Stmt *stmt = node(p, stmt, ST_DEFER, line, col);
+    stmt->as.defer.body = body;
+    stmt->as.defer.function_scope = function_scope;
+    return stmt;
 }
 
 static Stmt *parse_http_serve(P *p, int line, int col) {
@@ -1108,25 +1085,6 @@ static void parse_target_directive(P *p, Program *out) {
     out->target = (WindTargetDecl){.mode = mode, .range = range};
 }
 
-static int at_c_import(P *p) {
-    return cur(p) == TK_IDENT && !strcmp(tok(p)->text, "c") &&
-           peekk(p, 1) == TK_DOT && peekk(p, 2) == TK_IDENT &&
-           !strcmp(peektext(p, 2), "import");
-}
-
-static void parse_c_import(P *p, Program *out) {
-    adv(p); adv(p); adv(p);
-    expect(p, TK_LT, "'<' after 'c.import'");
-    Token *name = expect(p, TK_IDENT, "C binding name");
-    expect(p, TK_GT, "'>' after C binding name");
-    expect_eol(p);
-
-    int before = out->nc_imports;
-    if (!ast_add_c_import(out, name->text, p->source, token_range(name)))
-        parse_error(p, name, "too many C imports");
-    if (out->nc_imports != before) own(p, out->c_imports[before].name);
-}
-
 static Stmt *parse_stmt(P *p) {
     skipnl(p);
     Token *t = tok(p);
@@ -1156,6 +1114,9 @@ static Stmt *parse_stmt(P *p) {
         case TK_KW_CONTINUE: adv(p); expect_eol(p); return node(p, stmt, ST_CONTINUE, line, col);
         case TK_IDENT: {
             const char *tx = t->text;
+            if (tx && !strcmp(tx, "defer") && (peekk(p, 1) == TK_LBRACE ||
+                (peekk(p, 1) == TK_DOT && peekk(p, 2) == TK_KW_FUNC)))
+                return parse_defer(p, line, col);
             if (p->target == WIND_TARGET_FREESTANDING && peekk(p, 1) == TK_KW_FUNC) {
                 WindFuncLinkage linkage = !strcmp(tx, "extern") ? WIND_FUNC_EXTERN :
                                           !strcmp(tx, "export") ? WIND_FUNC_EXPORT : WIND_FUNC_INTERNAL;
@@ -1173,10 +1134,6 @@ static Stmt *parse_stmt(P *p) {
                 return parse_decl(p, 0, line, col);
             if (at_target_directive(p))
                 target_error(p, t, "target directive must be at the start of the entry file", (WindRange){0});
-            if (at_c_import(p)) perr(p, "`c.import` is only allowed at the top level");
-            if (tx && !strcmp(tx, "terminal") && peekk(p, 1) == TK_DOT && peekk(p, 2) == TK_IDENT &&
-                (!strcmp(peektext(p, 2), "paste") || peekk(p, 3) == TK_ARROW))
-                return parse_output(p, line, col);
             if (tx && !strcmp(tx, "http") && peekk(p, 1) == TK_DOT &&
                 peektext(p, 2) && !strcmp(peektext(p, 2), "serve"))
                 return parse_http_serve(p, line, col);
@@ -1384,8 +1341,20 @@ static void parse_namespace(P *p, Program *out, int *cap, const char *parent) {
     expect_eol(p);
 }
 
+static void import_push(P *p, Program *out, int *capacity, Import im) {
+    if (out->nimports == *capacity) {
+        if (*capacity == INT_MAX) perr(p, "import count exceeds representable range");
+        int next = *capacity > INT_MAX / 2 ? INT_MAX : *capacity ? *capacity * 2 : 8;
+        if ((size_t)next > SIZE_MAX / sizeof *out->imports)
+            perr(p, "import table exceeds addressable size");
+        out->imports = resize_owned(p, out->imports, (size_t)next * sizeof *out->imports);
+        *capacity = next;
+    }
+    out->imports[out->nimports++] = im;
+}
+
 static int parse_program(P *p, Program *out) {
-    int body_cap = 0;
+    int body_cap = 0, import_cap = 0;
     unsigned previous = p->diags->count;
     if (setjmp(p->state->failure)) return 0;
 
@@ -1398,37 +1367,15 @@ static int parse_program(P *p, Program *out) {
     while (cur(p) != TK_EOF) {
         if (at_target_directive(p) && out->target.mode != WIND_TARGET_UNSPECIFIED)
             target_error(p, tok(p), "duplicate target directive", out->target.range);
-        if (at_c_import(p)) {
-            parse_c_import(p, out);
-            skipnl(p);
-            continue;
-        }
-        if (cur(p) == TK_KW_LINK) {
-            Token *keyword = adv(p);
-            if (cur(p) != TK_STR_LIT) {
-                perr(p, "expected library name string after 'link', got %s",
-                     wind_token_kind_name(cur(p)));
-            }
-            Token *t_str = tok(p);
-            if (!out->nlinks) out->first_link_range = token_range(keyword);
-            if (out->nlinks < WIND_MAX_LINKS) {
-                out->links[out->nlinks++] = dup_s(p, t_str->text);
-            }
-            adv(p);
-            expect_eol(p);
-            skipnl(p);
-            continue;
-        }
         if (cur(p) == TK_KW_USE) {
             adv(p);
             Token *m = expect(p, TK_IDENT, "module name after 'use'");
-            if (out->nimports == 32) perr(p, "too many imports");
             Import im = {.module = dup_s(p, m->text), .range = token_range(m)};
             if (word_at(p, "as")) {
                 adv(p);
                 im.alias = dup_s(p, expect(p, TK_IDENT, "module alias")->text);
             }
-            out->imports[out->nimports++] = im;
+            import_push(p, out, &import_cap, im);
             expect_eol(p);
             skipnl(p);
             continue;
@@ -1458,14 +1405,8 @@ static int parse_program(P *p, Program *out) {
             expect(p, TK_KW_FROM, "'from' after the list of names");
             Token *m = expect(p, TK_IDENT, "module name after 'from'");
 
-            if (out->nimports < 32) {
-                out->imports[out->nimports++] = (Import){.module = dup_s(p, m->text), .names = names,
-                                                         .nnames = n, .range = token_range(m), .alias = alias};
-            } else {
-                for (int i = 0; i < n; i++) discard(p, names[i]);
-                discard(p, names);
-                discard(p, alias);
-            }
+            import_push(p, out, &import_cap, (Import){.module = dup_s(p, m->text), .names = names,
+                                                     .nnames = n, .range = token_range(m), .alias = alias});
             expect_eol(p);
             skipnl(p);
             continue;
