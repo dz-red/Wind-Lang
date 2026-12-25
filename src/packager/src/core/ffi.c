@@ -49,7 +49,9 @@ int wpk_plan_digest(const WpkPackage *p, char digest[WPK_SHA256]) {
     char text[512 + WPK_PATH + WPK_ARTIFACT_PATH + WPK_MAX_ARTIFACTS * (WPK_ARTIFACT_PATH + WPK_SHA256 + 10) +
               WPK_FFI_LIBS * (WPK_NAME + 10)];
     const WpkFfiPlan *f = &p->ffi;
-    int n = snprintf(text, sizeof text, "hosted/%s/%s/%s/%s/%s\n", WPK_API_ABI, f->target, p->name, f->api, p->entry);
+    const char *abi = wpk_target_abi(f->target);
+    if (!abi) return 0;
+    int n = snprintf(text, sizeof text, "hosted/%s/%s/%s/%s/%s\n", abi, f->target, p->name, f->api, p->entry);
     if (*f->capability) n += snprintf(text + n, sizeof text - n, "capability:%s\n", f->capability);
     if (*f->system_version) n += snprintf(text + n, sizeof text - n, "version:%s\n", f->system_version);
     if (*p->build.system)

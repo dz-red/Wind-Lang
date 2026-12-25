@@ -11,7 +11,7 @@ WIND_WINDOWS := $(strip $(findstring mingw,$(WIND_MACHINE)) $(findstring windows
 TARGET = wind$(if $(WIND_WINDOWS),.exe)
 WIND_PLATFORM_LIBS := $(if $(WIND_WINDOWS),-municode)
 WIND_VERSION := $(strip $(shell cat VERSION))
-RUNTIME_FILES := $(wildcard runtime/*.c runtime/*.h) runtime/README.md
+RUNTIME_FILES := $(wildcard runtime/*.c runtime/*.h runtime/*.wnd) runtime/README.md runtime/STDLIB.md
 LICENSE_FILES := LICENSE $(wildcard LICENSES/*.txt)
 DOC_FILES := README.md README.ru.md LANGUAGE.md MIGRATION.md INSTALL.md INSTALL.ru.md
 

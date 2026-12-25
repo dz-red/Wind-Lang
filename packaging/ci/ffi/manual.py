@@ -26,7 +26,10 @@ def verify(work, options):
     wind = work / "standalone/wind"
     wind.parent.mkdir()
     shutil.copy2(options.wind, wind)
-    shutil.copytree(options.wind.parent / "runtime", wind.parent / "runtime")
+    runtime = options.wind.parent / "runtime"
+    if not runtime.is_dir():
+        runtime = options.wind.parent.parent / "share/wind/runtime"
+    shutil.copytree(runtime, wind.parent / "runtime")
     env["PATH"] = "/usr/bin:/bin"
     if options.sanitize:
         wrapper = work / "gcc"

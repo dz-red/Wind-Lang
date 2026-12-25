@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Runs only on a native desktop runner with a disposable guest."""
+"""Native desktop tests: VM preparation or consumption of trusted test artifacts."""
 from pathlib import Path
 import hashlib
 import os
@@ -10,7 +10,8 @@ import sys
 import tempfile
 
 wind, manager = (Path(s).resolve() for s in sys.argv[1:3])
-cc, gc = sys.argv[3:]
+cc, gc = sys.argv[3:5]
+prepared = sys.argv[5:] == ["--prepared"]
 windows = sys.platform == "win32"
 assert windows or sys.platform == "darwin"
 arch = {"AMD64": "x86_64", "arm64": "aarch64", "x86_64": "x86_64"}[platform.machine()]
@@ -19,15 +20,21 @@ suffix = ".dll" if windows else ".dylib"
 app = "app.exe" if windows else "app"
 
 with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
-    root = Path(tmp)
-    env = dict(os.environ, HOME=tmp, WNDPKG_STORE=str(root / "store"))
+    root = Path(tmp).resolve()
+    env = dict(os.environ, HOME=str(root), WNDPKG_STORE=str(root / "store"))
     def run(*cmd, cwd=root, settings=env, fail=False):
         p = subprocess.run(cmd, cwd=cwd, env=settings, capture_output=True, text=True, timeout=420)
         assert bool(p.returncode) == fail, p
         return p.stdout
 
-    assert "VM probe passed" in run(manager, "doctor")
-    for kind in ("system", "static", "shared", "source-static", "source-shared"):
+    if prepared:
+        helper = root / ("fixture.exe" if windows else "fixture")
+        run(cc, "-Isrc/packager/include", "-Isrc/packager/src", "-Isrc/packager/vendor/tomlc99",
+            "src/packager/tests/prepared.c", "src/packager/build/libwndpkg-core.a", "-o", helper, cwd=Path.cwd())
+        print("Prepared package consumption only; isolated VM preparation unavailable", flush=True)
+    else:
+        assert "VM probe passed" in run(manager, "doctor")
+    for kind in (("static", "shared") if prepared else ("system", "static", "shared", "source-static", "source-shared")):
         work = root / kind
         work.mkdir()
         pkg = work / "desktopcalc"
@@ -75,10 +82,22 @@ with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
         missing.pop("WNDPKG_VM_RUNNER", None)
         run(*install, cwd=work, settings=missing, fail=True)
         assert not (work / "wind.lock").exists()
+        if prepared:
+            (pkg / "wind.toml").unlink()
+            run(helper, *("lib/" + file.name for file in sorted(lib.iterdir())), cwd=pkg)
         run(*install, cwd=work)
         arg = -42 if kind == "system" else 21
         (work / "main.wnd").write_text(f"use desktopcalc\nconsole.print(desktopcalc.scale({arg}))\n")
         run(wind, "build", "--" + gc, "--cc=" + cc, "main.wnd", cwd=work)
+        lock = work / "wind.lock"
+        original = lock.read_bytes()
+        assert target.encode() in original
+        if prepared and kind == "static" and cc in ("gcc", "clang") and gc == "wgc" and os.getenv("WIND_TEST_LOCK"):
+            Path(os.environ["WIND_TEST_LOCK"]).write_bytes(original)
+        lock.write_bytes(original.replace(target.encode(), b"incompatible-target"))
+        run(wind, "check", "main.wnd", cwd=work, fail=True)
+        assert lock.read_bytes() == original.replace(target.encode(), b"incompatible-target")
+        lock.write_bytes(original)
         moved = work / "moved"
         moved.mkdir()
         for path in [work / app, *work.glob("app.libs-*"), *work.glob("*.dll")]:

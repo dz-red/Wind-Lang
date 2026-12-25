@@ -13,6 +13,7 @@ static void print_help(const char *program_name) {
     printf("Usage: %s <command> [options]\n\n", program_name);
 
     printf("Commands:\n");
+    puts("  lock combine NEW-FILE LOCK LOCK ...");
     puts("  ffi generate --target TRIPLE [--spec FILE] [--check]");
     puts("  publish ARCHIVE URL          Print an unsigned registry entry for review (offline)");
     printf("  install <directory>         Install a local package snapshot\n");
@@ -93,6 +94,19 @@ static int registry_cli(const WpkEnvironment *env, const char *verb, const char 
 }
 
 static int cli(int argc, char **argv) {
+    if (argc >= 3 && !strcmp(argv[1], "lock") && !strcmp(argv[2], "combine")) {
+        if (argc < 6 || argc > 11) return fail("Expected a new file and two to seven native locks");
+        WpkError error = {0};
+        FILE *file = wpk_open_new(argv[3]);
+        if (!file) return fail("Cannot create a new combined lock");
+        int ok = wpk_combine(file, argc - 4, argv + 4, &error) == WPK_OK && wpk_flush(file);
+        if (fclose(file)) ok = 0;
+        if (!ok) {
+            wpk_remove(argv[3], 0);
+            return fail(*error.text ? error.text : "Cannot write combined lock");
+        }
+        return 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "registry") &&
         (!strcmp(argv[2], "official") || !strcmp(argv[2], "check"))) {
         WpkError error = {0};

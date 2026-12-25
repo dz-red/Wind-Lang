@@ -59,7 +59,7 @@ static int native_compiler_matches(const char *cc) {
 static int build_program(const Program *program, const char *cc, int gc_strings, FILE *log, char *runtime_dir,
                          char *generated, char *output, int memcheck, WindBundle *bundle) {
     static const char *const sources[] = {"hosted.c", "hosted_clock.c", "collections_gc.c", "hosted_control.c",
-                                         "hosted_http.c", "hosted_json.c", "gc.c", "strings_gc.c", "memcheck.c"};
+                                         "hosted_http.c", "hosted_json.c", "hosted_stdlib.c", "gc.c", "strings_gc.c", "memcheck.c"};
     enum { SOURCE_COUNT = sizeof sources / sizeof *sources };
     char *args[32 + SOURCE_COUNT + (1 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS) * WIND_MAX_NATIVE_IMPORTS];
     char mem_flag[32];

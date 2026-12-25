@@ -79,6 +79,10 @@ static WpkStatus register_lock(const WpkEnvironment *env, int dry_run, const cha
     WpkSelection selection;
     WpkStatus status = wpk_selection_load(&selection, env, error);
     if (status == WPK_ERROR) goto done;
+    if (selection.multi) {
+        status = wpk_error(error, "Combined locks cannot be registered in a managed store");
+        goto done;
+    }
     if (*selection.managed && strcmp(selection.managed, id)) {
         status = wpk_error(error, "Environment belongs to another managed store");
         goto done;

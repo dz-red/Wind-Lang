@@ -1448,6 +1448,7 @@ static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int
     fputs("#include \"hosted.h\"\n#include \"collections_gc.h\"\n", out);
 
     fputs("#include \"hosted_json.h\"\n", out);
+    fputs("#include \"hosted_stdlib.h\"\n", out);
 
     fputs("#include \"hosted_http.h\"\n#ifdef _WIN32\n#include <windows.h>\n#endif\n", out);
     wind_emit_struct_layouts(out, p, ctype, g_gc_strings, 1);

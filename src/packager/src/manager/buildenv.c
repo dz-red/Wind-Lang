@@ -232,4 +232,3 @@ const char *wpk_system_hint(const char *library, char hint[128]) {
     snprintf(hint, 128, "%s %s", commands[manager], name);
     return hint;
 }
-

@@ -7,6 +7,7 @@
 #include <errno.h>
 
 #include "modules/modules.h"
+#include "build/platform.h"
 #include "lexer/lexer.h"
 #include "parser/astparse.h"
 #include "sema/hostedcheck.h"
@@ -352,7 +353,14 @@ static int hosted_discover(HostedModules *m) {
             return hosted_import_error(m, owner, im, "module ID space exhausted");
         FILE *input = NULL;
         const WpkPackage *package = NULL;
-        if (private_root) {
+        if ((m->target == WIND_TARGET_HOSTED || m->validation_root || m->validating_plan) &&
+            !strcmp(im->module, "math")) {
+            char runtime[WIND_PATH_CAP];
+            if (wind_runtime_path(runtime)) {
+                int n = snprintf(path, sizeof path, "%s/math.wnd", runtime);
+                if (n >= 0 && (size_t)n < sizeof path) input = wind_fopen(path, "rb");
+            }
+        } else if (private_root) {
             WpkStatus status = wpk_source_open(private_root, member, path, &input, &pkg_error);
             if (status == WPK_ERROR) return hosted_import_error(m, owner, im, pkg_error.text);
             if (status == WPK_MISSING && scope &&

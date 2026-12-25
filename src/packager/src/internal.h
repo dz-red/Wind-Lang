@@ -88,6 +88,8 @@ int wpk_https_url(const char *url);
 int wpk_origin_registry(const char *source, char id[WPK_NAME]);
 const char *wpk_registry_requirement(const char *range, char id[WPK_NAME]);
 WpkStatus wpk_selection_write(FILE *out, const WpkSelection *selection, WpkError *error);
+WpkStatus wpk_combine(FILE *out, int count, char **paths, WpkError *error);
+const char *wpk_target_abi(const char *target);
 WpkStatus wpk_catalog_load(WpkSelection *catalog, const WpkEnvironment *env, WpkError *error);
 WpkStatus wpk_catalog_write(FILE *out, const WpkSelection *catalog, WpkError *error);
 typedef struct { char (*paths)[WPK_PATH]; size_t count; WpkRequirement *roots; size_t nroots; } WpkBatch;
