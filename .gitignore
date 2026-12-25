@@ -61,3 +61,5 @@ CODEX.md
 /examples/*/app.exe
 /examples/*/output_ast.c
 /examples/*/world_report.json
+
+/wndpkg-clang
