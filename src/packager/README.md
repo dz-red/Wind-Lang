@@ -402,13 +402,19 @@ lock — v4.
 
 | Возможность | Статус |
 |---|---|
-| Подготовка и исполнение Native на Linux glibc x86‑64 | Supported |
-| Подготовка и исполнение Native на Linux glibc AArch64 и Linux musl | Unverified для этой ревизии |
+| Подготовка и исполнение Native на Linux glibc x86‑64 и AArch64 | Supported |
+| Подготовка и исполнение Native на Linux musl x86‑64 и AArch64 | Supported |
 | Исполнение подготовленных Native на Windows UCRT64 x86‑64 | Experimental, GCC и Clang проверены с WGC и Boehm |
-| Подготовка Native на Windows UCRT64 и macOS, исполнение на macOS | Experimental, для полной квалификации нужен прогон на нативном хосте с одноразовой VM |
+| Исполнение подготовленных Native на macOS x86‑64 и AArch64 | Experimental, Clang проверен с WGC и Boehm |
+| Полная подготовка Native на Windows UCRT64 и macOS | Unverified, требуется нативный хост с одноразовой VM |
 | Скалярные вызовы, заимствование буферов и ресурсов, `out_handle`, `null_out`, callback в вызывающем потоке | Supported в пределах приведённых контрактов на квалифицированных целях |
 | Произвольные `T **`, variadic, удержание заимствованного буфера, вызов Wind из стороннего C-потока | Unsupported |
 | Неподготовленные Native без изоляции или перенос готового интерфейса между разными ABI | Unsupported |
+
+На Linux проверены подготовка из исходников, ABI, SDK и исполнение с GCC и
+Clang, WGC и Boehm. Семь примеров системных библиотек выполняются на Linux
+glibc x86‑64. Desktop-проверки охватывают локальный lock, статическую и
+динамическую линковку, исполнение и перенос готового приложения.
 
 Для локальной подготовки:
 
