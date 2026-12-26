@@ -1,6 +1,6 @@
 [English](README.md) | Русский
 
-# Wind 3.0.0
+# Wind 4.0.0
 
 <img width="1743" height="1024" alt="wind_logo_update2" src="https://github.com/user-attachments/assets/8e408f12-4124-475e-9ac8-8ded9572617c" />
 

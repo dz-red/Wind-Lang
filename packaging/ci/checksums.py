@@ -15,7 +15,8 @@ for prefix in sorted(inputs.iterdir()):
         if not path.is_file() or path.is_symlink():
             raise SystemExit(f'invalid release artifact: {path}')
         relative = Path(path.name) if prefix.name in {
-            'wind-linux-x86_64', 'wind-windows-x86_64', 'wind-macos-x86_64', 'wind-macos-arm64'
+            'wind-linux-x86_64', 'wind-linux-aarch64', 'wind-linux-musl-x86_64', 'wind-linux-musl-aarch64',
+            'wind-windows-x86_64', 'wind-macos-x86_64', 'wind-macos-arm64'
         } else Path('packages', prefix.name.removeprefix('wind-'), path.name)
         with path.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()

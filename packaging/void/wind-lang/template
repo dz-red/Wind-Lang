@@ -1,7 +1,7 @@
 # Template file for 'wind-lang'
 # SPDX-License-Identifier: MIT
 pkgname=wind-lang
-version=3.0.0
+version=4.0.0
 revision=1
 archs="x86_64 x86_64-musl"
 wrksrc=wind-source

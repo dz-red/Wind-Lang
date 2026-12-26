@@ -1,6 +1,6 @@
 pkgbase = wind-lang
 	pkgdesc = Wind programming language compiler, built from source
-	pkgver = 3.0.0
+	pkgver = 4.0.0
 	pkgrel = 1
 	url = https://github.com/dz-red/Wind-Lang
 	arch = x86_64
@@ -20,7 +20,7 @@ pkgbase = wind-lang
 	optdepends = zlib: FFI example
 	conflicts = wind-lang-bin
 	conflicts = wind
-	source = https://github.com/dz-red/Wind-Lang/releases/download/v3.0.0/wind-3.0.0-source.tar.gz
+	source = https://github.com/dz-red/Wind-Lang/releases/download/v4.0.0/wind-4.0.0-source.tar.gz
 	sha256sums = __WIND_SOURCE_SHA256__
 
 pkgname = wind-lang

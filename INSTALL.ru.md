@@ -2,8 +2,9 @@
 
 [English](INSTALL.md)
 
-Матрица Wind 3.0.0 рассчитана на Linux x86‑64, Windows x86‑64 и macOS
-на Intel и Apple Silicon. Пакет Nix предназначен для Linux x86‑64 и AArch64.
+Цели сборки Wind 4.0.0 включают Linux x86‑64 и AArch64, Windows x86‑64 и
+macOS на Intel и Apple Silicon. Скачивайте сборку только для цели,
+представленной в списке файлов релиза.
 Инструменты и ограничения — в [таблице платформ](packaging/README.md).
 
 ## Linux
@@ -81,7 +82,7 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 Публикация в AUR отложена.
 
 **Nix.** С включёнными flakes установите из стабильного тега командой
-`nix profile install 'github:dz-red/Wind-Lang/v3.0.0#wind'` после публикации тега, удалите командой
+`nix profile install 'github:dz-red/Wind-Lang/v4.0.0#wind'` после публикации тега, удалите командой
 `nix profile remove wind`. `flake.lock` фиксирует nixpkgs.
 Рецепт нацелен на Linux x86‑64 и AArch64, Hosted/WGC и GCC; Boehm и
 подготовка нативных пакетов в нём не настроены.
@@ -134,7 +135,7 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 ZIP можно распаковать и удалить вручную. У установщика нет подписи
 издателя, поэтому SmartScreen может показать предупреждение. Проверьте
 источник и полный хеш из `SHA256SUMS` командой
-`Get-FileHash -Algorithm SHA256 .\wind-3.0.0-windows-x86_64-setup.exe`.
+`Get-FileHash -Algorithm SHA256 .\wind-4.0.0-windows-x86_64-setup.exe`.
 Не отключайте защиту системы ради непроверенного файла. Сборка установщика
 и уведомления описаны в [английской инструкции](INSTALL.md#windows-x86-64).
 
@@ -177,7 +178,7 @@ CLI нет пакета `.app`; добавлять его только ради 
 
 ## Состав поставки
 
-Публичный бинарный архив выходит вместе с `wind-3.0.0-source.tar.gz`
+Публичный бинарный архив выходит вместе с `wind-4.0.0-source.tar.gz`
 из той же сборки, `SHA256SUMS` и применимыми уведомлениями. Условия для
 генерируемого C и скомпилированных программ описаны в [LICENSE](LICENSE).
 При распространении независимой программы с кодом, покрытым исключением,

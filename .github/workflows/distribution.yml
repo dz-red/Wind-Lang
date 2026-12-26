@@ -3,7 +3,7 @@ name: Wind distribution candidates
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, ci/wndpkg-release]
   workflow_dispatch:
 
 permissions:
@@ -60,6 +60,7 @@ jobs:
         run: |
           python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" gcc --wgc --boehm
           python3 packaging/smoke.py "$RUNNER_TEMP/Wind stage/bin/wind" clang --wgc --boehm
+          python3 src/packager/tests/hardening.py "$RUNNER_TEMP/Wind stage/bin/wind" "$RUNNER_TEMP/Wind stage/bin/wndpkg"
       - name: Audit and run the Freestanding ELF example
         run: |
           root="$PWD"
@@ -90,6 +91,66 @@ jobs:
           path: artifacts/
           if-no-files-found: error
 
+  linux-portable:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04-arm, target: linux-aarch64, arch: aarch64, image: 'ubuntu:24.04', libc: gnu}
+          - {runner: ubuntu-24.04, target: linux-musl-x86_64, arch: x86_64, image: 'alpine:3.24', libc: musl}
+          - {runner: ubuntu-24.04-arm, target: linux-musl-aarch64, arch: aarch64, image: 'alpine:3.24', libc: musl}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: wind-linux-x86_64
+          path: candidate-source
+      - name: Build, test and archive on the target architecture
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          IMAGE: ${{ matrix.image }}
+          LIBC: ${{ matrix.libc }}
+        run: |
+          (cd candidate-source && sha256sum --strict -c SHA256SUMS)
+          SOURCE_DATE_EPOCH=$(git show -s --format=%ct)
+          mkdir artifacts
+          docker run --rm -i -e TARGET -e ARCH -e LIBC -e SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" \
+            -v "$PWD/candidate-source:/input:ro" -v "$PWD/artifacts:/out" "$IMAGE" sh -eu <<'SH'
+          test "$(uname -m)" = "$ARCH"
+          if test "$LIBC" = musl; then
+            apk add --no-cache build-base clang python3 git gc-dev curl-dev libarchive-dev cjson-dev openssl-dev
+          else
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential clang python3 git libgc-dev libcurl4-openssl-dev libarchive-dev libcjson-dev libssl-dev
+          fi
+          test "$(gcc -dumpmachine | grep -c "linux-$LIBC$")" = 1
+          version=$(find /input -maxdepth 1 -name 'wind-*-source.tar.gz')
+          mkdir /build
+          tar -xf "$version" -C /build
+          cd /build/wind-source
+          make -j3 wndpkg
+          make install PREFIX=/stage UPDATE_DESKTOP_CACHES=no
+          test "$(/stage/bin/wndpkg --version)" = "wndpkg (Wind $(cat VERSION))"
+          for cc in gcc clang; do
+            python3 packaging/smoke.py /stage/bin/wind "$cc" --wgc --boehm
+          done
+          python3 src/packager/tests/hardening.py /stage/bin/wind /stage/bin/wndpkg
+          cp "$version" /out/wind-source.tar.gz
+          python3 packaging/archive.py /stage /out "$TARGET"
+          (cd /out && sha256sum --strict -c SHA256SUMS)
+          SH
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wind-${{ matrix.target }}
+          path: artifacts/
+          if-no-files-found: error
+
   macos:
     needs: linux
     strategy:
@@ -98,7 +159,7 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x86_64
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -367,7 +428,7 @@ jobs:
       actions: read
 
   release-bundle:
-    needs: [linux, macos, windows, nix, public-smoke, native-packages]
+    needs: [linux, linux-portable, macos, windows, nix, public-smoke, native-packages]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

@@ -5,8 +5,8 @@
 ## Runs and versions
 
 ```sh
-gh workflow run linux-pages.yml --ref main -f build-run="$RUN_ID" -f source-tag=v3.0.0
-gh workflow run linux-pages.yml --ref main -f build-run="$RUN_ID" -f source-tag=v3.0.0 -f publish=true
+gh workflow run linux-pages.yml --ref main -f build-run="$RUN_ID" -f source-tag=v4.0.0
+gh workflow run linux-pages.yml --ref main -f build-run="$RUN_ID" -f source-tag=v4.0.0 -f publish=true
 ```
 
 Use the successful distribution run on `main` as `RUN_ID`. With `publish=false`, temporary keys and the source from that run let you test an upgrade before a tag exists. With `publish=true`, the workflow requires a published stable release at that exact commit and a reviewed manifest `packaging/ci/releases/<tag>.sha256` on `main` pinning `SHA256SUMS`, the source archive and the Linux x86-64 binary archive. It then uses the `linux-signing` environment. Run this step manually only after publication is approved; no release event starts deployment automatically. Keep package revisions monotonic for all targets.

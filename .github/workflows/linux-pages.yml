@@ -9,7 +9,7 @@ on:
         type: string
       source-tag:
         description: Stable Wind release tag built by that run
-        default: v3.0.0
+        default: v4.0.0
         required: true
         type: string
       publish:

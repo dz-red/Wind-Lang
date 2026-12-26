@@ -1,4 +1,20 @@
-# Migrating from Wind V2 to V3 / Миграция с Wind V2
+# Migrating to Wind V4 / Миграция на Wind V4
+
+## From Wind V3 / С Wind V3
+
+V4 retains the V3 grammar. Existing Pure Wind lock schemas 1–3 and Native
+lock v4 remain readable. Prepared Native interfaces in schemas 1–3 remain
+supported on their recorded ABI and target. Keep the matching store and SDK
+when upgrading. If a package explicitly requires Wind below 4.0.0, verify
+its compatibility before widening the requirement and reinstalling it.
+
+V4 сохраняет грамматику V3, читает lock Pure Wind v1–v3 и Native v4.
+Подготовленные Native-интерфейсы схем 1–3 читаются на указанной цели
+и ABI. Сохраните соответствующие store и SDK. Если пакет ограничивает
+версию Wind значениями ниже 4.0.0, проверьте его совместимость перед
+изменением ограничения и повторной установкой.
+
+## From Wind V2 / С Wind V2
 
 ## C libraries / Библиотеки C
 

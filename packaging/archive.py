@@ -13,7 +13,8 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
-PLATFORMS = {"linux-x86_64", "windows-x86_64", "macos-x86_64", "macos-arm64"}
+PLATFORMS = {"linux-x86_64", "linux-aarch64", "linux-musl-x86_64", "linux-musl-aarch64",
+             "windows-x86_64", "macos-x86_64", "macos-arm64"}
 DOCS = ("README.md", "README.ru.md", "LANGUAGE.md", "INSTALL.md", "INSTALL.ru.md",
         "MIGRATION.md")
 RUNTIME = (
@@ -58,7 +59,8 @@ def source_file(name):
     if name in {*DOCS, *LINUX_FILE_TYPES.values(), *WINDOWS_ICONS, *PACKAGE_FILES,
                 f"{FILE_TYPES}/linux/Makefile", f"{FILE_TYPES}/make-icons.sh", f"{FILE_TYPES}/native-archive.sh",
                 "LICENSE", *(f"LICENSES/{file}" for file in LICENSE_FILES),
-                "CONTRIBUTING.md", "Makefile", "VERSION", "flake.nix", "flake.lock", ".github/workflows/distribution.yml",
+                "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "RELEASE_NOTES.md", "RELEASE_NOTES.ru.md",
+                "Makefile", "VERSION", "flake.nix", "flake.lock", ".github/workflows/distribution.yml",
                 "packaging/archive.py", "packaging/smoke.py", "packaging/arch/PKGBUILD",
                 ".github/workflows/linux-packaging.yml", ".github/workflows/linux-pages.yml",
                 ".github/workflows/native-qualification.yml",
@@ -129,8 +131,9 @@ def inside(parent, child):
 
 def verify_executable(path, platform, prefix, installer=False):
     data = path.read_bytes()
-    if platform == "linux-x86_64":
-        valid = data.startswith(b"\x7fELF\x02\x01") and data[18:20] == b"\x3e\x00"
+    if platform.startswith("linux-"):
+        machine = b"\xb7\x00" if platform.endswith("aarch64") else b"\x3e\x00"
+        valid = data.startswith(b"\x7fELF\x02\x01") and data[18:20] == machine
     elif platform.startswith("macos-"):
         cpu = 0x01000007 if platform.endswith("x86_64") else 0x0100000C
         valid = data.startswith(b"\xcf\xfa\xed\xfe" + struct.pack("<I", cpu))

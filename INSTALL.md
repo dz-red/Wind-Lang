@@ -2,7 +2,7 @@
 
 [Русский](INSTALL.ru.md)
 
-The Wind 3.0.0 distribution matrix targets Linux x86-64,
+The Wind 4.0.0 distribution matrix targets Linux x86-64 and AArch64,
 Windows x86-64, macOS Intel (x86-64), and macOS Apple Silicon (arm64).
 The Nix package covers Linux x86-64 and AArch64. See the
 [platform matrix](packaging/README.md) for toolchains and limits.
@@ -203,16 +203,16 @@ After installing, run `wind --version`.
 `sudo pacman -U ./package.pkg.tar.zst`; install one variant at a time. To build
 locally, first [resolve the recipe checksums](packaging/README.md#building-candidate-recipes)
 and run `makepkg -si` as a regular user with `base-devel` installed. No AUR
-publication is planned for 3.0.0.
+publication is planned for 4.0.0.
 
 **Other distributions.** See the [package status and maintainer guide](packaging/README.md)
 for tested builds and publication status.
 
 ### Nix
 
-After the tag is published, use `nix profile install 'github:dz-red/Wind-Lang/v3.0.0#wind'`
+After the tag is published, use `nix profile install 'github:dz-red/Wind-Lang/v4.0.0#wind'`
 to install from the stable tag and `nix profile remove wind` to uninstall.
-Use `nix run 'github:dz-red/Wind-Lang/v3.0.0#wind' -- --version` to try it without installing.
+Use `nix run 'github:dz-red/Wind-Lang/v4.0.0#wind' -- --version` to try it without installing.
 The package provides a GCC wrapper for default Hosted/WGC builds. Native package preparation and Boehm are not configured by this flake. `flake.lock` pins `nixpkgs`;
 CI checks the installed Hosted/WGC compiler on Linux x86-64 and AArch64.
 
@@ -225,8 +225,9 @@ keep UCRT64 `bin` on `PATH` in shells used to build or run Wind programs so
 GCC and the Boehm DLL can be found. The workflow also tests `--cc=clang`
 with `mingw-w64-ucrt-x86_64-clang`; use the GNU-style `clang`, not `clang-cl`.
 `--cc` accepts a name on `PATH` or a single executable path.
-Hosted can also select `--wgc` explicitly (`wind run --wgc --cc=clang file.wnd`);
-native qualification for this mode is pending. Native package preparation and Freestanding are unavailable on Windows.
+Hosted can also select `--wgc` explicitly (`wind run --wgc --cc=clang file.wnd`).
+Native package preparation is experimental and requires an isolated guest.
+Freestanding builds are supported on Linux for the x86-64 ELF target.
 For `wndpkg.exe` install `mingw-w64-ucrt-x86_64-{curl,libarchive,cjson,openssl}`
 with pacman in the UCRT64 shell and keep its `bin` on PATH for the DLLs.
 
@@ -253,7 +254,7 @@ registrations without removing your editor choices. The ZIP does not register
 file types.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\wind-3.0.0-windows-x86_64-setup.exe
+Get-FileHash -Algorithm SHA256 .\wind-4.0.0-windows-x86_64-setup.exe
 ```
 
 Unicode paths handed to the external C compiler depend on the selected
@@ -280,7 +281,7 @@ python packaging/branding/render.py "$env:TEMP\Wind branding"
 ## macOS (Intel and Apple Silicon)
 
 After verifying `SHA256SUMS`, open the PKG matching `uname -m`, or run
-`sudo installer -pkg wind-3.0.0-macos-arm64.pkg -target /` on Apple Silicon
+`sudo installer -pkg wind-4.0.0-macos-arm64.pkg -target /` on Apple Silicon
 (use `macos-x86_64` on Intel). The package installs under `/usr/local` and
 the command is `/usr/local/bin/wind`; add `/usr/local/bin` to your shell PATH
 if necessary. To remove a PKG installation, run
@@ -334,7 +335,7 @@ python3 packaging/archive.py "$stage/wind" "$artifacts" linux-x86_64
 The Python 3.11+ script checks the installed layout and source bundle,
 then writes the binary archive and `SHA256SUMS`. When distributing the
 binaries, offer the matching source archive (published as
-`wind-3.0.0-source.tar.gz`) alongside them; do not
+`wind-4.0.0-source.tar.gz`) alongside them; do not
 rely on a mutable branch link or an expiring Actions artifact. Checksums
 detect corruption, but do not authenticate the publisher.
 The [package matrix](packaging/README.md) records verification and publication status.

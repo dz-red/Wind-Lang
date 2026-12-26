@@ -80,7 +80,7 @@ def main():
         base1 = source("base1", "base", "1.0.0", num(10))
         base2 = source("base2", "base", "2.0.0", num(20))
         api1 = source("api1", "api", "1.0.0", "use base as b\nfunc.value() -> int { return b.value() }\n",
-                      [("base", "^1.0.0")], ">=3.0.0 <4.0.0")
+                      [("base", "^1.0.0")], ">=3.0.0 <5.0.0")
         api2 = source("api2", "api", "2.0.0", (api1 / "api.wnd").read_text(), [("base", "^2.0.0")])
         report = source("report", "report", "1.0.0", "use base as b\nfunc.value() -> int { return b.value() }\n",
                         [("base", "~1.0.0")])

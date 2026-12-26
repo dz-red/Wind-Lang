@@ -1,4 +1,4 @@
-# Wind 3.0.0 distribution candidates
+# Wind 4.0.0 distribution candidates
 
 The [distribution workflow](../.github/workflows/distribution.yml) builds and tests artifacts without publishing them. Its Linux job produces the corresponding source archive once. Windows, macOS and the [Linux packaging workflow](../.github/workflows/linux-packaging.yml) use that source from the same run. Linux builds record the container digest and verify the source commit. The final candidate bundle includes a `SHA256SUMS` manifest.
 
@@ -15,7 +15,7 @@ source and binaries from the same build for the new recipes.
 
 All repository rows target x86-64. The table describes the candidate jobs; previous release results do not certify new artifacts.
 
-| Target | Package | 3.0.0 verification |
+| Target | Package | 4.0.0 verification |
 | --- | --- | --- |
 | Debian 12 (bookworm) | DEB/APT | Native job pending |
 | Debian 13 (trixie) | DEB/APT | Native job pending |
@@ -32,7 +32,10 @@ All repository rows target x86-64. The table describes the candidate jobs; previ
 | Arch Linux | `wind-lang` and `wind-lang-bin` | Native dependency, upgrade and hook checks pending |
 | Nix | Flake, x86-64 and AArch64 | Native flake jobs pending |
 
-Related distributions such as CachyOS or Manjaro are not separately tested. Arch packages are built independently of AUR; no submission is planned for this release. The portable Linux binary archive is for glibc x86-64 and does not replace musl packages. The corresponding source archive can be built on a compatible Linux toolchain.
+The portable Linux jobs target glibc and musl on x86-64 and AArch64. Native
+distribution recipes in this workflow target x86-64. Arch packages are
+built independently of AUR. The release asset list identifies the targets
+that passed verification.
 
 The portable Linux job builds on Ubuntu 22.04 and checks the compiler’s glibc
 baseline. The Arch binary recipe uses the maximum glibc requirement of all
@@ -53,6 +56,6 @@ The output directory must not exist. Use the resulting recipes: `arch/wind-lang`
 
 ## Windows and macOS
 
-The native Windows job targets Windows x86-64 with MSYS2 UCRT64. It builds Inno Setup and the portable ZIP, tests upgrading from 2.0.1, installer removal, user PATH, existing file associations, Unicode paths and installed/portable programs. It does not redistribute the C toolchain or Boehm. The macOS 15 jobs target Intel and Apple Silicon, build a PKG and archive on each architecture, and test installed and extracted programs. Setup and PKG use artwork derived from the original Wind logo. These 3.0.0 jobs still need a native candidate run. See [installation and dependencies](../INSTALL.md).
+The native Windows job targets Windows x86-64 with MSYS2 UCRT64. It builds Inno Setup and the portable ZIP, tests upgrading from 2.0.1, installer removal, user PATH, existing file associations, Unicode paths and installed/portable programs. It does not redistribute the C toolchain or Boehm. The macOS 15 jobs target Intel and Apple Silicon, build a PKG and archive on each architecture, and test installed and extracted programs. Setup and PKG use artwork derived from the original Wind logo. These 4.0.0 jobs still need a native candidate run. See [installation and dependencies](../INSTALL.md).
 
 For native WGC qualification, use two UCRT64 environments with only their native toolchain on `PATH`. In the first, keep Boehm and run `packaging/smoke.py` on staged, installed and extracted Wind with both `--wgc` and `--boehm`, using `gcc` and `clang`. In the second, omit the UCRT64 `gc` package and run the explicit-WGC matrix on the same artifacts; the general smoke script also runs the default collector, so it is for the first environment. Check PE imports of generated applications as well as `wind.exe`. The local qualification suite covers the collector, exception cleanup, profiling and Memcheck; it is not part of the public distribution. Native Windows qualification is pending.

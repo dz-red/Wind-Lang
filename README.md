@@ -1,12 +1,12 @@
 English | [Русский](README.ru.md)
 
-# Wind 3.0.0
+# Wind 4.0.0
 
 <img width="180" alt="Wind — DZ-RED" src="logos/wind_1024x1024.png" />
 
 Wind is a statically typed language with type inference for `var`. Its compiler translates `.wnd` files to C and invokes GCC. Hosted is the default target; on Linux it uses Wind’s garbage collector (WGC) by default.
 
-[Installation](INSTALL.md) · [Package status](packaging/README.md) · [V2 migration](MIGRATION.md) · [Language reference (Russian)](LANGUAGE.md)
+[Installation](INSTALL.md) · [Package status](packaging/README.md) · [Migration](MIGRATION.md) · [Language reference (Russian)](LANGUAGE.md)
 
 See [installation and verification](INSTALL.md) for native packages, Windows Setup and portable ZIP, macOS PKG and archives, and the Linux source build.
 
@@ -107,7 +107,7 @@ Optional system utilities provide GPU, display, disk, and package information wh
 
 Linux x86‑64 and macOS Intel/Apple Silicon default to WGC; `--boehm` requires
 the Boehm headers and library. Windows x86‑64 with MSYS2 UCRT64 defaults to
-Boehm; explicit `--wgc` is available pending native qualification.
+Boehm; explicit `--wgc` is also available.
 See [installation and verification](INSTALL.md) for toolchains and SHA-256
 instructions. Compiler and runtime sources are in [`src/`](src/) and [`runtime/`](runtime/).
 

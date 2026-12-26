@@ -1,5 +1,5 @@
 Name:           wind-lang
-Version:        3.0.0
+Version:        4.0.0
 Release:        1%{?dist}
 Summary:        Compiler for the Wind programming language
 License:        GPL-3.0-only AND MIT
@@ -67,6 +67,8 @@ fi
 %license %{_datadir}/licenses/wind/*
 
 %changelog
+* Sat Dec 26 2026 Wind project <dz-red@users.noreply.github.com> - 4.0.0-1
+- Qualify V4 Native contracts and verify installed package snapshots.
 * Thu Dec 10 2026 Wind project <dz-red@users.noreply.github.com> - 3.0.0-1
 - Wind V3 grammar, shared semantic analysis and Hosted/Freestanding OOP.
 * Sat Dec 05 2026 Wind project <dz-red@users.noreply.github.com> - 2.0.1-1
