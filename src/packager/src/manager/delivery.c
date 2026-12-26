@@ -138,8 +138,7 @@ int wpk_archive_member(const char *path, int directory, char out[WPK_PATH]) {
     for (char *p = out; p;) {
         char *end = strchr(p, '/');
         if (end) *end = '\0';
-        int ok = ++depth <= WPK_MAX_DEPTH && wpk_component(p) &&
-            wpk_case_order(p, ".git") && wpk_case_order(p, "wind.lock") && wpk_case_order(p, "wind.lock.guard");
+        int ok = ++depth <= WPK_MAX_DEPTH && wpk_component(p) && !wpk_snapshot_ignored(p);
         if (!ok) return 0;
         if (end) *end++ = '/';
         p = end;

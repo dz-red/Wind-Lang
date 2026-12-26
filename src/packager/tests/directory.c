@@ -9,11 +9,13 @@
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    WpkDir parent, source, outside;
+    WpkDir parent, source, outside, rejected;
     WpkError error;
     assert(wpk_dir_open(argv[1], &parent, &error) == WPK_OK);
     assert(wpk_dir_create(&parent, "source", &source));
     assert(wpk_dir_create(&parent, "outside", &outside));
+    assert(!wpk_dir_create(&parent, "CONIN$", &rejected));
+    assert(!wpk_dir_write(&source, "CONOUT$.txt"));
     FILE *file = wpk_dir_write(&source, "entry.wnd");
     assert(file && fputs("inside", file) >= 0 && !fclose(file));
     file = wpk_dir_write(&outside, "entry.wnd");
@@ -38,6 +40,13 @@ int main(int argc, char **argv) {
 #endif
     wpk_dir_close(&source);
     wpk_dir_close(&outside);
+    WpkDir idle;
+    assert(wpk_dir_create(&parent, "idle", &idle));
+    wpk_dir_close(&idle);
+    char idle_path[WPK_PATH];
+    assert(wpk_join(idle_path, argv[1], "idle"));
+    assert(!wpk_publish(outside_path, idle_path, 0));
+    assert(wpk_kind(outside_path) == WPK_DIR && wpk_kind(idle_path) == WPK_DIR);
     wpk_dir_close(&parent);
     return 0;
 }

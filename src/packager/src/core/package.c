@@ -19,18 +19,23 @@ int wpk_package_name(const char *name) {
     return 1;
 }
 
+int wpk_snapshot_ignored(const char *name) {
+    return !wpk_case_order(name, ".git") || !wpk_case_order(name, "wind.lock") ||
+           !wpk_case_order(name, "wind.lock.guard");
+}
+
 static int member_path(const char *path, const char *suffix) {
     size_t n = strlen(path), length = strlen(suffix);
     if (n <= length || n >= WPK_PATH || strcmp(path + n - length, suffix)) return 0;
     if (path[n - 1] == '/') return 0;
+    unsigned depth = 0;
     while (*path) {
         size_t length = strcspn(path, "/");
         char component[256];
         if (length >= sizeof component) return 0;
         memcpy(component, path, length);
         component[length] = '\0';
-        if (!wpk_component(component) || !wpk_case_order(component, ".git") ||
-            !wpk_case_order(component, "wind.lock")) return 0;
+        if (++depth > WPK_MAX_DEPTH + 1 || !wpk_component(component) || wpk_snapshot_ignored(component)) return 0;
         path += length;
         if (*path) ++path;
     }
@@ -226,6 +231,7 @@ static WpkStatus visit_sources(const WpkDir *dir, const char *path, WpkSourceVis
     WpkStatus status = WPK_OK;
     for (size_t i = 0; i < names.count && status == WPK_OK; ++i) {
         const char *name = names.items[i];
+        if (wpk_snapshot_ignored(name)) continue;
         char member[WPK_PATH];
         if (++*count > WPK_MAX_ENTRIES || !wpk_join(member, path, name)) {
             status = wpk_error(error, "Package exceeds the source traversal limits");

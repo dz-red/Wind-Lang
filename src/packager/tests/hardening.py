@@ -72,6 +72,11 @@ def run(wind, manager, root):
         assert reason in command(manager, *args, status=1).stderr
         assert lock.read_bytes() == saved
 
+    for entry in ("wind.lock.guard/entry.wnd", "CONOUT$/entry.wnd", "d/" * 25 + "entry.wnd"):
+        manifest.write_bytes(MANIFEST + f'entry="{entry}"\n'.encode())
+        assert b"Invalid package entry" in command(manager, *args, status=1).stderr
+        assert lock.read_bytes() == saved
+
     rng = random.Random(0x71D51A)
     for _ in range(72):
         manifest.write_bytes(mutate(rng, MANIFEST))

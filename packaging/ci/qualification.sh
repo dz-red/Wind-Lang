@@ -14,12 +14,14 @@ wind="$prefix/bin/wind"
 pkg="$prefix/bin/wndpkg"
 "$pkg" doctor | grep 'bubblewrap probe passed'
 python3 src/packager/tests/hardening.py "$wind" "$pkg"
-cc -Wall -I src/packager/include -I src/packager/src -I src/packager/vendor/tomlc99 \
-  src/packager/tests/resolver.c src/packager/build/libwndpkg-core.a -o "$prefix/resolver"
-"$prefix/resolver" "$prefix/resolver.lock"
-cc -Wall -I src/packager/vendor/tomlc99 src/packager/tests/toml_alloc.c \
-  src/packager/build/libwndpkg-core.a -o "$prefix/toml-alloc"
-"$prefix/toml-alloc"
+for test in resolver toml_alloc directory; do
+  cc -Wall -I src/packager/include -I src/packager/src -I src/packager/vendor/tomlc99 \
+    "src/packager/tests/$test.c" src/packager/build/libwndpkg-core.a -o "$scratch/$test"
+done
+"$scratch/resolver" "$scratch/resolver.lock"
+"$scratch/toml_alloc"
+mkdir "$scratch/dir-fixture"
+"$scratch/directory" "$scratch/dir-fixture"
 python3 src/packager/tests/variants.py "$wind" "$pkg" native.lock
 python3 src/packager/tests/artifacts.py "$pkg"
 cc -shared -fPIC src/packager/tests/activation_fault.c -o "$scratch/activation-fault.so" -ldl
