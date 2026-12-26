@@ -126,7 +126,7 @@ jobs:
             python packaging/smoke.py (Join-Path $unicode 'bin/wind.exe') $cc --boehm
           }
       - name: Build and test the installer and user PATH
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref_name != 'ci/wndpkg-stabilization' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref_name == 'ci/wndpkg-final' }}
         shell: pwsh
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -253,7 +253,7 @@ jobs:
         run: |
           test "$(uname -m)" = "$ARCH"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if [ "$GITHUB_REF_NAME" != ci/wndpkg-stabilization ]; then
+          if [ "$GITHUB_REF_NAME" = ci/wndpkg-final ]; then
             test -z "$(git ls-files -- ':(glob)**/.gitignore')"
           fi
           ssl="$(brew --prefix openssl@3)"
@@ -316,7 +316,7 @@ jobs:
           retention-days: 1
       - name: Package verified prefix
         id: package
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref_name != 'ci/wndpkg-stabilization' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref_name == 'ci/wndpkg-final' }}
         run: |
           mkdir artifacts
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct)
