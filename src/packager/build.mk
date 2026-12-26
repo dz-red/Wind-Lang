@@ -5,7 +5,7 @@ WPK_CORE = $(WPK_BUILD)/libwndpkg-core.a
 WPK_MANAGER = $(WPK_BUILD)/libwndpkg-manager.a
 WPK_BIN = wndpkg$(if $(WIND_WINDOWS),.exe)
 WPK_CORE_SOURCES = src/core/package.c src/core/semver.c src/core/lockfile.c src/core/managed.c src/core/resolve.c src/core/origin.c \
-	src/core/native.c src/core/elf.c src/core/desktop.c src/core/sdk.c src/core/ffi.c src/core/digest.c \
+	src/core/native.c src/core/elf.c src/core/desktop.c src/core/sdk.c src/core/ffi.c src/core/digest.c src/core/snapshot.c \
 	src/platform/platform.c vendor/tomlc99/toml.c
 WPK_MANAGER_SOURCES = src/manager/install.c src/manager/environment.c src/manager/gc.c \
 	src/manager/registry.c src/manager/delivery.c src/manager/git.c src/manager/buildenv.c src/manager/manual.c

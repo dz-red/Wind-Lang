@@ -16,14 +16,14 @@ typedef struct {
     size_t nroots;
     const char *wind_version;
     const WpkPackage *chosen[WPK_MAX_PACKAGES];
-    unsigned char state[WPK_MAX_PACKAGES];
+    unsigned char height[WPK_MAX_PACKAGES];
     size_t steps;
     size_t diagnostic_rank;
     WpkError *error;
 } Search;
 
 static void report(Search *search, size_t rank, const char *format, ...) {
-    if (rank < search->diagnostic_rank) return;
+    if (!search->error || rank < search->diagnostic_rank) return;
     search->diagnostic_rank = rank;
     va_list args;
     va_start(args, format);
@@ -78,19 +78,25 @@ static int constrain(Search *search, const char *owner, const WpkRequirement *it
 
 static int acyclic(Search *search, size_t index, unsigned depth, size_t rank) {
     const WpkPackage *p = search->chosen[index];
-    if (depth > 128) {
-        report(search, rank, "Dependency graph exceeds the depth limit at '%s'", p->name);
-        return 0;
-    }
-    if (search->state[index] == 2) return 1;
-    if (search->state[index] == 1) {
+    unsigned height = search->height[index];
+    if (height == WPK_VISITING) {
         report(search, rank, "Dependency cycle includes '%s'", p->name);
         return 0;
     }
-    search->state[index] = 1;
-    for (size_t i = 0; i < p->ndeps; ++i)
-        if (!acyclic(search, group(search, p->deps[i].name), depth + 1, rank)) return 0;
-    search->state[index] = 2;
+    if (depth > WPK_MAX_DEPENDENCY_DEPTH ||
+        (height && depth + height - 1 > WPK_MAX_DEPENDENCY_DEPTH)) {
+        report(search, rank, "Dependency graph exceeds the depth limit at '%s'", p->name);
+        return 0;
+    }
+    if (height) return 1;
+    search->height[index] = WPK_VISITING;
+    height = 1;
+    for (size_t i = 0; i < p->ndeps; ++i) {
+        size_t child = group(search, p->deps[i].name);
+        if (!acyclic(search, child, depth + 1, rank)) return 0;
+        if (height <= search->height[child]) height = search->height[child] + 1;
+    }
+    search->height[index] = (unsigned char)height;
     return 1;
 }
 
@@ -106,7 +112,7 @@ static int solve(Search *search, size_t depth) {
         if (p && !constrain(search, p->name, p->deps, p->ndeps, &next, depth * 2 + 1)) return 0;
     }
     if (next == search->count) {
-        memset(search->state, 0, sizeof search->state);
+        memset(search->height, 0, sizeof search->height);
         for (size_t i = 0; i < search->count; ++i)
             if (search->chosen[i] && !acyclic(search, i, 0, depth * 2 + 1)) return 0;
         return 1;

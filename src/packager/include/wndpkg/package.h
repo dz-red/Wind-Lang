@@ -107,6 +107,7 @@ const WpkPackage *wpk_selection_find(const WpkSelection *selection, const char *
 int wpk_has_requirement(const WpkRequirement *items, size_t count, const char *name);
 WpkStatus wpk_package_root(const WpkSelection *selection, const WpkPackage *package,
                            char root[WPK_PATH], WpkError *error);
+WpkStatus wpk_verify_snapshot(const char *path, const char *digest, WpkError *error);
 WpkStatus wpk_source_path(const char *root, const char *entry, char path[WPK_PATH], WpkError *error);
 WpkStatus wpk_source_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error);
 WpkStatus wpk_artifact_open(const char *root, const WpkArtifact *artifact, char path[WPK_PATH], FILE **stream, WpkError *error);

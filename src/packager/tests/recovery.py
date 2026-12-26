@@ -26,13 +26,36 @@ with tempfile.TemporaryDirectory() as tmp:
     install("first")
     lock = client / "wind.lock"
     previous = lock.read_bytes()
+    fault = dict(env, LD_PRELOAD=str(Path(sys.argv[2]).resolve()))
+    for settings in (
+        dict(fault, WIND_FAULT_INPUT=str(root / "second/second.wnd")),
+        dict(fault, WIND_FAULT_STAGED_WRITE=str(root / "store/objects/sha256/.stage-")),
+    ):
+        assert b"copy or hash snapshot" in install("second", expected=1, settings=settings)
+        assert lock.read_bytes() == previous
+        run("doctor", "--recover")
+
+    objects = root / "store/objects/sha256"
+    if len(sys.argv) > 3:
+        sync = dict(env, LD_PRELOAD=str(Path(sys.argv[3]).resolve()))
+        for point in (objects / ".stage-", objects, root / "store/.stage-", client / ".stage-"):
+            install("second", expected=-9, settings=dict(sync, WPK_KILL_DIRECTORY_SYNC=str(point)))
+            assert lock.read_bytes() == previous
+            run("doctor", "--recover")
+            for directory in (objects, root / "store", client):
+                assert not list(directory.glob(".stage-*"))
+
     for action, expected in [("space", 1), ("crash", 73)]:
-        install("second", expected=expected, settings=dict(env, LD_PRELOAD=str(Path(sys.argv[2]).resolve()),
+        install("second", expected=expected, settings=dict(fault,
                 WIND_FAULT_LOCK=str(lock), WIND_FAULT_ACTION=action))
         assert lock.read_bytes() == previous
         run("doctor", "--recover")
         assert lock.read_bytes() == previous
+    if len(sys.argv) > 3:
+        install("second", expected=-9, settings=dict(sync, WPK_KILL_DIRECTORY_SYNC=str(client)))
+        assert b"second" in lock.read_bytes()
+        run("doctor", "--recover")
     install("second")
     assert b"second" in lock.read_bytes()
     run("doctor")
-    print("ENOSPC and interrupted activation: lock preserved, recovery and retry OK")
+    print("Read/short-write errors and interrupted publication: recovery and retry OK")

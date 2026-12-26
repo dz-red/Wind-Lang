@@ -23,6 +23,7 @@ static WpkStatus parse_toml(FILE *stream, const char *path, toml_table_t **out, 
 }
 
 WpkStatus wpk_read_toml(const char *path, toml_table_t **out, WpkError *error) {
+    *out = NULL;
     WpkFileKind kind = wpk_kind(path);
     if (kind == WPK_ABSENT) return WPK_MISSING;
     return parse_toml(kind == WPK_FILE ? wpk_open_read(path) : NULL, path, out, error);
@@ -204,16 +205,23 @@ static int parse_package(const toml_table_t *table, WpkPackage *p, int version) 
 }
 
 static int visit_selection(const WpkSelection *selection, const WpkRequirement *requirement,
-                           unsigned char state[WPK_MAX_PACKAGES], unsigned depth) {
+                           unsigned char heights[WPK_MAX_PACKAGES], unsigned depth) {
     const WpkPackage *p = wpk_selection_find(selection, requirement->name);
-    if (!p || !wpk_package_matches(requirement->range, p) || depth > 128) return 0;
+    if (!p || !wpk_package_matches(requirement->range, p) || depth > WPK_MAX_DEPENDENCY_DEPTH) return 0;
     size_t index = (size_t)(p - selection->items);
-    if (state[index]) return state[index] == 2;
-    state[index] = 1;
-    for (size_t i = 0; i < p->ndeps; ++i)
-        if (!visit_selection(selection, &p->deps[i], state, depth + 1)) return 0;
-    state[index] = 2;
-    return 1;
+    unsigned height = heights[index];
+    if (height == WPK_VISITING) return 0;
+    if (height)
+        return depth + height - 1 <= WPK_MAX_DEPENDENCY_DEPTH ? (int)height : 0;
+    heights[index] = WPK_VISITING;
+    height = 1;
+    for (size_t i = 0; i < p->ndeps; ++i) {
+        int child = visit_selection(selection, &p->deps[i], heights, depth + 1);
+        if (!child) return 0;
+        if (height <= (unsigned)child) height = (unsigned)child + 1;
+    }
+    heights[index] = (unsigned char)height;
+    return (int)height;
 }
 
 static int read_roots(WpkSelection *selection, const toml_table_t *table) {
@@ -233,10 +241,10 @@ static int read_roots(WpkSelection *selection, const toml_table_t *table) {
     }
     const toml_table_t *roots = toml_table_in(table, "roots");
     if (!roots || !requirements(roots, selection->roots, count, &selection->nroots)) return 0;
-    unsigned char state[WPK_MAX_PACKAGES] = {0};
+    unsigned char heights[WPK_MAX_PACKAGES] = {0};
     for (size_t i = 0; i < selection->nroots; ++i)
-        if (!visit_selection(selection, &selection->roots[i], state, 0)) return 0;
-    for (size_t i = 0; i < count; ++i) if (!state[i]) return 0;
+        if (!visit_selection(selection, &selection->roots[i], heights, 0)) return 0;
+    for (size_t i = 0; i < count; ++i) if (!heights[i]) return 0;
     return 1;
 }
 

@@ -304,7 +304,9 @@ providers=[{{target="{target}",kind="system",capability="libm"}}]
     run(wind, "check", "--target=x86_64-elf", "main.wnd", error="Hosted target")
     print("system, manifest-free, Hybrid privacy and aliases OK", flush=True)
     shutil.rmtree(package)
-    shutil.rmtree(root / "include")
+    (root / "include").rename(work / "saved-headers")
+    program("api.scale(1)", check=True, error="snapshot digest mismatch")
+    (work / "saved-headers").rename(root / "include")
     program('''func.gc_visit(int.x) -> int {
     repeat 50 { str.tmp = api.echo_text("visit ${x}") }
     return x
