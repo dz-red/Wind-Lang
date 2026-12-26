@@ -222,8 +222,7 @@ void wind_c_free(const WindCModule *module) {
     }
     free((void *)module->functions);
     free(module->records);
-    for (int i = 0; i < module->nlinks; i++) free(module->links[i]);
-    free(module->digests);
+    for (int i = 0; i < module->nlinks; i++) free(module->links[i].name);
     free(module->links);
     free((void *)module);
 }
@@ -410,8 +409,8 @@ static int inspect_library(Closure *graph, Dependencies *deps, const WpkArtifact
     WindCModule *m = graph->module;
     int i = m->nlinks++;
     graph->files[i] = file;
-    m->links[i] = duplicate(path);
-    strcpy(m->digests[i], file->digest);
+    m->links[i] = (WindNativeLink){.kind = WIND_LINK_ARTIFACT, .name = duplicate(path)};
+    strcpy(m->links[i].digest, file->digest);
     int ok = (!wpk_shared(file->path) || wpk_check_shared(stream, file, shared_dependency, deps)) &&
              wpk_check_digest(stream, file->digest);
     fclose(stream);
@@ -448,7 +447,6 @@ const WindCModule *wind_typed_module(const char *name, const WindSource *source,
     typed_functions(m, api);
     free(api);
     m->links = checked(calloc(WPK_FFI_LIBS + LINK_FILES, sizeof *m->links));
-    m->digests = checked(calloc(LINK_FILES, sizeof *m->digests));
     Closure graph = {.module = m, .selection = selection, .error = error};
     for (size_t j = 0; j < p->nartifacts; j++) {
         if (!add_library(&graph, p, &p->artifacts[j])) {
@@ -457,10 +455,7 @@ const WindCModule *wind_typed_module(const char *name, const WindSource *source,
             return NULL;
         }
     }
-    for (size_t i = 0; i < p->ffi.count; i++) {
-        char flag[WPK_NAME + 2];
-        snprintf(flag, sizeof flag, "-l%s", p->ffi.libraries[i]);
-        m->links[m->nlinks++] = duplicate(flag);
-    }
+    for (size_t i = 0; i < p->ffi.count; i++)
+        m->links[m->nlinks++] = (WindNativeLink){.kind = WIND_LINK_SYSTEM, .name = duplicate(p->ffi.libraries[i])};
     return m;
 }

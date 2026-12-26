@@ -37,6 +37,34 @@ UNSUPPORTED = {
 }
 
 
+def check_conflicting_owner(root, project, options, env):
+    duplicate = root / "alternatecurses"
+    duplicate.mkdir()
+    (duplicate / "wind.toml").write_text('''schema = 2
+[package]
+name = "alternatecurses"
+type = "native"
+[native]
+schema = 1
+mode = "clang"
+headers = ["ncursesw/curses.h"]
+resources = [{name="screen", c_name="WINDOW", create="init", close="close"}]
+functions = [{name="init", symbol="initscr"}, {name="close", symbol="delwin"}]
+[[native.providers]]
+kind = "system"
+target = "x86_64-linux-gnu"
+capability = "ncursesw"
+''')
+    lock = project / "wind.lock"
+    saved = lock.read_bytes()
+    rejected = subprocess.run([options.wndpkg, "install", "--offline", "--local", duplicate],
+                              cwd=project, env=env, timeout=120, capture_output=True, text=True)
+    if rejected.returncode != 1 or "Conflicting C symbol 'initscr'" not in rejected.stderr:
+        raise AssertionError(rejected)
+    if lock.read_bytes() != saved:
+        raise AssertionError("Conflicting resource ownership changed wind.lock")
+
+
 class WindResponse(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path != "/wind":
@@ -125,6 +153,8 @@ def verify(root, name, options):
         output = subprocess.check_output([app], cwd=project, env=env, timeout=30)
     if EXPECTED[name] not in output:
         raise AssertionError((name, EXPECTED[name], output))
+    if name == "ncursesw":
+        check_conflicting_owner(root, project, options, env)
     if name in UNSUPPORTED:
         symbol, diagnostic = UNSUPPORTED[name]
         manifest = package / "wind.toml"

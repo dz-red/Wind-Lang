@@ -64,6 +64,12 @@ typedef struct {
 } WindCFunction;
 
 typedef struct {
+    enum { WIND_LINK_ARTIFACT, WIND_LINK_SYSTEM } kind;
+    char *name;
+    char digest[65];
+} WindNativeLink;
+
+typedef struct {
     const char *name;
     const char *runtime_header, *runtime_source;
     const WindCFunction *functions;
@@ -72,8 +78,7 @@ typedef struct {
     WindCSubscription *subscriptions;
     WindCRecord *records;
     int nrecords, nlinks;
-    char **links;
-    char (*digests)[65];
+    WindNativeLink *links;
 } WindCModule;
 
 const WindCFunction *wind_c_function(const WindCModule *module, const char *name);
