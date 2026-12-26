@@ -1,0 +1,22 @@
+schema = 2
+[package]
+name = "zlib"
+version = "1.0.0"
+type = "native"
+
+[native]
+schema = 1
+mode = "clang"
+headers = ["zlib.h"]
+resources = [{name="file", c_name="gzFile_s", create="open", close="close"}]
+functions = [
+  {name="open", symbol="gzopen", args=[{index=1,policy="borrow_cstr"},{index=2,policy="borrow_cstr"}]},
+  {name="close", symbol="gzclose"},
+  {name="write", symbol="gzwrite", args=[{index=1,policy="borrow_handle",type="file"},{index=2,policy="borrow_bytes",length=3}]},
+  {name="read", symbol="gzread", args=[{index=1,policy="borrow_handle",type="file"},{index=2,policy="borrow_bytes",length=3}]},
+]
+
+[[native.providers]]
+target = "x86_64-linux-gnu"
+kind = "system"
+capability = "zlib"

@@ -638,6 +638,9 @@ const char *wind_token_kind_name(TokenKind kind) {
         case TK_C_CALLBACK: return "C_CALLBACK";
         case TK_C_RECORD: return "C_RECORD";
         case TK_C_RESOURCE: return "C_RESOURCE";
+        case TK_C_MUT_CSTR: return "C_MUT_CSTR";
+        case TK_C_RESOURCE_OUT: return "C_RESOURCE_OUT";
+        case TK_C_NULL_CSTR_OUT: return "C_NULL_CSTR_OUT";
         case TK_TYPE_I32: return "i32";
         case TK_TYPE_U32: return "u32";
         case TK_TYPE_U8: return "u8";

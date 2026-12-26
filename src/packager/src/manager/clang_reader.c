@@ -32,7 +32,8 @@ static const char *target;
                         X(getFunctionTypeCallingConv) X(getClangVersion) X(getTypeDeclaration)                    \
                             X(getCursorDefinition) X(getCursorSemanticParent) X(equalCursors)                     \
                                 X(Cursor_isBitField) X(Cursor_getOffsetOfField) X(Type_getSizeOf)                 \
-                                    X(Type_getAlignOf) X(getTypeSpelling)
+                                    X(Type_getAlignOf) X(getTypeSpelling) X(getEnumDeclIntegerType)               \
+                                        X(getTypedefDeclUnderlyingType)
 
 static struct {
 #define MEMBER(name) __typeof__(&clang_##name) name;
@@ -209,13 +210,25 @@ static TokenKind wind_type(CXType type) {
         if (pointee.kind == CXType_Int) return is_const ? TK_C_CONST_INT_BUFFER : TK_C_INT_BUFFER;
         if (pointee.kind == CXType_Double) return is_const ? TK_C_CONST_FRAC_BUFFER : TK_C_FRAC_BUFFER;
         if (pointee.kind == CXType_FunctionProto) return TK_C_CALLBACK;
-        if ((pointee.kind == CXType_Char_S || pointee.kind == CXType_Char_U) && is_const) return TK_KW_STR;
+        if (pointee.kind == CXType_Char_S || pointee.kind == CXType_Char_U)
+            return is_const ? TK_KW_STR : TK_C_MUT_CSTR;
         break;
     }
     default:
         break;
     }
     return TK_BAD;
+}
+
+static TokenKind function_scalar(CXType type) {
+    CXType canonical = api.getCanonicalType(type);
+    if (canonical.kind == CXType_Enum) {
+        canonical = api.getCanonicalType(api.getEnumDeclIntegerType(api.getTypeDeclaration(canonical)));
+        if (canonical.kind != CXType_Int && canonical.kind != CXType_UInt) return TK_BAD;
+    }
+    if (canonical.kind == CXType_UInt && api.Type_getSizeOf(canonical) == 4) return TK_TYPE_U32;
+    if (canonical.kind == CXType_UChar && api.Type_getSizeOf(canonical) == 1) return TK_TYPE_U8;
+    return wind_type(canonical);
 }
 
 static int scalar_signature(CXType type, WindCCallback *signature) {
@@ -245,16 +258,69 @@ static int copy_identifier(CXCursor cursor, char *out, size_t cap) {
     return valid;
 }
 
+static int resource_tag(CXType type, char tag[WIND_C_RECORD_NAME]) {
+    type = api.getCanonicalType(type);
+    if (type.kind != CXType_Record || api.isVolatileQualifiedType(type)) return 0;
+    CXCursor decl = api.getTypeDeclaration(type);
+    if (decl.kind != CXCursor_StructDecl || api.getCursorSemanticParent(decl).kind != CXCursor_TranslationUnit)
+        return 0;
+    char name[WIND_C_RECORD_NAME];
+    if (!copy_identifier(decl, name, sizeof name)) return 0;
+    CXString spelling = api.getTypeSpelling(type);
+    const char *text = api.getCString(spelling);
+    if (text && !strncmp(text, "const ", 6)) text += 6;
+    int tagged = text && !strncmp(text, "struct ", 7) && !strcmp(text + 7, name);
+    api.disposeString(spelling);
+    if (tagged) strcpy(tag, name);
+    return tagged;
+}
+
 static int resource_pointer(CXType type, WindCPointer *out) {
     type = api.getCanonicalType(type);
     if (type.kind != CXType_Pointer) return 0;
     CXType pointee = api.getCanonicalType(api.getPointeeType(type));
-    if (pointee.kind != CXType_Record || api.isVolatileQualifiedType(pointee)) return 0;
-    CXCursor decl = api.getTypeDeclaration(pointee);
-    if (decl.kind != CXCursor_StructDecl || api.getCursorSemanticParent(decl).kind != CXCursor_TranslationUnit)
-        return 0;
     out->read_only = api.isConstQualifiedType(pointee);
-    return copy_identifier(decl, out->tag, sizeof out->tag);
+    return resource_tag(pointee, out->tag);
+}
+
+static TokenKind output_pointer(CXType type, WindCPointer *out) {
+    if (type.kind != CXType_Pointer) return TK_BAD;
+    CXType slot = api.getCanonicalType(api.getPointeeType(type));
+    if (slot.kind != CXType_Pointer || api.isConstQualifiedType(slot) || api.isVolatileQualifiedType(slot))
+        return TK_BAD;
+    if (wind_type(slot) == TK_KW_STR) return TK_C_NULL_CSTR_OUT;
+    if (resource_pointer(slot, out) && !out->read_only) return TK_C_RESOURCE_OUT;
+    return TK_BAD;
+}
+
+typedef struct {
+    const char *name;
+    WindReaderResource *resource;
+} ResourceLookup;
+
+static enum CXChildVisitResult visit_resource(CXCursor cursor, CXCursor parent, CXClientData data) {
+    (void)parent;
+    ResourceLookup *lookup = data;
+    char name[WIND_C_RECORD_NAME];
+    if ((cursor.kind != CXCursor_StructDecl && cursor.kind != CXCursor_TypedefDecl) ||
+        !copy_identifier(cursor, name, sizeof name) || strcmp(name, lookup->name))
+        return CXChildVisit_Continue;
+    if (cursor.kind == CXCursor_StructDecl) {
+        if (!resource_tag(api.getCursorType(cursor), lookup->resource->tag)) return CXChildVisit_Continue;
+        lookup->resource->invalid_alias = 0;
+        return CXChildVisit_Break;
+    }
+    CXType type = api.getCanonicalType(api.getTypedefDeclUnderlyingType(cursor));
+    lookup->resource->invalid_alias = api.isConstQualifiedType(type) ||
+                                     !resource_tag(type, lookup->resource->tag);
+    return CXChildVisit_Continue;
+}
+
+static WindReaderResource wind_cheader_resource(WindCHeader *header, const char *name) {
+    WindReaderResource resource = {0};
+    ResourceLookup lookup = {name, &resource};
+    api.visitChildren(api.getTranslationUnitCursor(header->unit), visit_resource, &lookup);
+    return resource;
 }
 
 typedef struct {
@@ -338,8 +404,24 @@ typedef struct {
     WindCHeader *header;
     const char *name;
     WindCFunction *out;
+    WindReaderSignature *signature;
     WindCHeaderStatus status;
 } Lookup;
+
+static void type_names(CXType type, WindReaderTypeNames *out) {
+    CXString spelling = api.getTypeSpelling(type);
+    CXString canonical = api.getTypeSpelling(api.getCanonicalType(type));
+    const char *name = api.getCString(spelling), *base = api.getCString(canonical);
+    snprintf(out->spelling, sizeof out->spelling, "%s", name ? name : "");
+    snprintf(out->canonical, sizeof out->canonical, "%s", base ? base : "");
+    api.disposeString(canonical);
+    api.disposeString(spelling);
+}
+
+static enum CXChildVisitResult unsupported(Lookup *lookup, const char *reason) {
+    snprintf(lookup->signature->detail, sizeof lookup->signature->detail, "%s", reason);
+    return CXChildVisit_Break;
+}
 
 static enum CXChildVisitResult visit(CXCursor cursor, CXCursor parent, CXClientData data) {
     (void)parent;
@@ -354,29 +436,35 @@ static enum CXChildVisitResult visit(CXCursor cursor, CXCursor parent, CXClientD
     lookup->status = C_HEADER_UNSUPPORTED;
     CXType original = api.getCursorType(cursor);
     CXType type = api.getCanonicalType(original);
-    if (type.kind != CXType_FunctionProto || api.isFunctionTypeVariadic(type)) return CXChildVisit_Break;
+    if (type.kind != CXType_FunctionProto) return unsupported(lookup, "a C function prototype is required");
+    if (api.isFunctionTypeVariadic(type))
+        return unsupported(lookup, "variadic functions require a fixed C wrapper with explicit argument types");
     enum CXCallingConv convention = api.getFunctionTypeCallingConv(type);
-    if (convention != CXCallingConv_C && convention != CXCallingConv_Default) return CXChildVisit_Break;
+    if (convention != CXCallingConv_C && convention != CXCallingConv_Default)
+        return unsupported(lookup, "only the platform default C calling convention is supported");
     WindCFunction *f = lookup->out;
     f->nargs = api.getNumArgTypes(type);
-    if (f->nargs < 0 || f->nargs > WIND_C_MAX_PARAMS) return CXChildVisit_Break;
+    if (f->nargs < 0 || f->nargs > WIND_C_MAX_PARAMS) return unsupported(lookup, "too many C parameters");
     CXType result = api.getResultType(original);
     if (result.kind == CXType_Invalid) result = api.getResultType(type);
-    if (api.isVolatileQualifiedType(api.getCanonicalType(result))) return CXChildVisit_Break;
+    type_names(result, &lookup->signature->result_names);
     f->result_record = record_type(lookup->header, result);
-    f->result = f->result_record ? TK_C_RECORD : wind_type(result);
+    f->result = f->result_record ? TK_C_RECORD : function_scalar(result);
     if (f->result == TK_BAD && resource_pointer(result, &f->result_pointer)) f->result = TK_C_RESOURCE;
     if (f->result != TK_KW_INT && f->result != TK_KW_FRAC && f->result != TK_KW_VOID && f->result != TK_KW_STR &&
-        f->result != TK_C_RECORD && f->result != TK_C_RESOURCE)
-        return CXChildVisit_Break;
+        f->result != TK_C_RECORD && f->result != TK_C_RESOURCE && f->result != TK_TYPE_U32 &&
+        f->result != TK_TYPE_U8 && f->result != TK_C_MUT_CSTR)
+        f->result = TK_BAD;
+    if (api.isVolatileQualifiedType(api.getCanonicalType(result))) f->result = TK_BAD;
     for (int i = 0; i < f->nargs; i++) {
         CXType raw = api.getArgType(original, (unsigned)i);
         if (raw.kind == CXType_Invalid) raw = api.getArgType(type, (unsigned)i);
         CXType arg = api.getCanonicalType(raw);
-        if (api.isVolatileQualifiedType(arg)) return CXChildVisit_Break;
+        type_names(raw, lookup->signature->arg_names + i);
         f->arg_records[i] = record_type(lookup->header, raw);
-        f->args[i] = f->arg_records[i] ? TK_C_RECORD : wind_type(arg);
+        f->args[i] = f->arg_records[i] ? TK_C_RECORD : function_scalar(arg);
         if (f->args[i] == TK_BAD && resource_pointer(arg, &f->arg_pointers[i])) f->args[i] = TK_C_RESOURCE;
+        if (f->args[i] == TK_BAD) f->args[i] = output_pointer(arg, &f->arg_pointers[i]);
         if (f->args[i] == TK_BAD && arg.kind == _Generic((size_t)0,
                                             unsigned short: CXType_UShort,
                                             unsigned int: CXType_UInt,
@@ -384,17 +472,23 @@ static enum CXChildVisitResult visit(CXCursor cursor, CXCursor parent, CXClientD
                                             unsigned long long: CXType_ULongLong,
                                             default: CXType_Invalid))
             f->args[i] = TK_C_SIZE;
-        if (f->args[i] == TK_BAD || f->args[i] == TK_KW_VOID) return CXChildVisit_Break;
+        if (api.isVolatileQualifiedType(arg) || f->args[i] == TK_KW_VOID || f->args[i] == TK_C_MUT_CSTR)
+            f->args[i] = TK_BAD;
         if (f->args[i] == TK_C_CALLBACK &&
-            !scalar_signature(api.getCanonicalType(api.getPointeeType(arg)), &f->callbacks[i]))
+            !scalar_signature(api.getCanonicalType(api.getPointeeType(arg)), &f->callbacks[i])) {
+            snprintf(lookup->signature->detail, sizeof lookup->signature->detail,
+                     "argument %d requires a default C callback with int/double parameters and int/double/void result",
+                     i + 1);
             return CXChildVisit_Break;
+        }
     }
     lookup->status = C_HEADER_OK;
     return CXChildVisit_Break;
 }
 
-static WindCHeaderStatus wind_cheader_function(WindCHeader *header, const char *name, WindCFunction *out) {
-    Lookup lookup = {header, name, out, C_HEADER_NO_FUNCTION};
+static WindCHeaderStatus wind_cheader_function(WindCHeader *header, const char *name, WindCFunction *out,
+                                               WindReaderSignature *signature) {
+    Lookup lookup = {header, name, out, signature, C_HEADER_NO_FUNCTION};
     api.visitChildren(api.getTranslationUnitCursor(header->unit), visit, &lookup);
     return lookup.status;
 }
@@ -406,14 +500,22 @@ static WindCHeaderStatus wind_cheader_open(const char *header, WindCHeader **out
     return C_HEADER_UNAVAILABLE;
 }
 
-static WindCHeaderStatus wind_cheader_function(WindCHeader *header, const char *name, WindCFunction *out) {
+static WindCHeaderStatus wind_cheader_function(WindCHeader *header, const char *name, WindCFunction *out,
+                                               WindReaderSignature *signature) {
     (void)header;
     (void)name;
     (void)out;
+    (void)signature;
     return C_HEADER_UNAVAILABLE;
 }
 
 static void wind_cheader_free(WindCHeader *header) { (void)header; }
+
+static WindReaderResource wind_cheader_resource(WindCHeader *header, const char *name) {
+    (void)header;
+    (void)name;
+    return (WindReaderResource){0};
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -430,11 +532,17 @@ int main(int argc, char **argv) {
     reply.status = wind_cheader_open(argv[2], &header, reply.detail,
                                      sizeof reply.detail);
     int ok = fwrite(&reply, sizeof reply, 1, stdout) == 1;
-    if (reply.status == C_HEADER_OK)
-        for (int i = 4; ok && i < argc; i++) {
+    if (reply.status == C_HEADER_OK) {
+        int end = 4;
+        while (end < argc && strcmp(argv[end], "--resources")) end++;
+        for (int i = end + 1; ok && i < argc; i++) {
+            WindReaderResource resource = wind_cheader_resource(header, argv[i]);
+            ok = fwrite(&resource, sizeof resource, 1, stdout) == 1;
+        }
+        for (int i = 4; ok && i < end; i++) {
             WindCFunction f = {0};
             WindReaderSignature s = {0};
-            s.status = wind_cheader_function(header, argv[i], &f);
+            s.status = wind_cheader_function(header, argv[i], &f, &s);
             if (s.status == C_HEADER_OK) {
                 s.result = f.result;
                 s.count = f.nargs;
@@ -449,6 +557,7 @@ int main(int argc, char **argv) {
             }
             ok = fwrite(&s, sizeof s, 1, stdout) == 1;
         }
+    }
     wind_cheader_free(header);
     return !ok || fflush(stdout);
 }

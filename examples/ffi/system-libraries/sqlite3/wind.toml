@@ -1,0 +1,32 @@
+schema = 2
+[package]
+name = "sqlite3"
+version = "1.0.0"
+type = "native"
+
+[native]
+schema = 1
+mode = "clang"
+headers = ["sqlite3.h"]
+resources = [
+  {name="database", c_name="sqlite3", create="open", close="close"},
+  {name="statement", c_name="sqlite3_stmt", create="prepare", close="finalize"}
+]
+functions = [
+  {name="initialize", symbol="sqlite3_initialize"},
+  {name="complete", symbol="sqlite3_complete", args=[{index=1,policy="borrow_cstr"}]},
+  {name="glob_match", symbol="sqlite3_strglob", args=[{index=1,policy="borrow_cstr"},{index=2,policy="borrow_cstr"}]},
+  {name="open", symbol="sqlite3_open", args=[{index=1,policy="borrow_cstr"},{index=2,policy="out_handle",type="database"}]},
+  {name="close", symbol="sqlite3_close_v2"},
+  {name="prepare", symbol="sqlite3_prepare_v2", args=[{index=1,policy="borrow_handle",type="database"},{index=2,policy="borrow_cstr",length=3},{index=4,policy="out_handle",type="statement"},{index=5,policy="null_out"}]},
+  {name="bind_int", symbol="sqlite3_bind_int", args=[{index=1,policy="borrow_handle",type="statement"}]},
+  {name="step", symbol="sqlite3_step", args=[{index=1,policy="borrow_handle",type="statement"}]},
+  {name="column_int", symbol="sqlite3_column_int", args=[{index=1,policy="borrow_handle",type="statement"}]},
+  {name="finalize", symbol="sqlite3_finalize"},
+  {name="shutdown", symbol="sqlite3_shutdown"},
+]
+
+[[native.providers]]
+target = "x86_64-linux-gnu"
+kind = "system"
+capability = "sqlite3"

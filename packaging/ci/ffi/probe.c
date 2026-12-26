@@ -2,9 +2,12 @@
 #include "probe.h"
 #include <stdio.h>
 #include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
 
 struct stream { int value; };
 static struct stream slot;
+static struct stream *last_out;
 static int (*handler)(int);
 
 int scale(int n) { return 2 * n; }
@@ -39,6 +42,32 @@ struct stream *stream_open(int value) {
 int stream_read(struct stream *s) { return s->value; }
 int stream_visit(struct stream *s, int (*fn)(int)) { return fn(s->value); }
 int stream_close(struct stream *s) { s->value = 0; return 7; }
+int stream_open_out(int mode, const char *text, int len, StreamAlias **out, const char **tail) {
+    if (*out || tail || len < 0 || (size_t)len != strlen(text)) return 21;
+    if (mode == 2) return 19;
+    if (mode == 3) return 0;
+    if (mode == 4) {
+        *out = last_out;
+        return 20;
+    }
+    StreamAlias *s = malloc(sizeof *s);
+    if (!s) return 22;
+    s->value = mode == 1 ? -1 : len;
+    *out = last_out = s;
+    return mode == 1 ? 17 : 0;
+}
+int stream_close_out(StreamAlias *s) {
+    if (s->value < 0) puts("closed partial");
+    if (last_out == s) last_out = NULL;
+    free(s);
+    return 7;
+}
+FlagBits flag_bits(FlagBits bits) { return bits; }
+unsigned char octet(unsigned char value) { return value; }
+int (stream_inspect)(const StreamAlias *s) { return s->value; }
+int stream_inspect_visit(const StreamAlias *s, int (*fn)(int)) { return fn(s->value); }
+int stream_const_close(const StreamAlias *s) { return s->value; }
+const StreamAlias *stream_current(void) { return &slot; }
 int apply(int (*fn)(int), int x) { return fn(x); }
 void events_on(int (*fn)(int)) { handler = fn; }
 void events_off(void) { handler = NULL; }

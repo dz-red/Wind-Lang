@@ -47,6 +47,8 @@ typedef struct {
     const char *name, *symbol;
     TokenKind result;
     int copy_string;
+    int discard_result;
+    int out_handle;
     int private_member;
     int nargs;
     TokenKind args[WIND_C_MAX_PARAMS];
@@ -79,6 +81,7 @@ TokenKind wind_c_buffer_element(TokenKind type);
 int wind_c_byte_buffer(TokenKind type);
 int wind_c_has_callbacks(const WindCModule *module);
 const char *wind_c_resource_name(const WindCResource *resource);
+const char *wind_c_resource_close(const WindCResource *resource);
 void wind_c_free(const WindCModule *module);
 void wind_c_emit_header(FILE *out, const WindCModule *module, int import_index);
 void wind_c_emit_checks(FILE *out, const WindCModule *module, int import_index);

@@ -103,10 +103,12 @@ def verify(work, options):
                                   'symbol="scale", mode="manual", params=["int"], result="int"')
         manifest.write_text(mixed)
         run(*generate, "--check", cwd=package)
-        for bad in ('symbol="variadic"', 'symbol="no_such_symbol"', 'symbol="scale", result="double"',
-                    'symbol="scale", params=["double"]'):
+        for bad, diagnostic in [('symbol="variadic"', "variadic functions"),
+                                ('symbol="no_such_symbol"', "no C function declaration"),
+                                ('symbol="scale", result="double"', "result has C type 'int'"),
+                                ('symbol="scale", params=["double"]', "argument 1 has C type 'int'")]:
             manifest.write_text(automatic.replace('symbol="scale"', bad))
-            run(*generate, cwd=package, error="unsupported C ABI")
+            run(*generate, cwd=package, error=diagnostic)
             assert interface.read_bytes() == original
         header = package / "include/probe.h"
         source = header.read_text()
@@ -126,7 +128,7 @@ def verify(work, options):
         ]:
             assert before in source
             header.write_text(source.replace(before, after, 1))
-            run(*generate, cwd=package, error="unsupported C ABI")
+            run(*generate, cwd=package, error="Invalid native manifest signature")
             assert interface.read_bytes() == original
         header.write_text(source)
         manifest.write_text(metadata)
@@ -325,6 +327,107 @@ console.print(api.fire(1))''', "-1")
     for name, (body, error) in RUNTIME_ERRORS.items():
         program(body.replace('throw "stop"', 'throw -> "stop"'), error=error)
         print(name, "OK", flush=True)
+    if options.clang_api:
+        extras = '''functions = [
+  {name="flag_bits", symbol="flag_bits", params=["unsigned int"], result="unsigned int"},
+  {name="octet", symbol="octet", params=["unsigned char"], result="unsigned char"},
+  {name="inspect", symbol="stream_inspect", params=["const_handle:stream"], result="int", args=[{index=1,policy="borrow_handle",type="stream"}]},
+  {name="inspect_visit", symbol="stream_inspect_visit", params=["const_handle:stream","callback:handler"], result="int", args=[{index=1,policy="borrow_handle",type="stream"},{index=2,policy="borrow_callback",type="handler"}]},
+  {name="current", symbol="stream_current", params=[], result="const_handle:stream", result_policy="discard_borrowed_handle"},
+'''
+        manifest = other / "wind.toml"
+        manual = (metadata.replace("functions = [", extras)
+                  .replace('c_name="stream"', 'c_name="StreamAlias", c_tag="stream"')
+                  .replace('"unsigned int"', '"uint32_t"').replace('"unsigned char"', '"uint8_t"'))
+        discovered = (automatic.replace("functions = [", extras).replace('c_name="stream"', 'c_name="StreamAlias"')
+                      .replace('params=["const_handle:stream"], result="int", args=', 'args=', 1))
+        manifest.write_text(manual)
+        run(*generate, cwd=other)
+        new_api = other / "wind.api.toml"
+        generated = new_api.read_bytes()
+        assert tomllib.loads(generated.decode())["schema"] == 2
+        assert b'StreamAlias' not in generated
+        manifest.write_text(manual.replace('c_name="StreamAlias"', 'c_name="OtherAlias"'))
+        run(*generate, cwd=other, error="Incompatible native resource alias")
+        assert new_api.read_bytes() == generated
+        manifest.write_text(discovered)
+        run(*generate, "--check", cwd=other)
+        for before, after, error in [
+            ('c_name="StreamAlias"', 'c_name="OtherAlias"', "argument 1"),
+            ('params=["unsigned int"]', 'params=["int"]', "canonical 'unsigned int'"),
+            ('symbol="stream_close"', 'symbol="stream_const_close"', "ownership or lifetime"),
+            ('symbol="stream_inspect", args=', 'symbol="stream_inspect", params=["handle:stream"], args=',
+             "expected handle:stream"),
+            (', result_policy="discard_borrowed_handle"', '', "ownership or lifetime"),
+        ]:
+            assert before in discovered
+            manifest.write_text(discovered.replace(before, after, 1))
+            run(*generate, cwd=other, error=error)
+            assert new_api.read_bytes() == generated
+        manifest.write_text(discovered)
+        run(pkg, "uninstall", "--local", "probe")
+        run(pkg, "install", "--offline", "--local", other)
+        program('''api.current()
+u32.flags = api.flag_bits(4294967295)
+u8.byte = api.octet(255)
+var s = api.stream_open(42)
+var alias = s
+int.value = api.inspect(alias)
+int.closed = api.stream_close(s)
+console.print("${flags} ${byte} ${value} ${closed}")''', "4294967295 255 42 7")
+        for bad in ("api.flag_bits(-1)", "api.flag_bits(4294967296)", "api.octet(256)"):
+            program(bad, check=True, error="integer literal does not fit")
+        program("int.flags = 1\napi.flag_bits(flags)", check=True, error="expects `u32`")
+        program("var borrowed = api.current()", check=True, error="cannot infer type of variable 'borrowed'")
+        program("var s = api.stream_open(1)\nvar alias = s\napi.stream_close(s)\napi.inspect(alias)",
+                error="closed or invalid")
+        program('''global var s = api.stream_open(1)
+func.close_now(int.x) -> int { return api.stream_close(s) }
+api.inspect_visit(s, close_now)''', error="while it is borrowed")
+        print("unsigned boundaries, resource typedefs, const borrowing and C macro names OK", flush=True)
+
+        def output_metadata(base, clang):
+            opening = ('symbol="stream_open", mode="clang"' if clang else
+                       'symbol="stream_open", params=["int"], result="handle:stream"')
+            signature = ('' if clang else
+                         ', params=["int","const char*","int","out_handle:stream","const char**"], result="int"')
+            return (base.replace(opening, 'symbol="stream_open_out"' + signature +
+                                 ', args=[{index=2,policy="borrow_cstr",length=3},'
+                                 '{index=4,policy="out_handle",type="stream"},{index=5,policy="null_out"}]')
+                    .replace('symbol="stream_close"', 'symbol="stream_close_out"'))
+
+        out_manual = output_metadata(manual, False)
+        out_clang = output_metadata(discovered, True)
+        manifest.write_text(out_manual)
+        run(*generate, cwd=other)
+        output_api = new_api.read_bytes()
+        assert tomllib.loads(output_api.decode())["schema"] == 3
+        manifest.write_text(out_clang)
+        run(*generate, "--check", cwd=other)
+        for before, after, error in [
+            (',{index=4,policy="out_handle",type="stream"}', '', "argument 4 requires the explicit out_handle"),
+            (',{index=5,policy="null_out"}', '', "argument 5 requires the explicit null_out"),
+            ('policy="borrow_cstr",length=3', 'policy="borrow_cstr",length=4', "ownership or lifetime"),
+            ('policy="out_handle",type="stream"', 'policy="out_handle",type="other"', "ownership"),
+            ('create="stream_open"', 'create="stream_read"', "ownership or lifetime"),
+        ]:
+            assert before in out_clang
+            manifest.write_text(out_clang.replace(before, after, 1))
+            run(*generate, cwd=other, error=error)
+            assert new_api.read_bytes() == output_api
+        manifest.write_text(out_clang)
+        run(pkg, "uninstall", "--local", "probe")
+        run(pkg, "install", "--offline", "--local", other)
+        program('''var s = api.stream_open(0, "Ж!")
+console.print(api.inspect(s))
+console.print(api.stream_close(s))''', "3\n7")
+        program('api.stream_open(1, "abc")', "closed partial", error="failed (status 17)")
+        program('api.stream_open(2, "")', "", error="failed (status 19)")
+        program('api.stream_open(3, "")', "", error="constructor returned NULL")
+        program('var s = api.stream_open(0, "one")\napi.stream_open(4, "two")', "", error="already owned")
+        program('var s = api.stream_open(0, "")\napi.stream_close(s)\napi.inspect(s)', error="closed or invalid")
+        program('api.stream_open(0, "abc", 3)', check=True, error="expects 2 argument")
+        print("owned outputs, partial cleanup, ignored output and UTF-8 byte length OK", flush=True)
 
 
 if __name__ == "__main__":

@@ -1462,6 +1462,9 @@ static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int
         fputs("__attribute__((unused)) static int _wind_buffer_length(size_t n) {\n"
               "    if (n > INT_MAX) { fputs(\"Wind: C buffer length exceeds INT_MAX\\n\", stderr); exit(EXIT_FAILURE); }\n"
               "    return (int)n;\n}\n"
+              "__attribute__((unused)) static unsigned int _wind_buffer_uint_length(size_t n) {\n"
+              "    if (n > UINT_MAX) { fputs(\"Wind: C buffer length exceeds UINT_MAX\\n\", stderr); exit(EXIT_FAILURE); }\n"
+              "    return (unsigned int)n;\n}\n"
               "__attribute__((unused)) static size_t _wind_shared_length(size_t a, size_t b) {\n"
               "    if (a != b) { fputs(\"Wind: C buffers sharing a length must have equal lengths\\n\", stderr); exit(EXIT_FAILURE); }\n"
               "    return a;\n}\n\n", out);

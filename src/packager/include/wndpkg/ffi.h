@@ -33,7 +33,14 @@ typedef enum {
     WP_CONST_U8,
     WP_RECORD,
     WP_HANDLE,
-    WP_CALLBACK
+    WP_CALLBACK,
+    WP_UINT,
+    WP_UCHAR,
+    WP_CONST_HANDLE,
+    WP_MUT_CSTR,
+    WP_OUT_HANDLE,
+    WP_NULL_CSTR_OUT,
+    WP_KIND_COUNT
 } WpkKind;
 
 typedef struct {
@@ -51,7 +58,7 @@ typedef struct {
 
 typedef struct {
     char name[WPK_NAME], symbol[WPK_NAME];
-    int exported, count;
+    int exported, count, discard_result;
     WpkType result, args[WPK_API_ARGS];
     unsigned lengths[WPK_API_ARGS];
     char off[WPK_NAME];
@@ -68,4 +75,5 @@ WpkStatus wpk_api_open(const char *root, const WpkPackage *package, char path[WP
 WpkStatus wpk_api_decode(const char *data, const WpkPackage *package, WpkApi *api, WpkError *error);
 int wpk_check_digest(FILE *file, const char *expected);
 const char *wpk_c_type(WpkKind kind);
+int wpk_is_handle(WpkKind kind);
 #endif

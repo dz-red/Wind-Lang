@@ -70,6 +70,7 @@ WType hosted_scalar_conversion(const char *name);
 WType hosted_native_return_type(const char *name);
 WType hosted_c_value_type(const HostedTypeQuery *q, TokenKind kind, const WindCRecord *record,
                          const WindCResource *resource);
+WType hosted_c_result_type(const HostedTypeQuery *q, const WindCFunction *function);
 const WindCRecord *hosted_record_type(const HostedTypes *types, WType type);
 int hosted_record_field(const HostedTypeQuery *q, const Expr *expr, WType *type);
 int hosted_binding_function(const HostedTypeQuery *q, const Expr *callee, const WindCFunction **result);

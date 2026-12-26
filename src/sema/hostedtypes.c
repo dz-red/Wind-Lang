@@ -149,6 +149,12 @@ WType hosted_c_value_type(const HostedTypeQuery *q, TokenKind kind, const WindCR
     return (WType)(WT_C_RECORD_BASE + i);
 }
 
+WType hosted_c_result_type(const HostedTypeQuery *q, const WindCFunction *function) {
+    if (function->discard_result) return WT_VOID;
+    if (function->copy_string) return WT_STR;
+    return hosted_c_value_type(q, function->result, function->result_record, function->result_resource);
+}
+
 static const NativeImport *package_alias_binding(const HostedTypeQuery *q, const char *name, const char *member) {
     const Program *program = q->types->program;
     const ModuleAlias *alias = hosted_names_alias(q->types->names, name, strlen(name));
@@ -440,7 +446,7 @@ static WType identifier_call_type(const HostedTypeQuery *q, const Expr *call, co
     if (result != WT_UNKNOWN) return result;
     const WindCFunction *binding;
     if (!hosted_binding_function(q, call->as.call.callee, &binding)) return WT_ERROR;
-    if (binding) return hosted_c_value_type(q, binding->result, binding->result_record, binding->result_resource);
+    if (binding) return hosted_c_result_type(q, binding);
     if (hosted_names_value(types->names, name).elem == WT_UNKNOWN) {
         WType cast = hosted_base_type(wind_fixed_integer_type(name));
         if (hosted_is_fixed(cast)) return cast;
@@ -452,7 +458,7 @@ static WType identifier_call_type(const HostedTypeQuery *q, const Expr *call, co
 static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
     const WindCFunction *binding;
     if (!hosted_binding_function(q, callee, &binding)) return WT_ERROR;
-    if (binding) return hosted_c_value_type(q, binding->result, binding->result_record, binding->result_resource);
+    if (binding) return hosted_c_result_type(q, binding);
     const Expr *receiver = callee->as.dot.obj;
     const char *method = callee->as.dot.field;
     if (receiver->kind == EX_IDENT) {

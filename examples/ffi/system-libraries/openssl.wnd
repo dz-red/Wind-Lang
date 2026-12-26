@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: MIT
+use openssl
+
+var number = openssl.create()
+int.set = openssl.set_bit(number, 71)
+int.bits = openssl.bits(number)
+openssl.close(number)
+int.data[4]
+int.filled = openssl.fill(data)
+console.print("OpenSSL ${set} ${bits} ${filled}")

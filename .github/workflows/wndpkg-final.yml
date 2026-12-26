@@ -2,7 +2,7 @@ name: Wind native qualification
 
 on:
   push:
-    branches: [ci/wndpkg-final]
+    branches: [ci/wndpkg-final, ci/wndpkg-stabilization]
 
 permissions:
   contents: read
@@ -30,6 +30,9 @@ jobs:
           test "$(uname -m)" = "${{ matrix.runner == 'ubuntu-24.04-arm' && 'aarch64' || 'x86_64' }}"
           sudo apt-get update -qq
           sudo apt-get install -y bubblewrap libgc-dev libclang-dev libcurl4-openssl-dev libarchive-dev libcjson-dev libssl-dev cmake meson ninja-build
+          if test '${{ matrix.libc }}' = gnu && test "$(uname -m)" = x86_64; then
+            sudo apt-get install -y libsdl2-dev libncurses-dev libsqlite3-dev zlib1g-dev libuv1-dev xvfb xauth
+          fi
           if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
@@ -53,6 +56,15 @@ jobs:
               --clearenv --setenv HOME /tmp --setenv PATH /usr/bin:/bin:/usr/sbin:/sbin \
               -- bash packaging/ci/qualification.sh musl
           fi
+      - name: Run real C library examples
+        if: matrix.libc == 'gnu' && matrix.runner == 'ubuntu-24.04'
+        run: |
+          set -eu
+          for cc in gcc clang; do
+            for gc in wgc boehm; do
+              xvfb-run -a python3 packaging/ci/ffi/system_libraries.py ./wind ./wndpkg --cc "$cc" --gc "$gc"
+            done
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ !cancelled() && hashFiles('native.lock') != '' }}
         with:
@@ -114,7 +126,7 @@ jobs:
             python packaging/smoke.py (Join-Path $unicode 'bin/wind.exe') $cc --boehm
           }
       - name: Build and test the installer and user PATH
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref_name != 'ci/wndpkg-stabilization' }}
         shell: pwsh
         env:
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
@@ -240,7 +252,9 @@ jobs:
         run: |
           test "$(uname -m)" = "$ARCH"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test -z "$(git ls-files -- ':(glob)**/.gitignore')"
+          if [ "$GITHUB_REF_NAME" != ci/wndpkg-stabilization ]; then
+            test -z "$(git ls-files -- ':(glob)**/.gitignore')"
+          fi
           ssl="$(brew --prefix openssl@3)"
           json="$(brew --prefix cjson)"
           delivery_cppflags="-I$json/include"
@@ -300,7 +314,7 @@ jobs:
           retention-days: 1
       - name: Package verified prefix
         id: package
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && github.ref_name != 'ci/wndpkg-stabilization' }}
         run: |
           mkdir artifacts
           export SOURCE_DATE_EPOCH=$(git show -s --format=%ct)

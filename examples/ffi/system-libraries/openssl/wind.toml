@@ -1,0 +1,23 @@
+schema = 2
+[package]
+name = "openssl"
+version = "1.0.0"
+type = "native"
+
+[native]
+schema = 1
+mode = "clang"
+headers = ["openssl/bn.h","openssl/rand.h"]
+resources = [{name="number", c_name="BIGNUM", create="create", close="close"}]
+functions = [
+  {name="create", symbol="BN_new"},
+  {name="close", symbol="BN_free"},
+  {name="set_bit", symbol="BN_set_bit", args=[{index=1,policy="borrow_handle",type="number"}]},
+  {name="bits", symbol="BN_num_bits", args=[{index=1,policy="borrow_handle",type="number"}]},
+  {name="fill", symbol="RAND_bytes", args=[{index=1,policy="borrow_bytes",length=2}]},
+]
+
+[[native.providers]]
+target = "x86_64-linux-gnu"
+kind = "system"
+capability = "crypto"

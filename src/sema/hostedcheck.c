@@ -71,15 +71,18 @@ int hosted_check_binding_call(const HostedTypeQuery *q, const HostedNames *names
     if (callee->kind == EX_DOT) snprintf(name, sizeof name, "%.70s.%.70s", callee->as.dot.obj->as.ident, binding->name);
     else snprintf(name, sizeof name, "%.150s", callee->as.ident);
     *plan = (HostedBindingPlan){0};
-    plan->result_type = hosted_c_value_type(q, binding->result, binding->result_record, binding->result_resource);
+    plan->result_type = hosted_c_result_type(q, binding);
     if (plan->result_type == WT_ERROR) return 0;
     int nargs = 0;
     for (int i = 0; i < binding->nargs; i++) {
         plan->callback[i] = -1;
         if (binding->buffer_lengths[i]) plan->source_buffers[binding->buffer_lengths[i] - 1] |= 1u << i;
     }
-    for (int i = 0; i < binding->nargs; i++)
-        plan->arg_index[i] = plan->source_buffers[i] ? -1 : nargs++;
+    for (int i = 0; i < binding->nargs; i++) {
+        TokenKind kind = binding->args[i];
+        plan->arg_index[i] = plan->source_buffers[i] || kind == TK_C_RESOURCE_OUT || kind == TK_C_NULL_CSTR_OUT
+                                 ? -1 : nargs++;
+    }
     if (call->as.call.nargs != nargs) {
         if (!nargs) snprintf(message, sizeof message, "`%s()` expects no arguments", name);
         else snprintf(message, sizeof message, "`%s()` expects %d argument(s), got %d", name, nargs, call->as.call.nargs);
@@ -114,7 +117,7 @@ int hosted_check_binding_call(const HostedTypeQuery *q, const HostedNames *names
         WType expected = hosted_c_value_type(q, binding->args[i], binding->arg_records[i], binding->arg_resources[i]);
         if (expected == WT_ERROR) return 0;
         plan->arg_types[i] = expected;
-        WType actual = hosted_expr_type(q, arg, WT_UNKNOWN);
+        WType actual = hosted_expr_type(q, arg, wind_is_fixed_integer(expected) ? expected : WT_UNKNOWN);
         if (actual == WT_ERROR) return 0;
         if (binding->arg_resources[i]) plan->has_resources = 1;
         if (expected != actual) {

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT
+use zlib
+
+int.sent[4]
+sent[1] = 123456789
+sent[2] = -1
+sent[3] = 42
+var writer = zlib.open("wind-roundtrip.gz", "wb")
+int.written = zlib.write(writer, sent)
+int.closed_write = zlib.close(writer)
+int.received[4]
+var reader = zlib.open("wind-roundtrip.gz", "rb")
+int.read = zlib.read(reader, received)
+int.eof = zlib.read(reader, received)
+int.closed_read = zlib.close(reader)
+console.print("zlib ${written} ${closed_write} ${read} ${eof} ${closed_read} ${received[0]} ${received[1]} ${received[2]} ${received[3]}")

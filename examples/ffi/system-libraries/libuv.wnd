@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: MIT
+use libuv as uv
+
+global int.total = 0
+func.on_tick(int.tick) -> int {
+    total += tick
+    return 1
+}
+
+var event_loop = uv.create()
+int.before = uv.alive(event_loop)
+int.result = uv.run(event_loop, 2)
+int.after = uv.alive(event_loop)
+uv.close(event_loop)
+int.ticks = uv.tick(3, on_tick)
+console.print("libuv ${before} ${result} ${after} ${ticks} ${total}")

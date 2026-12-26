@@ -1,0 +1,28 @@
+schema = 2
+[package]
+name = "curl"
+version = "1.0.0"
+type = "native"
+
+[build]
+system = "make"
+output = "libqualification.a"
+
+[native]
+schema = 1
+mode = "clang"
+headers = ["curl/curl.h", "qual_curl.h"]
+resources = [{name="url", c_name="CURLU", create="create", close="close"}]
+callbacks = [{name="receive", params=["int"], result="int"}]
+functions = [
+  {name="create", symbol="curl_url"},
+  {name="close", symbol="curl_url_cleanup"},
+  {name="set", symbol="curl_url_set", args=[{index=1,policy="borrow_handle",type="url"},{index=3,policy="borrow_cstr"}]},
+  {name="error", symbol="curl_url_strerror", result_policy="copy_cstr"},
+  {name="get", symbol="qual_http_get", args=[{index=1,policy="borrow_cstr"},{index=2,policy="borrow_callback",type="receive"}]},
+]
+
+[[native.providers]]
+target = "x86_64-linux-gnu"
+kind = "source"
+libraries = ["curl"]

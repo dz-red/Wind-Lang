@@ -1,0 +1,27 @@
+schema = 2
+[package]
+name = "sdl2"
+version = "1.0.0"
+type = "native"
+
+[native]
+schema = 1
+mode = "clang"
+headers = ["SDL2/SDL.h"]
+resources = [{name="window", c_name="SDL_Window", create="create", close="destroy"}]
+functions = [
+  {name="init", symbol="SDL_Init", params=["unsigned int"], result="int"},
+  {name="quit", symbol="SDL_Quit"},
+  {name="create", symbol="SDL_CreateWindow", args=[{index=1,policy="borrow_cstr"}]},
+  {name="destroy", symbol="SDL_DestroyWindow"},
+  {name="window_id", symbol="SDL_GetWindowID", args=[{index=1,policy="borrow_handle",type="window"}]},
+  {name="pump", symbol="SDL_PumpEvents"},
+  {name="has_event", symbol="SDL_HasEvent"},
+  {name="flush", symbol="SDL_FlushEvent"},
+  {name="register", symbol="SDL_RegisterEvents"},
+]
+
+[[native.providers]]
+target = "x86_64-linux-gnu"
+kind = "system"
+capability = "SDL2"

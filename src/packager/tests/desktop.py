@@ -41,18 +41,48 @@ with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
         (pkg / "include").mkdir(parents=True)
         lib = pkg / "lib"
         lib.mkdir()
-        (pkg / "include/scale.h").write_text("int scale(int);\n")
+        extended = kind == "shared"
+        declarations = "int scale(int);\n"
+        if extended:
+            declarations += """typedef struct counter CounterAlias;
+CounterAlias *counter_create(void);
+void counter_close(CounterAlias *);
+int counter_read(const CounterAlias *);
+unsigned int roundtrip(unsigned int);
+"""
+        (pkg / "include/scale.h").write_text(declarations)
         src = pkg / "scale.c"
-        src.write_text(("#ifdef _WIN32\n__declspec(dllexport)\n#endif\n" if "shared" in kind else "") +
-                       "int scale(int n){return 2*n;}\n")
+        source = ("#ifdef _WIN32\n#define EXPORT __declspec(dllexport)\n#else\n#define EXPORT\n#endif\n"
+                  if "shared" in kind else "#define EXPORT\n")
+        source += "EXPORT int scale(int n){return 2*n;}\n"
+        if extended:
+            source += """struct counter { int value; };
+static struct counter counter = {42};
+EXPORT struct counter *counter_create(void) { return &counter; }
+EXPORT void counter_close(struct counter *c) { c->value = 0; }
+EXPORT int counter_read(const struct counter *c) { return c->value; }
+EXPORT unsigned int roundtrip(unsigned int flags) { return flags; }
+"""
+        src.write_text(source)
         filename = "libscale" + (suffix if "shared" in kind else ".a")
         flags = (["-shared", "-Wl,--out-implib," + filename + ".a"] if windows else
                  ["-dynamiclib", "-Wl,-install_name,@rpath/" + filename])
         header, symbol = ("stdlib.h", "abs") if kind == "system" else ("scale.h", "scale")
+        functions = [f'{{name="scale",symbol="{symbol}",params=["int"],result="int"}}']
+        resources = ""
+        if extended:
+            resources = ('resources=[{name="counter",c_name="CounterAlias",c_tag="counter",'
+                         'create="counter_create",close="counter_close"}]\n')
+            functions += [
+                '{name="counter_create",symbol="counter_create",params=[],result="handle:counter"}',
+                '{name="counter_close",symbol="counter_close",params=["handle:counter"],result="void"}',
+                '{name="counter_read",symbol="counter_read",params=["const_handle:counter"],result="int",'
+                'args=[{index=1,policy="borrow_handle",type="counter"}]}',
+                '{name="roundtrip",symbol="roundtrip",params=["unsigned int"],result="unsigned int"}',
+            ]
         prefix = (f'schema=2\n[package]\nname="desktopcalc"\ntype="native"\n'
-                  f'[native]\nschema=1\nmode="manual"\nheaders=["{header}"]\n'
-                  f'functions=[{{name="scale",symbol="{symbol}",params=["int"],result="int"}}]\n'
-                  f'[[native.providers]]\ntarget="{target}"\n')
+                  f'[native]\nschema=1\nmode="manual"\nheaders=["{header}"]\n{resources}'
+                  f'functions=[{",".join(functions)}]\n[[native.providers]]\ntarget="{target}"\n')
         if kind == "system":
             provider = 'kind="system"\ncapability="libc"\n'
         elif kind.startswith("source"):
@@ -84,10 +114,18 @@ with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
         assert not (work / "wind.lock").exists()
         if prepared:
             (pkg / "wind.toml").unlink()
-            run(helper, *("lib/" + file.name for file in sorted(lib.iterdir())), cwd=pkg)
+            run(helper, *(["--extended"] if extended else []),
+                *("lib/" + file.name for file in sorted(lib.iterdir())), cwd=pkg)
         run(*install, cwd=work)
         arg = -42 if kind == "system" else 21
-        (work / "main.wnd").write_text(f"use desktopcalc\nconsole.print(desktopcalc.scale({arg}))\n")
+        program = f"use desktopcalc\nconsole.print(desktopcalc.scale({arg}))\n"
+        if extended:
+            program += """var c = desktopcalc.counter_create()
+console.print(desktopcalc.counter_read(c))
+desktopcalc.counter_close(c)
+console.print(desktopcalc.roundtrip(4294967295))
+"""
+        (work / "main.wnd").write_text(program)
         run(wind, "build", "--" + gc, "--cc=" + cc, "main.wnd", cwd=work)
         lock = work / "wind.lock"
         original = lock.read_bytes()
@@ -104,7 +142,8 @@ with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
             shutil.move(path, moved)
         shutil.rmtree(root / "store")
         clean = {k:v for k,v in env.items() if not k.startswith(("DYLD_", "LD_", "WNDPKG_"))}
-        assert run(moved / app, settings=clean).strip() == "42"
+        assert run(moved / app, settings=clean).splitlines() == (
+            ["42", "42", "4294967295"] if extended else ["42"])
         if "shared" in kind:
             next(moved.rglob(filename)).unlink()
             run(moved / app, settings=clean, fail=True)

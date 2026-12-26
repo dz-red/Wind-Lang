@@ -43,8 +43,12 @@ static int array(const toml_table_t *t, const char *key, int max, const toml_arr
 }
 
 static int type(const WpkApi *api, const char *name, WpkType *out) {
-    for (int i = WP_VOID; i < WP_RECORD; i++) {
-        if (!strcmp(name, wpk_c_type(i))) {
+    if (!strcmp(name, "uint32_t")) name = "unsigned int";
+    if (!strcmp(name, "uint8_t")) name = "unsigned char";
+    if (!strcmp(name, "int32_t")) name = "int";
+    for (int i = WP_VOID; i < WP_KIND_COUNT; i++) {
+        const char *c_name = wpk_c_type(i);
+        if (c_name && !strcmp(name, c_name)) {
             out->kind = i;
             return 1;
         }
@@ -54,6 +58,14 @@ static int type(const WpkApi *api, const char *name, WpkType *out) {
     for (int i = 0; i < api->ntypes; i++) {
         const WpkNamedType *t = api->types + i;
         if (strcmp(t->name, sep + 1)) continue;
+        if (t->kind == WP_HANDLE && !strncmp(name, "const_handle:", sizeof "const_handle:" - 1)) {
+            *out = (WpkType){WP_CONST_HANDLE, (unsigned)i};
+            return 1;
+        }
+        if (t->kind == WP_HANDLE && !strncmp(name, "out_handle:", sizeof "out_handle:" - 1)) {
+            *out = (WpkType){WP_OUT_HANDLE, (unsigned)i};
+            return 1;
+        }
         const char *prefix = t->kind == WP_RECORD ? "record:" : t->kind == WP_HANDLE ? "handle:" : "callback:";
         if (strncmp(name, prefix, strlen(prefix))) return 0;
         *out = (WpkType){t->kind, (unsigned)i};
@@ -64,7 +76,7 @@ static int type(const WpkApi *api, const char *name, WpkType *out) {
 
 static int named_types(const toml_table_t *native, WpkApi *api) {
     const char *lists[] = {"records", "resources", "callbacks"};
-    const char *fields[] = {"name c_name kind fields", "name c_name create close", "name params result"};
+    const char *fields[] = {"name c_name kind fields", "name c_name c_tag create close", "name params result"};
     for (int group = 0; group < 3; group++) {
         const toml_array_t *list;
         int n = array(native, lists[group], WPK_API_TYPES - api->ntypes, &list);
@@ -77,6 +89,7 @@ static int named_types(const toml_table_t *native, WpkApi *api) {
             if (group != 2 && !id(v, "c_name", t->c_name)) return 0;
             if (group == 1) {
                 if (!id(v, "create", t->create) || !id(v, "close", t->close)) return 0;
+                if (toml_key_exists(v, "c_tag") && !id(v, "c_tag", t->c_name)) return 0;
                 continue;
             }
             char value[WPK_NAME];
@@ -130,16 +143,21 @@ static int policies(const toml_table_t *v, const WpkApi *api, WpkFunction *f) {
         char policy[WPK_NAME], ref[WPK_NAME];
         if (seen[k]++ || !GET(r, "policy", policy)) return 0;
         WpkType arg = f->args[k];
-        if (arg.kind >= WP_INTS && arg.kind <= WP_CONST_U8) {
+        if ((arg.kind >= WP_INTS && arg.kind <= WP_CONST_U8) ||
+            (arg.kind == WP_CSTR && toml_key_exists(r, "length"))) {
             toml_datum_t len = toml_int_in(r, "length");
             if (!len.ok || len.u.i < 1 || len.u.i > f->count || toml_key_exists(r, "type") ||
-                strcmp(policy, arg.kind >= WP_BYTES ? "borrow_bytes" : "borrow_buffer"))
+                strcmp(policy, arg.kind == WP_CSTR ? "borrow_cstr" :
+                               arg.kind >= WP_BYTES ? "borrow_bytes" : "borrow_buffer"))
                 return 0;
             f->lengths[k] = (unsigned)len.u.i;
-        } else if (arg.kind == WP_HANDLE || arg.kind == WP_CALLBACK) {
+        } else if (wpk_is_handle(arg.kind) || arg.kind == WP_OUT_HANDLE || arg.kind == WP_CALLBACK) {
             if (toml_key_exists(r, "length") || !GET(r, "type", ref) || strcmp(ref, api->types[arg.id].name) ||
-                strcmp(policy, arg.kind == WP_HANDLE ? "borrow_handle" : "borrow_callback"))
+                strcmp(policy, arg.kind == WP_OUT_HANDLE ? "out_handle" :
+                               wpk_is_handle(arg.kind) ? "borrow_handle" : "borrow_callback"))
                 return 0;
+        } else if (arg.kind == WP_NULL_CSTR_OUT) {
+            if (strcmp(policy, "null_out") || !keys(r, "index policy")) return 0;
         } else if (arg.kind != WP_CSTR || strcmp(policy, "borrow_cstr") || !keys(r, "index policy"))
             return 0;
     }
@@ -149,7 +167,13 @@ static int policies(const toml_table_t *v, const WpkApi *api, WpkFunction *f) {
             if (seen[j]) return 0;
         } else if (t.kind == WP_CALLBACK && *f->off) {
             if (seen[j]) return 0;
-        } else if ((t.kind == WP_HANDLE || t.kind == WP_CALLBACK || t.kind == WP_CSTR) && !seen[j])
+        } else if (t.kind == WP_OUT_HANDLE || t.kind == WP_NULL_CSTR_OUT) {
+            if (!seen[j]) {
+                fprintf(stderr, "wndpkg: '%s': argument %d requires the explicit %s policy\n",
+                        f->symbol, j + 1, t.kind == WP_OUT_HANDLE ? "out_handle" : "null_out");
+                return 0;
+            }
+        } else if ((wpk_is_handle(t.kind) || t.kind == WP_CALLBACK || t.kind == WP_CSTR) && !seen[j])
             return 0;
     }
     return 1;
@@ -167,8 +191,16 @@ static int scalar_kind(TokenKind token) {
         return WP_DOUBLE;
     case TK_KW_STR:
         return WP_CSTR;
+    case TK_C_MUT_CSTR:
+        return WP_MUT_CSTR;
+    case TK_C_NULL_CSTR_OUT:
+        return WP_NULL_CSTR_OUT;
     case TK_C_SIZE:
         return WP_SIZE;
+    case TK_TYPE_U32:
+        return WP_UINT;
+    case TK_TYPE_U8:
+        return WP_UCHAR;
     case TK_C_INT_BUFFER:
         return WP_INTS;
     case TK_C_CONST_INT_BUFFER:
@@ -192,8 +224,8 @@ static int scalar_kind(TokenKind token) {
 
 static int matches(const WpkNamedType *t, TokenKind token, const WindCRecord *r, const WindCPointer *ptr,
                    const WindCCallback *cb) {
-    if (token == TK_C_RESOURCE)
-        return t->kind == WP_HANDLE && !ptr->read_only && !strncmp(t->c_name, ptr->tag, sizeof ptr->tag);
+    if (token == TK_C_RESOURCE || token == TK_C_RESOURCE_OUT)
+        return t->kind == WP_HANDLE && !strcmp(t->c_name, ptr->tag);
     if (token == TK_C_CALLBACK && cb && t->kind == WP_CALLBACK) {
         if (t->count != cb->nargs || (int)t->result != scalar_kind(cb->result)) return 0;
         for (int j = 0; j < t->count; j++)
@@ -216,6 +248,7 @@ static int matches(const WpkNamedType *t, TokenKind token, const WindCRecord *r,
 static int infer_type(const WpkApi *api, const WindReaderSignature *s, int index, WpkType *out,
                       int explicit_type) {
     TokenKind token = index < 0 ? s->result : s->args[index];
+    const WindCPointer *pointer = index < 0 ? &s->pointer : s->pointers + index;
     int kind = scalar_kind(token);
     if (kind >= 0) {
         if (explicit_type && (int)out->kind != kind) return 0;
@@ -226,14 +259,66 @@ static int infer_type(const WpkApi *api, const WindReaderSignature *s, int index
     for (int i = 0; i < api->ntypes; i++) {
         if (explicit_type && out->id != (unsigned)i) continue;
         const WpkNamedType *t = api->types + i;
-        if (!matches(t, token, index < 0 ? &s->record : s->records + index,
-                     index < 0 ? &s->pointer : s->pointers + index, index < 0 ? NULL : s->callbacks + index))
+        if (!matches(t, token, index < 0 ? &s->record : s->records + index, pointer,
+                     index < 0 ? NULL : s->callbacks + index))
             continue;
-        if (id >= 0 || (explicit_type && out->kind != t->kind)) return 0;
+        WpkKind matched_kind = token == TK_C_RESOURCE_OUT ? WP_OUT_HANDLE :
+                               token == TK_C_RESOURCE && pointer->read_only ? WP_CONST_HANDLE : t->kind;
+        if (id >= 0 || (explicit_type && out->kind != matched_kind)) return 0;
         id = i;
+        *out = (WpkType){matched_kind, (unsigned)id};
     }
-    if (id < 0) return 0;
-    *out = (WpkType){api->types[id].kind, (unsigned)id};
+    return id >= 0;
+}
+
+static void check_type_message(const WpkApi *api, WpkType type, char *out, size_t cap) {
+    const char *name = wpk_c_type(type.kind);
+    if (name) snprintf(out, cap, "%s", name);
+    else {
+        const char *prefix = type.kind == WP_RECORD ? "record" : type.kind == WP_CALLBACK ? "callback" :
+                             type.kind == WP_OUT_HANDLE ? "out_handle" :
+                             type.kind == WP_CONST_HANDLE ? "const_handle" : "handle";
+        snprintf(out, cap, "%s:%s", prefix, api->types[type.id].name);
+    }
+}
+
+static int infer_position(const WpkApi *api, const WindReaderSignature *sig, int index, WpkType *type,
+                          int explicit_type, const char *symbol) {
+    if (infer_type(api, sig, index, type, explicit_type)) return 1;
+    char position[32] = "result", expected[WPK_NAME + 16] = "a supported C ABI type";
+    if (index >= 0) snprintf(position, sizeof position, "argument %d", index + 1);
+    if (explicit_type) check_type_message(api, *type, expected, sizeof expected);
+    const WindReaderTypeNames *names = index < 0 ? &sig->result_names : sig->arg_names + index;
+    TokenKind token = index < 0 ? sig->result : sig->args[index];
+    const char *reason = token == TK_BAD ? "unsupported type or qualifier" :
+                         explicit_type ? "type or layout differs from manifest" :
+                         "missing or ambiguous native type declaration";
+    fprintf(stderr, "wndpkg: '%s': %s: %s has C type '%s' (canonical '%s'); expected %s\n",
+            symbol, reason, position, names->spelling, names->canonical, expected);
+    return 0;
+}
+
+static int infer_signature(const WpkApi *api, FILE *ast, WpkFunction *f, int result, int params) {
+    WindReaderSignature sig;
+    if (!ast || fread(&sig, sizeof sig, 1, ast) != 1) {
+        fprintf(stderr, "wndpkg: '%s': cannot read Clang signature\n", f->symbol);
+        return 0;
+    }
+    if (sig.status != C_HEADER_OK) {
+        fprintf(stderr, "wndpkg: '%s': %s\n", f->symbol,
+                sig.status == C_HEADER_NO_FUNCTION ? "no C function declaration (macros and data are not exports)" :
+                *sig.detail ? sig.detail : "cannot discover C signature");
+        return 0;
+    }
+    if (sig.count < 0 || sig.count > WPK_API_ARGS || (params && f->count != sig.count)) {
+        fprintf(stderr, "wndpkg: '%s': C parameter count %d does not match the interface (%d)\n",
+                f->symbol, sig.count, f->count);
+        return 0;
+    }
+    if (!infer_position(api, &sig, -1, &f->result, result, f->symbol)) return 0;
+    for (int j = 0; j < sig.count; j++)
+        if (!infer_position(api, &sig, j, &f->args[j], params, f->symbol)) return 0;
+    f->count = sig.count;
     return 1;
 }
 
@@ -247,8 +332,6 @@ static int mode_of(const toml_table_t *v, const char *fallback) {
 }
 
 static int declarations(const toml_table_t *native, WpkApi *api, int hybrid, const char *mode, FILE *ast) {
-    if (!named_types(native, api)) return 0;
-    qsort(api->types, api->ntypes, sizeof *api->types, by_name);
     const toml_array_t *functions, *subs;
     api->count = array(native, "functions", WPK_API_FUNCTIONS, &functions);
     int ns = array(native, "subscriptions", WPK_API_TYPES, &subs);
@@ -269,26 +352,20 @@ static int declarations(const toml_table_t *native, WpkApi *api, int hybrid, con
         if (f->count < 0 || (!automatic && (!args || !result))) return 0;
         for (int j = 0; j < f->count; j++)
             if (!AT(args, j, s) || !type(api, s, &f->args[j])) return 0;
-        if (automatic) {
-            WindReaderSignature sig = {.status = C_HEADER_INVALID};
-            int ok = ast && fread(&sig, sizeof sig, 1, ast) == 1 && sig.status == C_HEADER_OK && sig.count >= 0 &&
-                     sig.count <= WPK_API_ARGS && (!args || f->count == sig.count) &&
-                     infer_type(api, &sig, -1, &f->result, result);
-            for (int j = 0; ok && j < sig.count; j++) ok = infer_type(api, &sig, j, &f->args[j], args != NULL);
-            if (!ok) {
-                const char *reason = sig.status == C_HEADER_NO_FUNCTION ? "no function declaration"
-                                     : sig.status == C_HEADER_OK
-                                         ? "signature or layout conflicts with the declared interface"
-                                         : "unsupported function type, qualifiers or calling convention";
-                fprintf(stderr, "wndpkg: '%s': unsupported C ABI: %s\n", f->symbol, reason);
+        if (automatic && !infer_signature(api, ast, f, result, args != NULL)) return 0;
+        if (f->result.kind == WP_CSTR || f->result.kind == WP_MUT_CSTR) {
+            if (!GET(v, "result_policy", s) || strcmp(s, "copy_cstr")) {
+                fprintf(stderr, "wndpkg: '%s': C result ownership requires result_policy = \"copy_cstr\" for %s\n",
+                        f->symbol, wpk_c_type(f->result.kind));
                 return 0;
             }
-            f->count = sig.count;
+        } else if (toml_key_exists(v, "result_policy")) {
+            if (!wpk_is_handle(f->result.kind) || !GET(v, "result_policy", s) || strcmp(s, "discard_borrowed_handle")) {
+                fprintf(stderr, "wndpkg: '%s': invalid C result ownership policy\n", f->symbol);
+                return 0;
+            }
+            f->discard_result = 1;
         }
-        if (f->result.kind == WP_CSTR) {
-            if (!GET(v, "result_policy", s) || strcmp(s, "copy_cstr")) return 0;
-        } else if (toml_key_exists(v, "result_policy"))
-            return 0;
         toml_datum_t pub = toml_bool_in(v, "public");
         if (!pub.ok && toml_key_exists(v, "public")) return 0;
         f->exported = pub.ok ? pub.u.b : !hybrid;
@@ -301,7 +378,10 @@ static int declarations(const toml_table_t *native, WpkApi *api, int hybrid, con
                 return 0;
             matched++;
         }
-        if (!policies(v, api, f)) return 0;
+        if (!policies(v, api, f)) {
+            fprintf(stderr, "wndpkg: '%s': invalid C argument ownership or buffer length policy\n", f->symbol);
+            return 0;
+        }
     }
     qsort(api->functions, api->count, sizeof *api->functions, by_name);
     return (!ast || (fgetc(ast) == EOF && !ferror(ast))) && matched == ns && wpk_api_valid(api, hybrid);
@@ -399,8 +479,10 @@ static void c_type(FILE *out, const WpkApi *api, WpkType t) {
     const WpkNamedType *type = api->types + t.id;
     if (t.kind == WP_RECORD)
         fprintf(out, "%s%s", type->is_tag ? "struct " : "", type->c_name);
-    else if (t.kind == WP_HANDLE)
-        fprintf(out, "struct %s *", type->c_name);
+    else if (wpk_is_handle(t.kind))
+        fprintf(out, "%sstruct %s *", t.kind == WP_CONST_HANDLE ? "const " : "", type->c_name);
+    else if (t.kind == WP_OUT_HANDLE)
+        fprintf(out, "struct %s **", type->c_name);
     else if (t.kind == WP_CALLBACK) {
         fprintf(out, "%s (*)(", wpk_c_type(type->result));
         if (!type->count) fputs("void", out);
@@ -428,8 +510,18 @@ static int probe_source(FILE *out, const toml_table_t *native, const WpkApi *api
     }
     if (!api) return !ferror(out);
     fputs(
-        "_Static_assert(sizeof(int)==4 && sizeof(double)==8 && sizeof(size_t)==8 && sizeof(void*)==8,\"ABI\");\n",
+        "_Static_assert(__CHAR_BIT__==8 && sizeof(int)==4 && sizeof(double)==8 && "
+        "sizeof(size_t)==8 && sizeof(void*)==8,\"ABI\");\n",
         out);
+    const toml_array_t *resources = toml_array_in(native, "resources");
+    for (int i = 0; resources && i < toml_array_nelem(resources); i++) {
+        const toml_table_t *resource = toml_table_at(resources, i);
+        if (!toml_key_exists(resource, "c_tag")) continue;
+        char alias[WPK_NAME], tag[WPK_NAME];
+        if (!id(resource, "c_name", alias) || !id(resource, "c_tag", tag)) return 0;
+        fprintf(out, "struct %s;\n_Static_assert(__builtin_types_compatible_p(%s *,struct %s *),"
+                     "\"Incompatible native resource alias: %s\");\n", tag, alias, tag, alias);
+    }
     for (int i = 0; i < api->ntypes; i++) {
         const WpkNamedType *t = api->types + i;
         if (t->kind != WP_RECORD) continue;
@@ -459,6 +551,8 @@ static int probe_source(FILE *out, const toml_table_t *native, const WpkApi *api
     fputs("};\n", out);
     for (int i = 0; i < api->count; i++) {
         const WpkFunction *f = api->functions + i;
+        /* Препроцессор не должен скрывать внешнее объявление. */
+        fprintf(out, "#undef %s\n", f->symbol);
         c_type(out, api, f->result);
         fprintf(out, " (*volatile ref%d)(", i);
         if (!f->count) fputs("void", out);
@@ -466,17 +560,54 @@ static int probe_source(FILE *out, const toml_table_t *native, const WpkApi *api
             if (j) fputc(',', out);
             c_type(out, api, f->args[j]);
         }
-        fprintf(out, ")=&%s;\n#ifdef %s\n#error Macro cannot be exported: %s\n#endif\n", f->symbol, f->symbol,
-                f->symbol);
+        fprintf(out, ")=&%s;\n", f->symbol);
     }
     fputs("int main(void){return 0;}\n", out);
     return !ferror(out);
 }
 
+static void reader_arguments(char **argv, const WpkApi *api) {
+    int n = 0;
+    for (int i = 0; i < api->count; i++) argv[n++] = (char *)api->functions[i].symbol;
+    argv[n++] = "--resources";
+    for (int i = 0; i < api->ntypes; i++)
+        if (api->types[i].kind == WP_HANDLE) argv[n++] = (char *)api->types[i].c_name;
+    argv[n] = NULL;
+}
+
+static int reader_reply(FILE *ast) {
+    WindReaderReply r;
+    if (fseek(ast, 0, SEEK_SET) || fread(&r, sizeof r, 1, ast) != 1 || r.magic != WIND_READER_MAGIC) return 0;
+    if (r.status == C_HEADER_UNAVAILABLE)
+        fprintf(stderr, "wndpkg: libclang is unavailable; use a libclang-enabled wndpkg-clang or manual declarations\n");
+    else if (r.status != C_HEADER_OK && *r.detail)
+        fprintf(stderr, "wndpkg: %.*s\n", (int)sizeof r.detail, r.detail);
+    return r.status == C_HEADER_OK;
+}
+
+static int resolve_resources(FILE *ast, WpkApi *api) {
+    for (int i = 0; i < api->ntypes; i++) {
+        WpkNamedType *t = &api->types[i];
+        if (t->kind != WP_HANDLE) continue;
+        WindReaderResource resource;
+        if (fread(&resource, sizeof resource, 1, ast) != 1) return 0;
+        if (resource.invalid_alias) {
+            fprintf(stderr, "wndpkg: resource '%s': '%s' must name an unqualified tagged C struct\n",
+                    t->name, t->c_name);
+            return 0;
+        }
+        if (*resource.tag) {
+            if (!memchr(resource.tag, '\0', sizeof resource.tag) || !wpk_identifier(resource.tag)) return 0;
+            strcpy(t->c_name, resource.tag);
+        }
+    }
+    return 1;
+}
+
 static int probe(const char *root, const char *source, const WpkPackage *p, const WpkApi *api, FILE *ast) {
 #if defined(__linux__)
     char paths[WPK_MAX_ARTIFACTS][WPK_PATH], libs[WPK_FFI_LIBS][WPK_NAME + 2];
-    char *argv[96 + 4 * WPK_MAX_ARTIFACTS + WPK_FFI_LIBS + WPK_API_FUNCTIONS] = {"/usr/bin/prlimit",
+    char *argv[98 + 4 * WPK_MAX_ARTIFACTS + WPK_FFI_LIBS + WPK_API_FUNCTIONS + WPK_API_TYPES] = {"/usr/bin/prlimit",
                                                                                  "--fsize=67108864:67108864",
                                                                                  "--as=1610612736:1610612736",
                                                                                  "--nofile=128:128",
@@ -557,19 +688,8 @@ static int probe(const char *root, const char *source, const WpkPackage *p, cons
                         "--",        "/reader", "package", "/probe.c",     (char *)p->ffi.target};
         memcpy(argv + n, args, sizeof args);
         n += sizeof args / sizeof *args;
-        for (int i = 0; i < api->count; i++) argv[n++] = (char *)api->functions[i].symbol;
-        argv[n] = NULL;
-        WindReaderReply r;
-        if (wind_spawn_env(argv, ast, NULL, environment) || fseek(ast, 0, SEEK_SET) ||
-            fread(&r, sizeof r, 1, ast) != 1 || r.magic != WIND_READER_MAGIC)
-            return 0;
-        if (r.status == C_HEADER_UNAVAILABLE)
-            fprintf(
-                stderr,
-                "wndpkg: libclang is unavailable; use a libclang-enabled wndpkg-clang or manual declarations\n");
-        else if (r.status != C_HEADER_OK && *r.detail)
-            fprintf(stderr, "wndpkg: %.*s\n", (int)sizeof r.detail, r.detail);
-        return r.status == C_HEADER_OK;
+        reader_arguments(argv + n, api);
+        return !wind_spawn_env(argv, ast, NULL, environment) && reader_reply(ast);
     }
     char object[WPK_PATH], layout[WPK_PATH];
     if (snprintf(object, sizeof object, "%s.o", source) >= (int)sizeof object ||
@@ -650,20 +770,18 @@ static int probe(const char *root, const char *source, const WpkPackage *p, cons
     fclose(log);
     return ok;
 #else
-    char *args[8 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS + WPK_API_FUNCTIONS] = {
+    char *args[8 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS + WPK_API_FUNCTIONS + WPK_API_TYPES] = {
         ast ? "reader" : "probe", (char *)root, (char *)source};
     int n = 3;
     for (size_t i = 0; i < p->nartifacts; i++) args[n++] = (char *)p->artifacts[i].path;
     args[n++] = "--libs";
     for (size_t i = 0; i < p->ffi.count; i++) args[n++] = (char *)p->ffi.libraries[i];
     args[n++] = "--symbols";
-    for (int i = 0; i < api->count; i++) args[n++] = (char *)api->functions[i].symbol;
+    if (ast) reader_arguments(args + n, api);
+    else for (int i = 0; i < api->count; i++) args[n++] = (char *)api->functions[i].symbol;
     FILE *result = ast ? ast : wind_temp_stream();
     int ok = result && wpk_vm(args, result) && !fseek(result, 0, SEEK_SET);
-    if (ast) {
-        WindReaderReply r;
-        return ok && fread(&r, sizeof r, 1, ast) == 1 && r.magic == WIND_READER_MAGIC && r.status == C_HEADER_OK;
-    }
+    if (ast) return ok && reader_reply(ast);
     if (ok) ok = fgetc(result) == '1' && fgetc(result) == EOF;
     if (result) fclose(result);
     return ok;
@@ -703,6 +821,11 @@ static WpkStatus prepare(const char *root, const toml_table_t *native, WpkPackag
     FILE *ast = NULL;
     if (wpk_check_package_entries(root, p, error) != WPK_OK) goto done;
     if (check != WPK_API_DRY_RUN && wpk_stage_directory(root, dir, error) != WPK_OK) goto done;
+    if (!named_types(native, api)) {
+        wpk_error(error, "Invalid native type declarations in '%s'", p->name);
+        goto done;
+    }
+    qsort(api->types, api->ntypes, sizeof *api->types, by_name);
     const toml_array_t *functions;
     int count = array(native, "functions", WPK_API_FUNCTIONS, &functions);
     for (int i = 0; i < count; i++) {
@@ -727,10 +850,13 @@ static WpkStatus prepare(const char *root, const toml_table_t *native, WpkPackag
                       p->name);
             goto done;
         }
-        memset(api, 0, sizeof *api);
+        if (!resolve_resources(ast, api)) {
+            wpk_error(error, "Cannot resolve native resource declarations in '%s'", p->name);
+            goto done;
+        }
     }
     if (!declarations(native, api, *p->entry != 0, mode, ast)) {
-        wpk_error(error, "Invalid C signature, ownership or lifetime in '%s'", p->name);
+        wpk_error(error, "Invalid native manifest signature, ownership or lifetime contract in '%s'", p->name);
         goto done;
     }
     FILE *out = check == WPK_API_DRY_RUN         ? wind_temp_stream()

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+use sdl2
+
+int.status = sdl2.init(32)
+var window = sdl2.create("Wind FFI", 0, 0, 160, 120, 4)
+u32.id = sdl2.window_id(window)
+u32.event = sdl2.register(1)
+sdl2.pump()
+u32.pending = sdl2.has_event(512)
+sdl2.flush(512)
+u32.remaining = sdl2.has_event(512)
+sdl2.destroy(window)
+sdl2.quit()
+console.print("SDL2 ${status} ${id != u32(0)} ${event != u32(4294967295)} ${pending} ${remaining}")

@@ -45,11 +45,17 @@ const char *wind_c_resource_name(const WindCResource *resource) {
     return resource->qualified;
 }
 
+const char *wind_c_resource_close(const WindCResource *resource) { return resource->close; }
+
 static const char *c_type(TokenKind type) {
     switch (type) {
         case TK_KW_INT: case TK_KW_BOOL: return "int";
         case TK_KW_FRAC: return "double";
+        case TK_TYPE_U32: return "unsigned int";
+        case TK_TYPE_U8: return "unsigned char";
         case TK_KW_STR: return "const char *";
+        case TK_C_MUT_CSTR: return "char *";
+        case TK_C_NULL_CSTR_OUT: return "const char **";
         case TK_C_INT_BUFFER: return "int *";
         case TK_C_CONST_INT_BUFFER: return "const int *";
         case TK_C_FRAC_BUFFER: return "double *";
@@ -75,6 +81,7 @@ void wind_c_emit_header(FILE *out, const WindCModule *module, int import_index) 
 static void emit_c_type(FILE *out, TokenKind kind, const WindCPointer *ptr, const WindCRecord *record) {
     if (record) fputs(record->c_type, out);
     else if (kind == TK_C_RESOURCE) fprintf(out, "%sstruct %s *", ptr->read_only ? "const " : "", ptr->tag);
+    else if (kind == TK_C_RESOURCE_OUT) fprintf(out, "struct %s **", ptr->tag);
     else fputs(c_type(kind), out);
 }
 
@@ -87,7 +94,7 @@ static void emit_callback_type(FILE *out, const WindCCallback *callback) {
 }
 
 static void emit_interface(FILE *out, const WindCModule *module) {
-    fputs("#include <stddef.h>\n_Static_assert(sizeof(int)==4 && sizeof(double)==8 && "
+    fputs("#include <stddef.h>\n_Static_assert(__CHAR_BIT__==8 && sizeof(int)==4 && sizeof(double)==8 && "
           "sizeof(size_t)==8 && sizeof(void*)==8,\"Unsupported native ABI\");\n",
           out);
     for (const WindCResource *r = module->resources; r; r = r->next)
@@ -245,7 +252,14 @@ static TokenKind typed_token(WpkKind kind) {
                                       TK_C_CONST_UCHAR_BUFFER,
                                       TK_C_RECORD,
                                       TK_C_RESOURCE,
-                                      TK_C_CALLBACK};
+                                      TK_C_CALLBACK,
+                                      TK_TYPE_U32,
+                                      TK_TYPE_U8,
+                                      TK_C_RESOURCE,
+                                      TK_C_MUT_CSTR,
+                                      TK_C_RESOURCE_OUT,
+                                      TK_C_NULL_CSTR_OUT};
+    _Static_assert(sizeof kinds / sizeof *kinds == WP_KIND_COUNT, "Missing C FFI type");
     return kinds[kind];
 }
 
@@ -296,11 +310,14 @@ static void typed_functions(WindCModule *m, const WpkApi *api) {
         f->symbol = duplicate(src->symbol);
         f->private_member = !src->exported;
         f->result = typed_token(src->result.kind);
-        f->copy_string = src->result.kind == WP_CSTR;
+        f->copy_string = src->result.kind == WP_CSTR || src->result.kind == WP_MUT_CSTR;
+        f->discard_result = src->discard_result;
         if (src->result.kind == WP_RECORD) f->result_record = records[src->result.id];
-        if (src->result.kind == WP_HANDLE) {
-            f->result_resource = resources[src->result.id];
-            strcpy(f->result_pointer.tag, f->result_resource->tag);
+        if (wpk_is_handle(src->result.kind)) {
+            const WindCResource *resource = resources[src->result.id];
+            if (!f->discard_result) f->result_resource = resource;
+            strcpy(f->result_pointer.tag, resource->tag);
+            f->result_pointer.read_only = src->result.kind == WP_CONST_HANDLE;
         }
         f->nargs = src->count;
         for (int j = 0; j < src->count; j++) {
@@ -308,10 +325,16 @@ static void typed_functions(WindCModule *m, const WpkApi *api) {
             f->args[j] = typed_token(arg.kind);
             f->buffer_lengths[j] = src->lengths[j];
             if (arg.kind == WP_RECORD) f->arg_records[j] = records[arg.id];
-            if (arg.kind == WP_HANDLE) {
+            if (arg.kind == WP_OUT_HANDLE) {
+                f->out_handle = j + 1;
+                f->result_resource = resources[arg.id];
+                strcpy(f->arg_pointers[j].tag, resources[arg.id]->tag);
+            }
+            if (wpk_is_handle(arg.kind)) {
                 f->arg_resources[j] = resources[arg.id];
                 strcpy(f->arg_pointers[j].tag, resources[arg.id]->tag);
-                f->consumes_resource = !strcmp(resources[arg.id]->close, f->symbol);
+                f->arg_pointers[j].read_only = arg.kind == WP_CONST_HANDLE;
+                f->consumes_resource = arg.kind == WP_HANDLE && !strcmp(resources[arg.id]->close, f->symbol);
             }
             if (arg.kind == WP_CALLBACK) {
                 const WpkNamedType *t = api->types + arg.id;

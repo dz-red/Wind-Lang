@@ -10,12 +10,19 @@ typedef enum {
 } WindCHeaderStatus;
 
 /* Локальный обмен с процессом той же сборки, без указателей и путей в снимке. */
-enum { WIND_READER_MAGIC = 0x57435201 };
+enum { WIND_READER_MAGIC = 0x57435203 };
 typedef struct {
     unsigned magic;
     WindCHeaderStatus status;
     char detail[384];
 } WindReaderReply;
+typedef struct {
+    char tag[WIND_C_RECORD_NAME];
+    int invalid_alias;
+} WindReaderResource;
+typedef struct {
+    char spelling[128], canonical[128];
+} WindReaderTypeNames;
 typedef struct {
     WindCHeaderStatus status;
     int count;
@@ -23,5 +30,7 @@ typedef struct {
     WindCPointer pointer, pointers[WIND_C_MAX_PARAMS];
     WindCCallback callbacks[WIND_C_MAX_PARAMS];
     WindCRecord record, records[WIND_C_MAX_PARAMS];
+    WindReaderTypeNames result_names, arg_names[WIND_C_MAX_PARAMS];
+    char detail[160];
 } WindReaderSignature;
 #endif

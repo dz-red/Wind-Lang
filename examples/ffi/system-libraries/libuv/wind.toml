@@ -1,0 +1,28 @@
+schema = 2
+[package]
+name = "libuv"
+version = "1.0.0"
+type = "native"
+
+[build]
+system = "make"
+output = "libqualification.a"
+
+[native]
+schema = 1
+mode = "clang"
+headers = ["qual_uv.h", "uv.h"]
+resources = [{name="loop", c_name="uv_loop_t", create="create", close="close"}]
+callbacks = [{name="tick", params=["int"], result="int"}]
+functions = [
+  {name="create", symbol="uv_loop_new"},
+  {name="close", symbol="uv_loop_delete"},
+  {name="alive", symbol="uv_loop_alive", args=[{index=1,policy="borrow_handle",type="loop"}]},
+  {name="run", symbol="uv_run", args=[{index=1,policy="borrow_handle",type="loop"}]},
+  {name="tick", symbol="qual_uv_tick", args=[{index=2,policy="borrow_callback",type="tick"}]},
+]
+
+[[native.providers]]
+target = "x86_64-linux-gnu"
+kind = "source"
+libraries = ["uv"]

@@ -64,6 +64,11 @@ WindFfiHandle wind_ffi_open(void *ptr, unsigned type, const char *operation) {
     return (WindFfiHandle){((uint64_t)generation << 32) | index};
 }
 
+_Noreturn void wind_ffi_out_failed(int status, const char *operation) {
+    fprintf(stderr, "Wind: %s: C resource constructor failed (status %d)\n", operation, status);
+    exit(EXIT_FAILURE);
+}
+
 void *wind_ffi_pin(WindFfiHandle handle, unsigned type, const char *operation) {
     Slot *slot = lookup(handle, type, operation);
     if (slot->pins == UINT_MAX) fail(operation, "too many nested C resource borrows");

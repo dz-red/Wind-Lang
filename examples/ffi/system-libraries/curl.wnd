@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: MIT
+use curl
+
+global int.byte_count = 0
+global int.sum = 0
+func.consume(int.byte) -> int {
+    byte_count += 1
+    sum += byte
+    return 1
+}
+
+var url = curl.create()
+u32.good = curl.set(url, 0, "http://127.0.0.1:8080/wind", 0)
+u32.bad = curl.set(url, 0, "http://[", 0)
+str.message = curl.error(bad)
+curl.close(url)
+console.print("libcurl ${good} ${bad != u32(0)} ${len(message) > 0}")
+int.status = curl.get(file.read("wind-http-url.txt"), consume)
+console.print("HTTP ${status} ${byte_count} ${sum}")

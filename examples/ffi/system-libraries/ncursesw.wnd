@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+use ncursesw as tui
+
+tui.locale(6, "")
+tui.init()
+var window = tui.create(0, 0, 0, 0)
+var alias = window
+int.w = tui.width(alias)
+int.h = tui.height(window)
+int.write = tui.write(window, "Wind Ж")
+int.show = tui.show(alias)
+int.closed = tui.close(window)
+int.finished = tui.finish()
+console.print("ncursesw ${w} ${h} ${write} ${show} ${closed} ${finished}")

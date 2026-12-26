@@ -111,7 +111,9 @@ static int binding_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *cal
     for (int i = 0; i < resolved.function.nargs; i++) {
         if (plan->arg_index[i] < 0) continue;
         Expr *arg = call->as.call.args[plan->arg_index[i]];
-        if (plan->callback[i] < 0 && !expr(u, q, arg, WT_UNKNOWN)) return 0;
+        WType expected = plan->arg_types[i];
+        if (plan->callback[i] < 0 && !expr(u, q, arg, wind_is_fixed_integer(expected) ? expected : WT_UNKNOWN))
+            return 0;
     }
     return 1;
 }
