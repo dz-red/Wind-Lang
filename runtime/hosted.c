@@ -31,6 +31,12 @@
 #include <io.h>
 #endif
 
+#ifdef _WIN32
+void _wc_console_init(void) {
+    SetConsoleOutputCP(CP_UTF8);
+}
+#endif
+
 void _wc_output(int error, const char *format, ...) {
     va_list args;
     va_start(args, format);

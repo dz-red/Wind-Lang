@@ -16,6 +16,8 @@
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
+_Static_assert(__builtin_types_compatible_p(WindSocket, SOCKET), "Unexpected Winsock socket type");
+_Static_assert(WIND_INVALID_SOCKET == INVALID_SOCKET, "Unexpected Winsock invalid socket value");
 typedef int SocketCount;
 static void socket_init(void) {
     static int ready;

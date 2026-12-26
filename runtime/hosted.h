@@ -16,6 +16,9 @@ char *wstr_at(const char *text, int index);
 int _wtime_now(void);
 double _wtime_clock(void);
 void _wtime_sleep(double seconds);
+#ifdef _WIN32
+void _wc_console_init(void);
+#endif
 void _wc_output(int error, const char *format, ...);
 void _wc_flush(void);
 void _wc_clear(void);

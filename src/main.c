@@ -12,6 +12,7 @@
 #include "build/cli.h"
 #include "build/bundle.h"
 #include "build/platform.h"
+#include "build/runtime.h"
 #include "wind_path.h"
 #include "wndpkg/package.h"
 
@@ -57,16 +58,17 @@ static int native_compiler_matches(const char *cc) {
 }
 
 static int build_program(const Program *program, const char *cc, int gc_strings, FILE *log, char *runtime_dir,
-                         char *generated, char *output, int memcheck, WindBundle *bundle) {
+                         char *generated, char *output, int memcheck, int pinned, WindBundle *bundle) {
     static const char *const sources[] = {"hosted.c", "hosted_clock.c", "collections_gc.c", "hosted_control.c",
                                          "hosted_http.c", "hosted_json.c", "hosted_stdlib.c", "gc.c", "strings_gc.c", "memcheck.c"};
     enum { SOURCE_COUNT = sizeof sources / sizeof *sources };
-    char *args[32 + SOURCE_COUNT + (1 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS) * WIND_MAX_NATIVE_IMPORTS];
+    char *args[35 + SOURCE_COUNT + (1 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS) * WIND_MAX_NATIVE_IMPORTS];
     char mem_flag[32];
     char *paths[WIND_MAX_NATIVE_IMPORTS + SOURCE_COUNT];
     size_t argc = 0, npaths = 0;
     int ok = 0;
     int native = 0;
+    WindHostedRuntime runtime = {0};
     args[argc++] = (char *)cc;
     args[argc++] = "-O2";
     if (memcheck) {
@@ -86,7 +88,13 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
     int output_index = (int)argc;
     args[argc++] = output;
     args[argc++] = generated;
-    for (int i = 0; i < SOURCE_COUNT + program->nnative; i++) {
+    int prebuilt = !pinned && wind_hosted_runtime_open(&runtime, runtime_dir, cc, gc_strings, memcheck);
+    if (prebuilt) {
+        args[argc++] = "-Wl,--whole-archive";
+        args[argc++] = runtime.archive;
+        args[argc++] = "-Wl,--no-whole-archive";
+    }
+    for (int i = prebuilt ? SOURCE_COUNT : 0; i < SOURCE_COUNT + program->nnative; i++) {
         if ((!memcheck && i == SOURCE_COUNT - 1) ||
             (!gc_strings && (i == SOURCE_COUNT - 2 || i == SOURCE_COUNT - 3))) continue;
         const char *source = i < SOURCE_COUNT ? sources[i] : native_runtime(program, i - SOURCE_COUNT);
@@ -143,6 +151,7 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
     args[argc] = NULL;
     ok = wind_bundle_link(bundle, output, args, output_index, log);
 done:
+    wind_hosted_runtime_close(&runtime);
     while (npaths) free(paths[--npaths]);
     return ok;
 }
@@ -393,7 +402,8 @@ static int wind_main(int argc, char **argv) {
         wind_diag_emit(&diags, &(WindDiagnostic){.code = WD_GCC, .message = "Compiler differs from pinned SDK"});
         goto failed;
     }
-    int built = build_program(&prog, cc, gc_strings, gcc_log, runtime_dir, generated_path, app, cli.memcheck, &bundle);
+    int built = build_program(&prog, cc, gc_strings, gcc_log, runtime_dir, generated_path, app,
+                              cli.memcheck, *reader.compiler != 0, &bundle);
     if (gcc_log) {
         rewind(gcc_log);
         int reported = !built && report_c_build_error(&prog, &diags, gcc_log);

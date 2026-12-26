@@ -6,6 +6,7 @@ import subprocess
 import sys
 from contextlib import chdir
 from pathlib import Path
+from shutil import copy2, copytree
 from tempfile import TemporaryDirectory
 
 wind = Path(sys.argv[1]).resolve(strict=True)
@@ -89,7 +90,21 @@ console.print(last)
     run(f"--cc={cc}", source)
     run("build", f"--cc={cc}", source)
     assert Path(app).is_file() and Path("output_ast.c").is_file()
-    assert "Wind-Output-and-Runtime-Exception.txt" in Path("output_ast.c").read_text(encoding="utf-8")
+    emitted = Path("output_ast.c").read_text(encoding="utf-8")
+    assert "Wind-Output-and-Runtime-Exception.txt" in emitted
+    assert "#include <windows.h>" not in emitted and "#include <winsock2.h>" not in emitted
+    if windows:
+        runtime = next(path for path in (wind.parent / "../share/wind/runtime", wind.parent / "runtime")
+                       if (path / "hosted.c").is_file())
+        local = Path("modified runtime")
+        local.mkdir()
+        copy2(wind, local / wind.name)
+        copytree(runtime, local / "runtime")
+        with (local / "runtime" / "hosted.c").open("a", encoding="utf-8") as file:
+            file.write("\n#error WIND_RUNTIME_CHANGED\n")
+        fallback = subprocess.run([local.resolve() / wind.name, "build", f"--cc={cc}", source],
+                                  encoding="utf-8", errors="replace", capture_output=True, timeout=60)
+        assert fallback.returncode == 1 and "WIND_RUNTIME_CHANGED" in fallback.stderr, fallback
     assert run("-s", f"--cc={cc}", source).stdout.strip() == "Wind!"
 
     Path("exit.wnd").write_text("return 23\n", encoding="utf-8")

@@ -25,8 +25,69 @@ all: $(TARGET)
 
 include src/packager/build.mk
 
-$(TARGET): $(OBJS) $(WPK_CORE)
-	$(CC) $(OBJS) $(WPK_CORE) -o $(TARGET) $(LDFLAGS) $(WIND_PLATFORM_LIBS)
+ifneq ($(WIND_WINDOWS),)
+UCRT_OVERRIDES := GCC_EXEC_PREFIX COMPILER_PATH LIBRARY_PATH CPATH C_INCLUDE_PATH INCLUDE \
+	CCC_OVERRIDE_OPTIONS CLANG_NO_DEFAULT_CONFIG
+UCRT_CUSTOM := $(strip $(foreach var,$(UCRT_OVERRIDES),$(filter-out undefined,$(origin $(var)))))
+ifeq ($(UCRT_CUSTOM),)
+UCRT_DRIVER := $(shell command -v $(CC) 2>/dev/null)
+UCRT_DRIVERS := %/ucrt64/bin/gcc %/ucrt64/bin/gcc.exe %/ucrt64/bin/clang %/ucrt64/bin/clang.exe
+ifneq ($(and $(filter 1,$(words $(CC))),$(filter $(UCRT_DRIVERS),$(UCRT_DRIVER))),)
+UCRT_STOCK := $(shell LC_ALL=C $(CC) -v 2>&1 | awk \
+	'/^gcc version .*Built by MSYS2 project|^clang version .*msys2\/MINGW-packages/ { stock=1 } \
+	 /^Reading specs from |^Configuration file:/ { custom=1 } \
+	 END { if (stock && !custom) print "yes" }')
+ifeq ($(UCRT_STOCK),yes)
+UCRT_CAPS := $(shell printf '%s\n' '#include <corecrt.h>' \
+	'#if defined(_WIN64) && defined(__x86_64__) && defined(_UCRT)' 'wind_ucrt' \
+	'#if __has_include(<gc.h>)' 'wind_boehm' '#endif' '#endif' | \
+	$(CC) -E -P -x c - 2>/dev/null | sed -n '/^wind_/p')
+endif
+endif
+endif
+endif
+ifneq ($(filter wind_ucrt,$(UCRT_CAPS)),)
+UCRT_DIR := runtime/.ucrt
+UCRT_HOSTED := hosted hosted_clock collections_gc hosted_control hosted_http hosted_json hosted_stdlib
+UCRT_WGC := $(UCRT_HOSTED) gc strings_gc
+UCRT_INPUTS := $(sort $(wildcard runtime/*.h) $(addprefix runtime/,$(addsuffix .c,$(UCRT_WGC) memcheck)))
+UCRT_RES := $(UCRT_DIR)/runtime.o
+UCRT_AR := $(shell $(CC) -print-prog-name=ar)
+UCRT_WINDRES := $(shell $(CC) -print-prog-name=windres)
+UCRT_ARCHIVES := $(addprefix $(UCRT_DIR)/,wgc0.a wgc1.a wgc2.a wgc3.a)
+UCRT_BOEHM := $(if $(filter wind_boehm,$(UCRT_CAPS)),$(UCRT_DIR)/boehm.a)
+UCRT_WGC_FLAGS := -Werror=int-conversion -Werror=incompatible-pointer-types -Werror=return-type
+
+define wind_ucrt_profile
+$(UCRT_DIR)/$(1).a: $(addprefix $(UCRT_DIR)/$(1)/,$(addsuffix .o,$(2))) Makefile
+	rm -f $$@.tmp
+	"$(UCRT_AR)" rcs $$@.tmp $$(filter %.o,$$^)
+	mv -f $$@.tmp $$@
+
+$(UCRT_DIR)/$(1)/%.o: runtime/%.c Makefile
+	mkdir -p "$$(@D)"
+	$(CC) -O2 $(3) -MD -MP -MF $$@.d -c $$< -o $$@
+endef
+
+$(eval $(call wind_ucrt_profile,boehm,$(UCRT_HOSTED),-DWIND_USE_BOEHM))
+$(foreach level,0 1 2 3, \
+	$(eval $(call wind_ucrt_profile,wgc$(level),$(UCRT_WGC) $(if $(filter-out 0,$(level)),memcheck), \
+		$(UCRT_WGC_FLAGS) -DWIND_MEMCHECK=$(level))))
+
+-include $(wildcard $(UCRT_DIR)/*/*.d)
+
+$(UCRT_DIR)/inputs: $(UCRT_INPUTS) Makefile
+	mkdir -p "$(@D)"
+	cd runtime && sha256sum -b $(notdir $(UCRT_INPUTS)) > .ucrt/inputs
+
+$(UCRT_RES): $(UCRT_ARCHIVES) $(UCRT_BOEHM) $(UCRT_DIR)/inputs Makefile
+	{ printf '%s\n' '100 RCDATA "wgc0.a"' '101 RCDATA "wgc1.a"' '102 RCDATA "wgc2.a"' '103 RCDATA "wgc3.a"' '105 RCDATA "inputs"'; \
+	  $(if $(UCRT_BOEHM),printf '%s\n' '104 RCDATA "boehm.a"',:); } > $(UCRT_DIR)/runtime.rc
+	cd $(UCRT_DIR) && "$(UCRT_WINDRES)" -O coff runtime.rc runtime.o
+endif
+
+$(TARGET): $(OBJS) $(UCRT_RES) $(WPK_CORE)
+	$(CC) $(OBJS) $(UCRT_RES) $(WPK_CORE) -o $(TARGET) $(LDFLAGS) $(WIND_PLATFORM_LIBS)
 
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -iquote runtime -c $< -o $@
@@ -35,7 +96,7 @@ src/build/cli.o: VERSION
 src/build/cli.o: CPPFLAGS += -DWIND_VERSION='"$(WIND_VERSION)"'
 src/modules/modules.o: VERSION
 src/modules/modules.o: CPPFLAGS += -I$(WPK_DIR)/include -DWIND_VERSION='"$(WIND_VERSION)"'
-src/main.o src/build/bundle.o: CPPFLAGS += -I$(WPK_DIR)/include
+src/main.o src/build/bundle.o src/build/runtime.o: CPPFLAGS += -I$(WPK_DIR)/include
 src/ffi/cimports.o: CPPFLAGS += -I$(WPK_DIR)/include
 
 debug: CFLAGS = -g -O0 -Wall -Isrc -MMD -MP
@@ -94,6 +155,8 @@ endif
 -include $(DEPS)
 
 clean:
+	rm -f runtime/.ucrt/*.o runtime/.ucrt/*.a runtime/.ucrt/*.a.tmp runtime/.ucrt/*.rc runtime/.ucrt/inputs
+	rm -f runtime/.ucrt/*/*.o runtime/.ucrt/*/*.d
 	rm -f wndpkg-clang $(WPK_READER_OBJ) $(WPK_READER_OBJ:.o=.d)
 	rm -f wind wind.exe
 	rm -f src/*.o src/*.d src/*/*.o src/*/*.d
