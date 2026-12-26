@@ -42,7 +42,7 @@ int wind_emit_hosted_program(FILE *o, const Program *p, const HostedProgramEmitt
     e->main_helpers(o, &p->body);
     fputs("int main(void) {\n", o);
     if (!e->wgc) fputs("    GC_INIT();\n", o);
-    fputs("#ifdef _WIN32\n    SetConsoleOutputCP(65001);\n#endif\n", o);
+    fputs("#ifdef _WIN32\n    _wc_console_init();\n#endif\n", o);
     e->enter_main(o, &p->body);
     for (int i = 0; i < p->nglobals; i++) {
         const Stmt *s = p->globals[i];

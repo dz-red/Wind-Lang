@@ -6,9 +6,9 @@
 
 #include <stddef.h>
 #ifdef _WIN32
-#include <winsock2.h>
-typedef SOCKET WindSocket;
-#define WIND_INVALID_SOCKET INVALID_SOCKET
+#include <stdint.h>
+typedef uintptr_t WindSocket;
+#define WIND_INVALID_SOCKET ((WindSocket)-1)
 #else
 typedef int WindSocket;
 #define WIND_INVALID_SOCKET (-1)

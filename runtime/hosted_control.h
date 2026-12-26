@@ -4,6 +4,10 @@
 #ifndef WIND_HOSTED_CONTROL_H
 #define WIND_HOSTED_CONTROL_H
 
+#if defined(__MINGW32__) && defined(__x86_64__) && !defined(__USE_MINGW_SETJMP_NON_SEH)
+/* Перед longjmp очистку выполняет Wind. */
+#define __USE_MINGW_SETJMP_NON_SEH
+#endif
 #include <setjmp.h>
 #include <stdint.h>
 #ifndef WIND_USE_BOEHM

@@ -116,7 +116,9 @@ int wind_scratch_dir(char out[WIND_PATH_CAP]) {
 }
 
 void wind_scratch_clean(const char *dir, const char *source, const char *app) {
-    wchar_t *d = wind_path_wide(dir), *s = wind_path_wide(source), *a = wind_path_wide(app);
+    wchar_t *d = wind_path_wide(dir);
+    wchar_t *s = source ? wind_path_wide(source) : NULL;
+    wchar_t *a = app ? wind_path_wide(app) : NULL;
     if (s) DeleteFileW(s);
     if (a) DeleteFileW(a);
     if (d) RemoveDirectoryW(d);
@@ -172,6 +174,53 @@ static int process_image(const char *arg, wchar_t image[WIND_PATH_CAP]) {
     free(name);
     return len && len < WIND_PATH_CAP;
 }
+
+#ifdef _WIN64
+int wind_ucrt_compiler(const char *compiler) {
+    static const wchar_t *const overrides[] = {
+        L"WIND_RUNTIME_SOURCE", L"GCC_EXEC_PREFIX", L"COMPILER_PATH", L"LIBRARY_PATH",
+        L"CPATH", L"C_INCLUDE_PATH", L"INCLUDE", L"CCC_OVERRIDE_OPTIONS", L"CLANG_NO_DEFAULT_CONFIG"
+    };
+    for (size_t i = 0; i < sizeof overrides / sizeof *overrides; i++) {
+        SetLastError(ERROR_SUCCESS);
+        if (GetEnvironmentVariableW(overrides[i], NULL, 0) || GetLastError() != ERROR_ENVVAR_NOT_FOUND)
+            return 0;
+    }
+    wchar_t image[WIND_PATH_CAP];
+    if (!process_image(compiler, image)) return 0;
+    for (wchar_t *p = image; *p; p++) if (*p == L'/') *p = L'\\';
+    const wchar_t *gcc_suffix = L"\\ucrt64\\bin\\gcc.exe";
+    const wchar_t *clang_suffix = L"\\ucrt64\\bin\\clang.exe";
+    size_t n = wcslen(image);
+    int gcc = n > wcslen(gcc_suffix) && !_wcsicmp(image + n - wcslen(gcc_suffix), gcc_suffix);
+    int clang = n > wcslen(clang_suffix) && !_wcsicmp(image + n - wcslen(clang_suffix), clang_suffix);
+    if (!gcc && !clang) return 0;
+
+    /* Пользовательские specs и Clang config могут менять ABI и инструментирование. */
+    FILE *log = wind_temp_stream();
+    if (!log) return 0;
+    char *args[] = {(char *)compiler, "-v", NULL};
+    int ok = wind_spawn(args, log, 1) == 0 && fseek(log, 0, SEEK_SET) == 0;
+    char line[8192];
+    int stock = 0, target = 0, ucrt = clang;
+    while (ok && fgets(line, sizeof line, log)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (gcc) {
+            if (!strncmp(line, "Reading specs from ", 19)) ok = 0;
+            if (!strcmp(line, "Target: x86_64-w64-mingw32")) target = 1;
+            if (!strncmp(line, "Configured with: ", 17) && strstr(line, "--prefix=/ucrt64 ")) ucrt = 1;
+            if (!strncmp(line, "gcc version ", 12) && strstr(line, "Built by MSYS2 project")) stock = 1;
+        } else {
+            if (!strncmp(line, "Configuration file:", 19)) ok = 0;
+            if (!strcmp(line, "Target: x86_64-w64-windows-gnu")) target = 1;
+            if (!strncmp(line, "clang version ", 14) && strstr(line, "msys2/MINGW-packages")) stock = 1;
+        }
+    }
+    ok = ok && !ferror(log) && stock && target && ucrt;
+    fclose(log);
+    return ok;
+}
+#endif
 
 static HANDLE redirect_file(FILE *file) {
     HANDLE self = GetCurrentProcess(), handle = NULL;
@@ -273,8 +322,8 @@ int wind_scratch_dir(char out[WIND_PATH_CAP]) {
 }
 
 void wind_scratch_clean(const char *dir, const char *source, const char *app) {
-    unlink(source);
-    unlink(app);
+    if (source) unlink(source);
+    if (app) unlink(app);
     rmdir(dir);
 }
 
