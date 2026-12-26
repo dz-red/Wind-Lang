@@ -53,7 +53,7 @@ install-wind: $(TARGET)
 	install -m 755 $(TARGET) "$(DESTDIR)$(PREFIX)/bin/$(TARGET)"
 	install -m 644 $(RUNTIME_FILES) "$(DESTDIR)$(PREFIX)/share/wind/runtime/"
 	install -m 644 examples/ffi/main.wnd "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/"
-	install -m 755 examples/ffi/prepare.py "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/"
+	install -m 644 examples/ffi/prepare.py "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/"
 	set -e; for pkg in cmath zlib zlib-manual; do \
 		install -d "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/$$pkg"; \
 		install -m 644 examples/ffi/$$pkg/wind.toml "$(DESTDIR)$(PREFIX)/share/wind/examples/ffi/$$pkg/wind.toml"; \

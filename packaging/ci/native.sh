@@ -168,7 +168,9 @@ fedora:build|suse:build)
     rpmbuild -ba --define "_topdir $top" "$recipes/rpm/wind-lang.spec"
     cp "$top"/RPMS/x86_64/*.rpm "$top"/SRPMS/*.rpm "$output/"
     test -f "$output"/wind-lang-"$version"-*.x86_64.rpm
-    if ! rpmlint -r "$recipes/rpm/wind-lang.rpmlintrc" "$recipes/rpm/wind-lang.spec" "$output"/*.rpm > "$output/rpmlint.txt" 2>&1; then
+    lint=wind-lang.rpmlintrc
+    if test "$family" = suse; then lint=wind-lang-suse.rpmlintrc; fi
+    if ! rpmlint -r "$recipes/rpm/$lint" "$recipes/rpm/wind-lang.spec" "$output"/*.rpm > "$output/rpmlint.txt" 2>&1; then
         cat "$output/rpmlint.txt"; exit 1
     fi
     GNUPGHOME=$(mktemp -d)
@@ -230,7 +232,7 @@ void:build)
     xbps-install -Sy git bash xtools base-devel
     id builder >/dev/null 2>&1 || useradd -m builder
     usermod -aG xbuilder builder
-    void_tree=66e124d9f2f731ecd80e41fdc160685b77c252bf
+    void_tree=09a3668d1c0f68bd76ad9157f3ff35b4538bc49e
     runuser -u builder -- git init /home/builder/wind-void-packages
     cd /home/builder/wind-void-packages
     runuser -u builder -- git fetch --depth 1 https://github.com/void-linux/void-packages.git "$void_tree"

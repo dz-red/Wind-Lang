@@ -1,9 +1,2 @@
 # GCC нужен вместе с заголовками C: Wind компилирует программы после установки.
 addFilter(r'^wind-lang\.x86_64: E: devel-dependency glibc-devel$')
-# Исходники рантайма нужны при обычной сборке программы Wind.
-addFilter(r'^wind-lang\.x86_64: E: devel-file-in-non-devel-package (?:\(Badness: \d+\) )?/usr/share/wind/runtime/')
-# Debug RPM содержат секции отладки, а не исполняемые ELF.
-addFilter(r'^wind-lang-debuginfo\.x86_64: E: (?:statically-linked-binary|missing-PT_GNU_STACK-section) /usr/lib/debug/')
-addFilter(r'^wind-lang-debugsource\.x86_64: E: no-binary$')
-# Значки используют стандартную тему без привязки к её версии.
-addFilter(r'^wind-lang\.x86_64: E: branding-requires-unversioned hicolor-icon-theme$')

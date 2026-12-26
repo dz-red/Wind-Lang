@@ -67,6 +67,7 @@ def source_file(name):
                 ".github/workflows/wndpkg-final.yml", "packaging/ci/qualification.sh",
                 "packaging/README.md", "packaging/deb/repository.sh", "packaging/nix/package.nix",
                 "packaging/alpine/APKBUILD", "packaging/rpm/wind-lang.spec", "packaging/rpm/wind-lang.rpmlintrc",
+                "packaging/rpm/wind-lang-suse.rpmlintrc",
                 "packaging/void/wind-lang/template", "packaging/deb/debian/source/format",
                 "packaging/deb/debian/source/include-binaries",
                 "packaging/pages/README.md", "packaging/pages/apk-parts.py", "packaging/pages/targets.json",
