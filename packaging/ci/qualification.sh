@@ -5,21 +5,32 @@ test "$(id -u)" != 0
 gcc -dumpmachine | grep -E "^$(uname -m)-.*linux-$1$"
 readelf -l /bin/sh | grep 'interpreter:'
 make -j4 wndpkg
-prefix=$(mktemp -d)/'Wind stage'
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+prefix="$scratch/Wind stage"
 make install PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
 make install PREFIX="$prefix" UPDATE_DESKTOP_CACHES=no
 wind="$prefix/bin/wind"
 pkg="$prefix/bin/wndpkg"
 "$pkg" doctor | grep 'bubblewrap probe passed'
+python3 src/packager/tests/hardening.py "$wind" "$pkg"
+cc -Wall -I src/packager/include -I src/packager/src -I src/packager/vendor/tomlc99 \
+  src/packager/tests/resolver.c src/packager/build/libwndpkg-core.a -o "$prefix/resolver"
+"$prefix/resolver" "$prefix/resolver.lock"
+cc -Wall -I src/packager/vendor/tomlc99 src/packager/tests/toml_alloc.c \
+  src/packager/build/libwndpkg-core.a -o "$prefix/toml-alloc"
+"$prefix/toml-alloc"
 python3 src/packager/tests/variants.py "$wind" "$pkg" native.lock
 python3 src/packager/tests/artifacts.py "$pkg"
-cc -shared -fPIC src/packager/tests/activation_fault.c -o /tmp/fault.so -ldl
-python3 src/packager/tests/recovery.py "$pkg" /tmp/fault.so
+cc -shared -fPIC src/packager/tests/activation_fault.c -o "$scratch/activation-fault.so" -ldl
+cc -shared -fPIC src/packager/tests/fsync_fault.c -o "$scratch/fsync-fault.so" -ldl
+python3 src/packager/tests/recovery.py "$pkg" "$scratch/activation-fault.so" "$scratch/fsync-fault.so"
 python3 src/packager/tests/sdk.py "$wind" "$pkg"
 if test "$1" = gnu; then
-  for test in stage1 stage2 stage3; do
-    python3 "src/packager/tests/$test.py" "$wind" "$pkg"
+  for test in stage1 stage2; do
+    python3 "src/packager/tests/$test.py" "$wind" "$pkg" --fsync-fault "$scratch/fsync-fault.so"
   done
+  python3 src/packager/tests/stage3.py "$wind" "$pkg"
   if test "$(uname -m)" = x86_64; then
     sh packaging/ci/smoke-freestanding.sh "$wind"
   fi

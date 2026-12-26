@@ -3,132 +3,8 @@
 #include "internal.h"
 #include "remote.h"
 #include "build/platform.h"
-#include <openssl/evp.h>
-#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define SNAPSHOT_MAX_BYTES (UINT64_C(256) * 1024 * 1024)
-
-typedef struct {
-    EVP_MD_CTX *tree;
-    WpkError *error;
-    uint64_t bytes;
-    size_t entries;
-} Snapshot;
-
-static int names_order(const void *a, const void *b) {
-    return wpk_case_order(*(char *const *)a, *(char *const *)b);
-}
-
-static int byte_order(const void *a, const void *b) {
-    return strcmp(*(char *const *)a, *(char *const *)b);
-}
-
-static int excluded(const char *name) {
-    return !wpk_case_order(name, ".git") || !wpk_case_order(name, "wind.lock") ||
-           !wpk_case_order(name, "wind.lock.guard");
-}
-
-static WpkStatus file_digest(Snapshot *s, FILE *in, const WpkDir *destination, const char *name,
-                             unsigned char digest[32]) {
-    FILE *out = destination ? wpk_dir_write(destination, name) : NULL;
-    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
-    int ok = in && (!destination || out) && ctx && EVP_DigestInit_ex(ctx, EVP_sha256(), NULL);
-    unsigned char buffer[16384];
-    while (ok) {
-        size_t n = fread(buffer, 1, sizeof buffer, in);
-        if (n > SNAPSHOT_MAX_BYTES - s->bytes) { ok = 0; break; }
-        s->bytes += n;
-        ok = EVP_DigestUpdate(ctx, buffer, n) && (!out || fwrite(buffer, 1, n, out) == n);
-        if (n < sizeof buffer) break;
-    }
-    if (ok) ok = !ferror(in) && EVP_DigestFinal_ex(ctx, digest, NULL) && (!out || wpk_flush(out));
-    EVP_MD_CTX_free(ctx);
-    if (in) fclose(in);
-    if (out && fclose(out)) ok = 0;
-    return ok ? WPK_OK : wpk_error(s->error, "Cannot copy or hash snapshot file within limits: %s", name);
-}
-
-static int hash_record(EVP_MD_CTX *ctx, int directory, const char *path, const unsigned char digest[32]) {
-    size_t n = strlen(path);
-    unsigned char prefix[] = {directory ? 'D' : 'F', (unsigned char)(n >> 8), (unsigned char)n};
-    return EVP_DigestUpdate(ctx, prefix, sizeof prefix) && EVP_DigestUpdate(ctx, path, n) &&
-           (directory || EVP_DigestUpdate(ctx, digest, 32));
-}
-
-static WpkStatus walk(Snapshot *s, const WpkDir *source, const WpkDir *destination, const char *relative, int depth) {
-    if (depth > WPK_MAX_DEPTH) return wpk_error(s->error, "Snapshot directory depth exceeds the limit");
-    WpkNames names;
-    if (wpk_dir_list(source, &names, s->error) != WPK_OK) return WPK_ERROR;
-    WpkStatus status = WPK_OK;
-    if (names.count > 1) qsort(names.items, names.count, sizeof *names.items, names_order);
-    for (size_t i = 1; i < names.count; ++i) {
-        if (wpk_case_order(names.items[i - 1], names.items[i])) continue;
-        status = wpk_error(s->error, "Case-insensitive snapshot path collision: %s", names.items[i]);
-        break;
-    }
-    if (names.count > 1) qsort(names.items, names.count, sizeof *names.items, byte_order);
-    for (size_t i = 0; i < names.count && status == WPK_OK; ++i) {
-        const char *name = names.items[i];
-        if (excluded(name)) continue;
-        char key[WPK_PATH];
-        if (!wpk_component(name) || !wpk_join(key, relative, name) || ++s->entries > WPK_MAX_ENTRIES) {
-            status = wpk_error(s->error, "Invalid path or too many snapshot entries: %s", name);
-            break;
-        }
-        if (!depth && !wpk_case_order(name, "wind.toml") && strcmp(name, "wind.toml")) {
-            status = wpk_error(s->error, "Package manifest must be named exactly wind.toml");
-            break;
-        }
-        WpkDir from, to;
-        FILE *input;
-        WpkFileKind kind = wpk_dir_entry(source, name, &from, &input);
-        unsigned char digest[32];
-        if (kind == WPK_FILE) status = file_digest(s, input, destination, name, digest);
-        else if (kind != WPK_DIR)
-            status = wpk_error(s->error, "Snapshot entry is not a regular file or directory: %s", key);
-        if (status == WPK_OK && !hash_record(s->tree, kind == WPK_DIR, key, digest))
-            status = wpk_error(s->error, "Cannot hash snapshot metadata");
-        if (kind == WPK_DIR) {
-            if (status == WPK_OK) {
-                if (destination && !wpk_dir_create(destination, name, &to))
-                    status = wpk_error(s->error, "Cannot create staged directory: %s", key);
-                else {
-                    status = walk(s, &from, destination ? &to : NULL, key, depth + 1);
-                    if (destination) wpk_dir_close(&to);
-                }
-            }
-            wpk_dir_close(&from);
-        }
-    }
-    wpk_names_free(&names);
-    if (status == WPK_OK && destination && !wpk_dir_sync(destination))
-        return wpk_error(s->error, "Cannot synchronize staged snapshot directory: %s", relative);
-    return status;
-}
-
-static WpkStatus snapshot(const WpkDir *source, const char *destination, char digest[WPK_SHA256],
-                          WpkError *error) {
-    WpkDir dir;
-    if (destination && wpk_dir_open(destination, &dir, error) != WPK_OK) return WPK_ERROR;
-    Snapshot s = {.tree = EVP_MD_CTX_new(), .error = error};
-    const char domain[] = "wndpkg-local-snapshot-v1";
-    WpkStatus status;
-    if (!s.tree || !EVP_DigestInit_ex(s.tree, EVP_sha256(), NULL) ||
-        !EVP_DigestUpdate(s.tree, domain, sizeof domain))
-        status = wpk_error(error, "Cannot initialize snapshot SHA-256");
-    else status = walk(&s, source, destination ? &dir : NULL, "", 0);
-    if (destination) wpk_dir_close(&dir);
-    unsigned char bytes[32];
-    if (status == WPK_OK && !EVP_DigestFinal_ex(s.tree, bytes, NULL))
-        status = wpk_error(error, "Cannot finalize snapshot SHA-256");
-    EVP_MD_CTX_free(s.tree);
-    if (status == WPK_OK) {
-        for (size_t i = 0; i < sizeof bytes; ++i) snprintf(digest + i * 2, 3, "%02x", bytes[i]);
-    }
-    return status;
-}
 
 static WpkStatus stage_build(const char *root, const char *objects, WpkPackage *package,
                              char digest[WPK_SHA256], WpkError *error) {
@@ -162,9 +38,9 @@ static WpkStatus stage_build(const char *root, const char *objects, WpkPackage *
             char name[WPK_NAME];
             if (wpk_shared(package->build.output)) strcpy(name, package->build.output);
             else snprintf(name, sizeof name, "wndpkg-%s.a", target);
-            Snapshot copy = {.error = error};
+            uint64_t copied = 0;
             unsigned char bytes[32];
-            status = file_digest(&copy, archive, &lib, name, bytes);
+            status = wpk_snapshot_file(archive, &lib, name, &copied, bytes, error);
             archive = NULL;
             if (status == WPK_OK && !wpk_dir_sync(&lib)) status = wpk_error(error, "Cannot synchronize native archives");
             wpk_dir_close(&lib);
@@ -184,7 +60,7 @@ static WpkStatus stage_build(const char *root, const char *objects, WpkPackage *
                         fclose(second);
                         status = wpk_error(error, "Cannot open the staged library directory");
                     } else {
-                        status = file_digest(&copy, second, &lib, import, bytes);
+                        status = wpk_snapshot_file(second, &lib, import, &copied, bytes, error);
                         if (!wpk_dir_sync(&lib)) status = wpk_error(error, "Cannot synchronize import archive");
                         wpk_dir_close(&lib);
                         if (status == WPK_OK) {
@@ -196,7 +72,7 @@ static WpkStatus stage_build(const char *root, const char *objects, WpkPackage *
                         }
                     }
                 }
-                if (status == WPK_OK) status = snapshot(&dir, NULL, digest, error);
+                if (status == WPK_OK) status = wpk_copy_snapshot(&dir, NULL, digest, error);
             }
         }
     }
@@ -289,22 +165,6 @@ WpkStatus wpk_publish_source(const char *store, const char *objects, const char 
     return WPK_OK;
 }
 
-WpkStatus wpk_snapshot_digest(const char *path, char digest[WPK_SHA256], WpkError *error) {
-    WpkDir dir;
-    if (wpk_dir_open(path, &dir, error) != WPK_OK) return WPK_ERROR;
-    WpkStatus status = snapshot(&dir, NULL, digest, error);
-    wpk_dir_close(&dir);
-    return status;
-}
-
-WpkStatus wpk_verify_snapshot(const char *path, const char *expected, WpkError *error) {
-    char digest[WPK_SHA256];
-    WpkStatus status = wpk_snapshot_digest(path, digest, error);
-    if (status != WPK_OK) return status;
-    if (strcmp(digest, expected)) return wpk_error(error, "Stored snapshot has different contents: %s", path);
-    return WPK_OK;
-}
-
 WpkStatus wpk_wind_path(char wind[WPK_PATH], WpkError *error) {
     char executable[WIND_PATH_CAP];
     if (!wind_executable_path(executable) || !wpk_parent(executable) ||
@@ -368,12 +228,9 @@ WpkStatus wpk_check_package_entries(const char *root, const WpkPackage *package,
             fclose(stream);
             return wpk_error(error, "Invalid shared library or incomplete runtime dependencies: %s", artifact->path);
         }
-        Snapshot snapshot = {.error = error};
-        unsigned char bytes[32];
-        char digest[WPK_SHA256];
-        if (file_digest(&snapshot, stream, NULL, artifact->path, bytes) != WPK_OK) return WPK_ERROR;
-        for (size_t j = 0; j < sizeof bytes; ++j) snprintf(digest + j * 2, 3, "%02x", bytes[j]);
-        if (strcmp(digest, artifact->digest)) return wpk_error(error, "Native archive SHA-256 mismatch: %s", artifact->path);
+        int verified = wpk_check_digest(stream, artifact->digest);
+        fclose(stream);
+        if (!verified) return wpk_error(error, "Native archive SHA-256 mismatch: %s", artifact->path);
     }
     return WPK_OK;
 }
@@ -399,7 +256,7 @@ static WpkStatus stage_local(const char *source, const char *objects, char stage
     char digest[WPK_SHA256];
     if (status == WPK_OK)
         status = wpk_manifest_open(&input, root, name ? name : wpk_leaf(physical), package, error);
-    if (status == WPK_OK) status = snapshot(&input, dry_run ? NULL : stage, digest, error);
+    if (status == WPK_OK) status = wpk_copy_snapshot(&input, dry_run ? NULL : stage, digest, error);
     wpk_dir_close(&input);
     if (status == WPK_OK && !dry_run) status = wpk_manifest(root, name ? name : wpk_leaf(physical), package, error);
     if (status == WPK_OK && *package->ffi.target) {
@@ -408,7 +265,7 @@ static WpkStatus stage_local(const char *source, const char *objects, char stage
             if (*package->build.system) status = stage_build(root, objects, package, digest, error);
             if (status == WPK_OK) status = wpk_prepare_api(root, package, 0, error);
             if (status == WPK_OK && (status = wpk_dir_open(root, &input, error)) == WPK_OK) {
-                status = snapshot(&input, NULL, digest, error);
+                status = wpk_copy_snapshot(&input, NULL, digest, error);
                 wpk_dir_close(&input);
             }
         } else
@@ -503,7 +360,7 @@ WpkStatus wpk_stage_registry(const char *source, const char *objects, char stage
     if (wpk_dir_open(source, &input, error) != WPK_OK) return WPK_ERROR;
     WpkStatus status = wpk_stage_directory(objects, stage, error);
     char digest[WPK_SHA256], entry[WPK_PATH];
-    if (status == WPK_OK) status = snapshot(&input, stage, digest, error);
+    if (status == WPK_OK) status = wpk_copy_snapshot(&input, stage, digest, error);
     wpk_dir_close(&input);
     if (status != WPK_OK) return status;
     if (strcmp(digest, expected->digest)) return wpk_error(error, "Registry snapshot SHA-256 mismatch");
@@ -522,7 +379,7 @@ WpkStatus wpk_stage_registry(const char *source, const char *objects, char stage
     if (*installed->build.system) {
         if (wpk_prepare_api(stage, installed, 0, error) != WPK_OK ||
             wpk_dir_open(stage, &input, error) != WPK_OK) return WPK_ERROR;
-        status = snapshot(&input, NULL, installed->digest, error);
+        status = wpk_copy_snapshot(&input, NULL, installed->digest, error);
         wpk_dir_close(&input);
         if (status != WPK_OK) return status;
     }

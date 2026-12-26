@@ -443,8 +443,11 @@ static toml_arritem_t *expand_arritem(toml_arritem_t *p, int n) {
 
 static char *norm_lit_str(const char *src, int srclen, int multiline,
                           char *errbuf, int errbufsz) {
-  char *dst = 0; /* will write to dst[] and return it */
-  int max = 0;   /* max size of dst[] */
+  char *dst = MALLOC((size_t)srclen + 1);
+  if (!dst) {
+    snprintf(errbuf, errbufsz, "out of memory");
+    return 0;
+  }
   int off = 0;   /* cur offset in dst[] */
   const char *sp = src;
   const char *sq = src + srclen;
@@ -452,18 +455,6 @@ static char *norm_lit_str(const char *src, int srclen, int multiline,
 
   /* scan forward on src */
   for (;;) {
-    if (off >= max - 10) { /* have some slack for misc stuff */
-      int newmax = max + 50;
-      char *x = expand(dst, max, newmax);
-      if (!x) {
-        xfree(dst);
-        snprintf(errbuf, errbufsz, "out of memory");
-        return 0;
-      }
-      dst = x;
-      max = newmax;
-    }
-
     /* finished? */
     if (sp >= sq)
       break;
@@ -492,8 +483,11 @@ static char *norm_lit_str(const char *src, int srclen, int multiline,
  */
 static char *norm_basic_str(const char *src, int srclen, int multiline,
                             char *errbuf, int errbufsz) {
-  char *dst = 0; /* will write to dst[] and return it */
-  int max = 0;   /* max size of dst[] */
+  char *dst = MALLOC((size_t)srclen + 1);
+  if (!dst) {
+    snprintf(errbuf, errbufsz, "out of memory");
+    return 0;
+  }
   int off = 0;   /* cur offset in dst[] */
   const char *sp = src;
   const char *sq = src + srclen;
@@ -501,18 +495,6 @@ static char *norm_basic_str(const char *src, int srclen, int multiline,
 
   /* scan forward on src */
   for (;;) {
-    if (off >= max - 10) { /* have some slack for misc stuff */
-      int newmax = max + 50;
-      char *x = expand(dst, max, newmax);
-      if (!x) {
-        xfree(dst);
-        snprintf(errbuf, errbufsz, "out of memory");
-        return 0;
-      }
-      dst = x;
-      max = newmax;
-    }
-
     /* finished? */
     if (sp >= sq)
       break;
@@ -577,7 +559,7 @@ static char *norm_basic_str(const char *src, int srclen, int multiline,
         }
         ucs = ucs * 16 + v;
       }
-      int n = toml_ucs_to_utf8(ucs, &dst[off]);
+      int n = ucs > 0 && ucs <= 0x10ffff ? toml_ucs_to_utf8(ucs, &dst[off]) : -1;
       if (-1 == n) {
         snprintf(errbuf, errbufsz, "illegal ucs code in \\u or \\U");
         xfree(dst);
@@ -668,8 +650,9 @@ static char *normalize_key(context_t *ctx, token_t strtok) {
   /* for bare-key allow only this regex: [A-Za-z0-9_-]+ */
   const char *xp;
   for (xp = sp; xp != sq; xp++) {
-    int k = *xp;
-    if (isalnum(k))
+    int k = (unsigned char)*xp;
+    if ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z') ||
+        (k >= '0' && k <= '9'))
       continue;
     if (k == '_' || k == '-')
       continue;
@@ -731,10 +714,21 @@ static int key_kind(toml_table_t *tab, const char *key) {
   return check_key(tab, key, 0, 0, 0);
 }
 
+enum { MAX_CONTAINER_ITEMS = 4096, MAX_VALUE_DEPTH = 64 };
+
+static int table_has_room(context_t *ctx, toml_table_t *tab, int lineno) {
+  if (tab->nkval + tab->ntab + tab->narr < MAX_CONTAINER_ITEMS)
+    return 1;
+  e_syntax(ctx, lineno, "table exceeds the item limit");
+  return 0;
+}
+
 /* Create a keyval in the table.
  */
 static toml_keyval_t *create_keyval_in_table(context_t *ctx, toml_table_t *tab,
                                              token_t keytok) {
+  if (!table_has_room(ctx, tab, keytok.lineno))
+    return 0;
   /* first, normalize the key to be used for lookup.
    * remember to free it if we error out.
    */
@@ -776,6 +770,8 @@ static toml_keyval_t *create_keyval_in_table(context_t *ctx, toml_table_t *tab,
  */
 static toml_table_t *create_keytable_in_table(context_t *ctx, toml_table_t *tab,
                                               token_t keytok) {
+  if (!table_has_room(ctx, tab, keytok.lineno))
+    return 0;
   /* first, normalize the key to be used for lookup.
    * remember to free it if we error out.
    */
@@ -824,6 +820,8 @@ static toml_table_t *create_keytable_in_table(context_t *ctx, toml_table_t *tab,
  */
 static toml_array_t *create_keyarray_in_table(context_t *ctx, toml_table_t *tab,
                                               token_t keytok, char kind) {
+  if (!table_has_room(ctx, tab, keytok.lineno))
+    return 0;
   /* first, normalize the key to be used for lookup.
    * remember to free it if we error out.
    */
@@ -878,14 +876,15 @@ static toml_arritem_t *create_value_in_array(context_t *ctx,
  */
 static toml_array_t *create_array_in_array(context_t *ctx,
                                            toml_array_t *parent) {
-  const int n = parent->nitem;
-  toml_arritem_t *base = expand_arritem(parent->item, n);
-  if (!base) {
+  toml_array_t *ret = CALLOC(1, sizeof(*ret));
+  if (!ret) {
     e_outofmemory(ctx, FLINE);
     return 0;
   }
-  toml_array_t *ret = (toml_array_t *)CALLOC(1, sizeof(toml_array_t));
-  if (!ret) {
+  const int n = parent->nitem;
+  toml_arritem_t *base = expand_arritem(parent->item, n);
+  if (!base) {
+    xfree(ret);
     e_outofmemory(ctx, FLINE);
     return 0;
   }
@@ -899,14 +898,19 @@ static toml_array_t *create_array_in_array(context_t *ctx,
  */
 static toml_table_t *create_table_in_array(context_t *ctx,
                                            toml_array_t *parent) {
-  int n = parent->nitem;
-  toml_arritem_t *base = expand_arritem(parent->item, n);
-  if (!base) {
+  if (parent->nitem >= MAX_CONTAINER_ITEMS) {
+    e_syntax(ctx, ctx->tok.lineno, "array exceeds the item limit");
+    return 0;
+  }
+  toml_table_t *ret = CALLOC(1, sizeof(*ret));
+  if (!ret) {
     e_outofmemory(ctx, FLINE);
     return 0;
   }
-  toml_table_t *ret = (toml_table_t *)CALLOC(1, sizeof(toml_table_t));
-  if (!ret) {
+  int n = parent->nitem;
+  toml_arritem_t *base = expand_arritem(parent->item, n);
+  if (!base) {
+    xfree(ret);
     e_outofmemory(ctx, FLINE);
     return 0;
   }
@@ -926,7 +930,7 @@ static int skip_newlines(context_t *ctx, int isdotspecial) {
   return 0;
 }
 
-static int parse_keyval(context_t *ctx, toml_table_t *tab);
+static int parse_keyval(context_t *ctx, toml_table_t *tab, unsigned depth);
 
 static inline int eat_token(context_t *ctx, tokentype_t typ, int isdotspecial,
                             const char *fline) {
@@ -942,7 +946,9 @@ static inline int eat_token(context_t *ctx, tokentype_t typ, int isdotspecial,
 /* We are at '{ ... }'.
  * Parse the table.
  */
-static int parse_inline_table(context_t *ctx, toml_table_t *tab) {
+static int parse_inline_table(context_t *ctx, toml_table_t *tab, unsigned depth) {
+  if (depth > MAX_VALUE_DEPTH)
+    return e_syntax(ctx, ctx->tok.lineno, "value exceeds the nesting limit");
   if (eat_token(ctx, LBRACE, 1, FLINE))
     return -1;
 
@@ -958,7 +964,7 @@ static int parse_inline_table(context_t *ctx, toml_table_t *tab) {
     if (ctx->tok.tok != STRING)
       return e_syntax(ctx, ctx->tok.lineno, "expect a string");
 
-    if (parse_keyval(ctx, tab))
+    if (parse_keyval(ctx, tab, depth))
       return -1;
 
     if (ctx->tok.tok == NEWLINE)
@@ -1003,7 +1009,9 @@ static int valtype(const char *val) {
 }
 
 /* We are at '[...]' */
-static int parse_array(context_t *ctx, toml_array_t *arr) {
+static int parse_array(context_t *ctx, toml_array_t *arr, unsigned depth) {
+  if (depth > MAX_VALUE_DEPTH)
+    return e_syntax(ctx, ctx->tok.lineno, "value exceeds the nesting limit");
   if (eat_token(ctx, LBRACKET, 0, FLINE))
     return -1;
 
@@ -1014,6 +1022,9 @@ static int parse_array(context_t *ctx, toml_array_t *arr) {
     /* until ] */
     if (ctx->tok.tok == RBRACKET)
       break;
+
+    if (arr->nitem >= MAX_CONTAINER_ITEMS)
+      return e_syntax(ctx, ctx->tok.lineno, "array exceeds the item limit");
 
     switch (ctx->tok.tok) {
     case STRING: {
@@ -1057,7 +1068,7 @@ static int parse_array(context_t *ctx, toml_array_t *arr) {
       toml_array_t *subarr = create_array_in_array(ctx, arr);
       if (!subarr)
         return -1;
-      if (parse_array(ctx, subarr))
+      if (parse_array(ctx, subarr, depth + 1))
         return -1;
       break;
     }
@@ -1072,7 +1083,7 @@ static int parse_array(context_t *ctx, toml_array_t *arr) {
       toml_table_t *subtab = create_table_in_array(ctx, arr);
       if (!subtab)
         return -1;
-      if (parse_inline_table(ctx, subtab))
+      if (parse_inline_table(ctx, subtab, depth + 1))
         return -1;
       break;
     }
@@ -1103,7 +1114,9 @@ static int parse_array(context_t *ctx, toml_array_t *arr) {
    key = [ array ]
    key = { table }
 */
-static int parse_keyval(context_t *ctx, toml_table_t *tab) {
+static int parse_keyval(context_t *ctx, toml_table_t *tab, unsigned depth) {
+  if (depth > MAX_VALUE_DEPTH)
+    return e_syntax(ctx, ctx->tok.lineno, "value exceeds the nesting limit");
   if (tab->readonly) {
     return e_forbid(ctx, ctx->tok.lineno,
                     "cannot insert new entry into existing table");
@@ -1135,7 +1148,7 @@ static int parse_keyval(context_t *ctx, toml_table_t *tab) {
     }
     if (next_token(ctx, 1))
       return -1;
-    if (parse_keyval(ctx, subtab))
+    if (parse_keyval(ctx, subtab, depth + 1))
       return -1;
     return 0;
   }
@@ -1168,7 +1181,7 @@ static int parse_keyval(context_t *ctx, toml_table_t *tab) {
     toml_array_t *arr = create_keyarray_in_table(ctx, tab, key, 0);
     if (!arr)
       return -1;
-    if (parse_array(ctx, arr))
+    if (parse_array(ctx, arr, depth + 1))
       return -1;
     return 0;
   }
@@ -1177,7 +1190,7 @@ static int parse_keyval(context_t *ctx, toml_table_t *tab) {
     toml_table_t *nxttab = create_keytable_in_table(ctx, tab, key);
     if (!nxttab)
       return -1;
-    if (parse_inline_table(ctx, nxttab))
+    if (parse_inline_table(ctx, nxttab, depth + 1))
       return -1;
     return 0;
   }
@@ -1277,6 +1290,8 @@ static int walk_tabpath(context_t *ctx) {
       return e_keyexists(ctx, ctx->tpath.tok[i].lineno);
 
     default: { /* Not found. Let's create an implicit table. */
+      if (!table_has_room(ctx, curtab, ctx->tpath.tok[i].lineno))
+        return -1;
       int n = curtab->ntab;
       toml_table_t **base =
           (toml_table_t **)expand_ptrarr((void **)curtab->tab, n);
@@ -1288,10 +1303,9 @@ static int walk_tabpath(context_t *ctx) {
       if (0 == (base[n] = (toml_table_t *)CALLOC(1, sizeof(*base[n]))))
         return e_outofmemory(ctx, FLINE);
 
-      if (0 == (base[n]->key = STRDUP(key)))
-        return e_outofmemory(ctx, FLINE);
-
       nexttab = curtab->tab[curtab->ntab++];
+      if (0 == (nexttab->key = STRDUP(key)))
+        return e_outofmemory(ctx, FLINE);
 
       /* tabs created by walk_tabpath are considered implicit */
       nexttab->implicit = true;
@@ -1399,6 +1413,27 @@ static int parse_select(context_t *ctx) {
   return 0;
 }
 
+static int valid_utf8(const unsigned char *p) {
+  while (*p) {
+    unsigned c = *p++;
+    if (c < 0x80) {
+      if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') || c == 0x7f)
+        return 0;
+      continue;
+    }
+    if (c < 0xc2 || c > 0xf4)
+      return 0;
+    unsigned n = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+    if ((c == 0xe0 && *p < 0xa0) || (c == 0xed && *p >= 0xa0) ||
+        (c == 0xf0 && *p < 0x90) || (c == 0xf4 && *p >= 0x90))
+      return 0;
+    while (n--)
+      if ((*p++ & 0xc0) != 0x80)
+        return 0;
+  }
+  return 1;
+}
+
 toml_table_t *toml_parse(char *conf, char *errbuf, int errbufsz) {
   context_t ctx;
 
@@ -1414,6 +1449,11 @@ toml_table_t *toml_parse(char *conf, char *errbuf, int errbufsz) {
   ctx.stop = ctx.start + strlen(conf);
   ctx.errbuf = errbuf;
   ctx.errbufsz = errbufsz;
+
+  if (!valid_utf8((const unsigned char *)conf)) {
+    e_syntax(&ctx, 1, "invalid UTF-8 or control character");
+    return 0;
+  }
 
   // start with an artificial newline of length 0
   ctx.tok.tok = NEWLINE;
@@ -1441,7 +1481,7 @@ toml_table_t *toml_parse(char *conf, char *errbuf, int errbufsz) {
       break;
 
     case STRING:
-      if (parse_keyval(&ctx, ctx.curtab))
+      if (parse_keyval(&ctx, ctx.curtab, 0))
         goto fail;
 
       if (ctx.tok.tok != NEWLINE) {
@@ -1601,7 +1641,7 @@ static void set_eof(context_t *ctx, int lineno) {
 /* Scan p for n digits compositing entirely of [0-9] */
 static int scan_digits(const char *p, int n) {
   int ret = 0;
-  for (; n > 0 && isdigit(*p); n--, p++) {
+  for (; n > 0 && isdigit((unsigned char)*p); n--, p++) {
     ret = 10 * ret + (*p - '0');
   }
   return n ? -1 : ret;
@@ -2024,7 +2064,7 @@ int toml_rtots(toml_raw_t src_, toml_timestamp_t *ret) {
       } else if (*p == '+' || *p == '-') {
         *z++ = *p++;
 
-        if (!(isdigit(p[0]) && isdigit(p[1])))
+        if (!(isdigit((unsigned char)p[0]) && isdigit((unsigned char)p[1])))
           return -1;
         *z++ = *p++;
         *z++ = *p++;
@@ -2032,7 +2072,7 @@ int toml_rtots(toml_raw_t src_, toml_timestamp_t *ret) {
         if (*p == ':') {
           *z++ = *p++;
 
-          if (!(isdigit(p[0]) && isdigit(p[1])))
+          if (!(isdigit((unsigned char)p[0]) && isdigit((unsigned char)p[1])))
             return -1;
           *z++ = *p++;
           *z++ = *p++;
@@ -2166,7 +2206,7 @@ int toml_rtod_ex(toml_raw_t src, double *ret_, char *buf, int buflen) {
   {
     char *dot = strchr(s, '.');
     if (dot) {
-      if (dot == s || !isdigit(dot[-1]) || !isdigit(dot[1]))
+      if (dot == s || !isdigit((unsigned char)dot[-1]) || !isdigit((unsigned char)dot[1]))
         return -1;
     }
   }

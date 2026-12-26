@@ -147,8 +147,9 @@ int wpk_archive_member(const char *path, int directory, char out[WPK_PATH]) {
     return 1;
 }
 
-static int extract_file(struct archive *reader, const char *path, uint64_t *remaining, uint64_t expected) {
-    FILE *file = wpk_open_new(path);
+static int extract_file(struct archive *reader, const WpkDir *dir, const char *name,
+                        uint64_t *remaining, uint64_t expected) {
+    FILE *file = wpk_dir_write(dir, name);
     if (!file) return 0;
     uint64_t written = 0;
     char buffer[16384];
@@ -162,6 +163,30 @@ static int extract_file(struct archive *reader, const char *path, uint64_t *rema
     }
     int closed = fclose(file);
     return ok && !closed && n == 0 && written == expected;
+}
+
+static int extract_member(struct archive *reader, const WpkDir *dir, char *member, int folder,
+                          size_t *entries, uint64_t *remaining, uint64_t size) {
+    char *rest = strchr(member, '/');
+    if (!rest && !folder) {
+        if (*entries == WPK_MAX_ENTRIES) return 0;
+        ++*entries;
+        return extract_file(reader, dir, member, remaining, size);
+    }
+
+    if (rest) *rest++ = '\0';
+    WpkDir child;
+    FILE *input;
+    WpkFileKind kind = wpk_dir_entry(dir, member, &child, &input);
+    if (input) fclose(input);
+    if (kind == WPK_ABSENT) {
+        if (*entries == WPK_MAX_ENTRIES || !wpk_dir_create(dir, member, &child)) return 0;
+        ++*entries;
+    } else if (kind != WPK_DIR) return 0;
+
+    int ok = !rest || extract_member(reader, &child, rest, folder, entries, remaining, size);
+    wpk_dir_close(&child);
+    return ok;
 }
 
 static int names_order(const void *a, const void *b) {
@@ -199,13 +224,16 @@ WpkStatus wpk_unpack(const char *path, const char *directory, WpkError *error) {
     FILE *file = wpk_open_read(path);
     struct archive *reader = archive_read_new();
     char **names = calloc(WPK_MAX_ENTRIES, sizeof *names);
-    size_t used = 0, headers = 0;
+    size_t used = 0, headers = 0, entries = 0;
     uint64_t remaining = UINT64_C(256) * 1024 * 1024;
     int ok = file && reader && names &&
         archive_read_support_filter_gzip(reader) == ARCHIVE_OK &&
         archive_read_support_format_tar(reader) == ARCHIVE_OK &&
         archive_read_support_format_zip(reader) == ARCHIVE_OK &&
         archive_read_open_FILE(reader, file) == ARCHIVE_OK;
+    WpkDir root;
+    int opened = ok && wpk_dir_open(directory, &root, error) == WPK_OK;
+    ok = opened;
     int code = ARCHIVE_FATAL;
     struct archive_entry *entry;
     while (ok && (code = archive_read_next_header(reader, &entry)) == ARCHIVE_OK) {
@@ -224,14 +252,9 @@ WpkStatus wpk_unpack(const char *path, const char *directory, WpkError *error) {
         names[used] = malloc(strlen(member) + 1);
         if (!names[used]) { ok = 0; break; }
         strcpy(names[used++], member);
-        if (folder) ok = wpk_mkdirs(output, error) == WPK_OK;
-        else {
-            char parent[WPK_PATH];
-            strcpy(parent, output);
-            ok = wpk_parent(parent) && wpk_mkdirs(parent, error) == WPK_OK &&
-                 extract_file(reader, output, &remaining, (uint64_t)size);
-        }
+        ok = extract_member(reader, &root, member, folder, &entries, &remaining, (uint64_t)size);
     }
+    if (opened) wpk_dir_close(&root);
     if (reader) archive_read_free(reader);
     if (file) fclose(file);
     if (ok && code == ARCHIVE_EOF) ok = unique_paths(names, used);

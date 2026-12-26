@@ -200,6 +200,7 @@ static WpkStatus package_import(HostedModules *m, unsigned scope, const char *na
         return WPK_OK;
     }
     if (wpk_package_root(&m->packages, package, root, error) != WPK_OK) return WPK_ERROR;
+    if (!*package->ffi.target && wpk_verify_snapshot(root, package->digest, error) != WPK_OK) return WPK_ERROR;
     WpkStatus status = *package->entry ? wpk_source_open(root, package->entry, path, input, error) :
                                        wpk_api_open(root, package, path, input, error);
     if (status == WPK_MISSING) {
@@ -256,6 +257,7 @@ static int typed_import(HostedModules *m, unsigned id) {
     im->package_module = id;
     im->api = wind_typed_module(im->name, src, package, &m->packages, &error);
     if (!im->api) goto fail;
+    if (wpk_verify_snapshot(owner->package_root, package->digest, &error) != WPK_OK) goto fail;
     for (unsigned k = 1; k < m->count; k++) {
         const Program *other = m->modules[k].program;
         if (k == id) continue;

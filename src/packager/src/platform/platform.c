@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #if defined(__APPLE__)
 #define _DARWIN_C_SOURCE
+#elif defined(__linux__)
+#define _GNU_SOURCE
 #elif !defined(_WIN32)
 #define _XOPEN_SOURCE 700
 #endif
@@ -12,6 +14,7 @@
 #include <string.h>
 
 WpkStatus wpk_error(WpkError *error, const char *format, ...) {
+    if (!error) return WPK_ERROR;
     va_list args;
     va_start(args, format);
     vsnprintf(error->text, sizeof error->text, format, args);
@@ -82,11 +85,11 @@ int wpk_component(const char *name) {
             strchr("/\\:\"<>|?*", name[i])) return 0;
     size_t stem = strcspn(name, ".");
     while (stem && name[stem - 1] == ' ') --stem;
-    char device[5] = {0};
-    if (stem > 4) return 1;
+    char device[8] = {0};
+    if (stem >= sizeof device) return 1;
     for (size_t i = 0; i < stem; ++i) device[i] = lower(name[i]);
     if (!strcmp(device, "con") || !strcmp(device, "prn") || !strcmp(device, "aux") ||
-        !strcmp(device, "nul")) return 0;
+        !strcmp(device, "nul") || !strcmp(device, "conin$") || !strcmp(device, "conout$")) return 0;
     return !(stem == 4 && device[3] >= '0' && device[3] <= '9' &&
              (!memcmp(device, "com", 3) || !memcmp(device, "lpt", 3)));
 }
@@ -281,7 +284,7 @@ WpkFileKind wpk_dir_entry(const WpkDir *dir, const char *name, WpkDir *child, FI
 
 int wpk_dir_create(const WpkDir *dir, const char *name, WpkDir *child) {
     *child = (WpkDir){0};
-    if (!wpk_join(child->path, dir->path, name) || !make_dir(child->path)) return 0;
+    if (!wpk_component(name) || !wpk_join(child->path, dir->path, name) || !make_dir(child->path)) return 0;
     HANDLE handle;
     WpkFileKind kind = win_entry(child->path, 1, &handle);
     if (kind == WPK_DIR) child->handle = handle;
@@ -291,7 +294,7 @@ int wpk_dir_create(const WpkDir *dir, const char *name, WpkDir *child) {
 
 FILE *wpk_dir_write(const WpkDir *dir, const char *name) {
     char path[WPK_PATH];
-    return wpk_join(path, dir->path, name) ? wpk_open_new(path) : NULL;
+    return wpk_component(name) && wpk_join(path, dir->path, name) ? wpk_open_new(path) : NULL;
 }
 
 /* Win32 не предоставляет эквивалент fsync каталога; публикация использует WRITE_THROUGH. */
@@ -308,6 +311,9 @@ int wpk_dir_same(const WpkDir *a, const WpkDir *b) {
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
 int wpk_path_equal(const char *a, const char *b) { return !strcmp(a, b); }
@@ -379,7 +385,16 @@ static FILE *open_file(const char *path, int write) {
 static unsigned long process_id(void) { return (unsigned long)getpid(); }
 
 int wpk_publish(const char *from, const char *to, int replace) {
-    return (replace || wpk_kind(to) == WPK_ABSENT) && rename(from, to) == 0;
+    if (replace) return rename(from, to) == 0;
+#if defined(__linux__)
+    const unsigned no_replace = 1;
+    return syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, no_replace) == 0;
+#elif defined(__APPLE__)
+    return renamex_np(from, to, RENAME_EXCL) == 0;
+#else
+    errno = ENOTSUP;
+    return 0;
+#endif
 }
 
 void wpk_remove(const char *path, int directory) {
@@ -457,12 +472,13 @@ WpkFileKind wpk_dir_entry(const WpkDir *dir, const char *name, WpkDir *child, FI
 }
 
 int wpk_dir_create(const WpkDir *dir, const char *name, WpkDir *child) {
-    if (mkdirat(dir->fd, name, 0700)) return 0;
+    if (!wpk_component(name) || mkdirat(dir->fd, name, 0700)) return 0;
     child->fd = openat(dir->fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_DIRECTORY);
     return child->fd >= 0;
 }
 
 FILE *wpk_dir_write(const WpkDir *dir, const char *name) {
+    if (!wpk_component(name)) return NULL;
     int fd = openat(dir->fd, name, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return NULL;
     FILE *stream = fdopen(fd, "wb");

@@ -5,7 +5,19 @@
 #include "wndpkg/package.h"
 #include "wndpkg/ffi.h"
 #include "toml.h"
+#include <stdint.h>
 #include <stdio.h>
+
+typedef struct {
+    uint32_t state[8];
+    unsigned char pending[64];
+    uint64_t bytes;
+} WpkSha256;
+
+void wpk_sha256_init(WpkSha256 *hash);
+void wpk_sha256_update(WpkSha256 *hash, const void *data, size_t size);
+void wpk_sha256_finish(WpkSha256 *hash, unsigned char digest[32]);
+void wpk_sha256_hex(const unsigned char bytes[32], char digest[WPK_SHA256]);
 
 int wpk_plan_digest(const WpkPackage *pkg, char digest[WPK_SHA256]);
 int wpk_library_name(const char *name);
@@ -26,6 +38,7 @@ WpkStatus wpk_read_toml(const char *path, toml_table_t **out, WpkError *error);
 typedef enum { WPK_ABSENT, WPK_FILE, WPK_DIR, WPK_UNSAFE, WPK_IO } WpkFileKind;
 typedef struct { char **items; size_t count; } WpkNames;
 enum { WPK_MAX_DEPTH = 24, WPK_MAX_ENTRIES = 16384 };
+enum { WPK_MAX_DEPENDENCY_DEPTH = 128, WPK_VISITING = WPK_MAX_DEPENDENCY_DEPTH + 2 };
 typedef struct {
 #ifdef _WIN32
     void *handle;
@@ -111,7 +124,10 @@ WpkStatus wpk_stage_source(const char *source, const char *objects, char stage[W
                            WpkPackage *package, int dry_run, WpkError *error);
 WpkStatus wpk_publish_source(const char *store, const char *objects, const char *stage,
                              const WpkPackage *package, WpkError *error);
-WpkStatus wpk_verify_snapshot(const char *path, const char *digest, WpkError *error);
+WpkStatus wpk_copy_snapshot(const WpkDir *source, const char *destination, char digest[WPK_SHA256],
+                           WpkError *error);
+WpkStatus wpk_snapshot_file(FILE *input, const WpkDir *destination, const char *name,
+                           uint64_t *total, unsigned char digest[32], WpkError *error);
 WpkStatus wpk_snapshot_digest(const char *path, char digest[WPK_SHA256], WpkError *error);
 WpkStatus wpk_check_package_entries(const char *root, const WpkPackage *package, WpkError *error);
 WpkStatus wpk_wind_path(char out[WPK_PATH], WpkError *error);

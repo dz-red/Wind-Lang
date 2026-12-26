@@ -47,30 +47,77 @@ static void block(uint32_t h[8], const unsigned char *p) {
     h[7] += z;
 }
 
-int wpk_digest(FILE *file, const char *text, char digest[WPK_SHA256]) {
-    uint32_t h[] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    unsigned char buf[64];
-    size_t total = 0, len = text ? strlen(text) : 0;
-    for (;;) {
-        size_t n = file ? fread(buf, 1, sizeof buf, file) : len - total < 64 ? len - total : 64;
-        if (!file) memcpy(buf, text + total, n);
-        total += n;
-        if (total > 256u * 1024 * 1024) return 0;
-        if (n < 64) {
-            if (file && (ferror(file) || fseek(file, 0, SEEK_SET))) return 0;
-            buf[n++] = 0x80;
-            memset(buf + n, 0, 64 - n);
-            if (n > 56) {
-                block(h, buf);
-                memset(buf, 0, 64);
-            }
-            for (int i = 0; i < 8; i++) buf[63 - i] = (unsigned char)(((uint64_t)total * 8) >> (8 * i));
-            block(h, buf);
-            break;
-        }
-        block(h, buf);
+void wpk_sha256_init(WpkSha256 *hash) {
+    *hash = (WpkSha256){.state = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}};
+}
+
+void wpk_sha256_update(WpkSha256 *hash, const void *data, size_t size) {
+    if (!size) return;
+    const unsigned char *p = data;
+    size_t used = hash->bytes % 64;
+    hash->bytes += size;
+    if (used) {
+        size_t room = 64 - used;
+        size_t n = size < room ? size : room;
+        memcpy(hash->pending + used, p, n);
+        if (n < room) return;
+        block(hash->state, hash->pending);
+        p += n;
+        size -= n;
     }
-    for (int i = 0; i < 8; i++) snprintf(digest + 8 * i, 9, "%08x", (unsigned)h[i]);
+    while (size >= 64) {
+        block(hash->state, p);
+        p += 64;
+        size -= 64;
+    }
+    if (size) memcpy(hash->pending, p, size);
+}
+
+void wpk_sha256_finish(WpkSha256 *hash, unsigned char digest[32]) {
+    size_t used = hash->bytes % 64;
+    hash->pending[used++] = 0x80;
+    memset(hash->pending + used, 0, 64 - used);
+    if (used > 56) {
+        block(hash->state, hash->pending);
+        memset(hash->pending, 0, 64);
+    }
+    for (int i = 0; i < 8; i++)
+        hash->pending[63 - i] = (unsigned char)((hash->bytes * 8) >> (8 * i));
+    block(hash->state, hash->pending);
+    for (int i = 0; i < 32; ++i)
+        digest[i] = (unsigned char)(hash->state[i / 4] >> (8 * (3 - i % 4)));
+}
+
+void wpk_sha256_hex(const unsigned char bytes[32], char digest[WPK_SHA256]) {
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < 32; ++i) {
+        digest[2 * i] = digits[bytes[i] >> 4];
+        digest[2 * i + 1] = digits[bytes[i] & 15];
+    }
+    digest[64] = '\0';
+}
+
+int wpk_digest(FILE *file, const char *text, char digest[WPK_SHA256]) {
+    const size_t limit = 256u * 1024 * 1024;
+    WpkSha256 hash;
+    wpk_sha256_init(&hash);
+    if (file) {
+        unsigned char buf[16384];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, file))) {
+            if (n > limit - hash.bytes) return 0;
+            wpk_sha256_update(&hash, buf, n);
+        }
+        if (ferror(file) || fseek(file, 0, SEEK_SET)) return 0;
+    } else {
+        size_t n = text ? strlen(text) : 0;
+        if (n > limit) return 0;
+        wpk_sha256_update(&hash, text, n);
+    }
+    unsigned char bytes[32];
+    wpk_sha256_finish(&hash, bytes);
+    wpk_sha256_hex(bytes, digest);
     return 1;
 }
 

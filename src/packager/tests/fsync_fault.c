@@ -9,6 +9,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static int matches(const char *point, const char *path) {
+    return point && (!strcmp(path, point) ||
+        (strstr(point, "/.stage-") && !strncmp(path, point, strlen(point))));
+}
+
 int fsync(int fd) {
     int (*real_fsync)(int) = dlsym(RTLD_NEXT, "fsync");
     const char *point = getenv("WPK_FAIL_DIRECTORY_SYNC");
@@ -20,9 +25,8 @@ int fsync(int fd) {
         ssize_t n = readlink(proc, path, sizeof path - 1);
         if (n >= 0) {
             path[n] = '\0';
-            if (crash && !strncmp(path, crash, strlen(crash))) kill(getpid(), SIGKILL);
-            if (point && (!strcmp(path, point) ||
-                (strstr(point, "/.stage-") && !strncmp(path, point, strlen(point))))) {
+            if (matches(crash, path)) kill(getpid(), SIGKILL);
+            if (matches(point, path)) {
                 errno = EIO;
                 return -1;
             }

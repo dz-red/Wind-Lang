@@ -2,7 +2,7 @@ name: Wind native qualification
 
 on:
   push:
-    branches: [ci/wndpkg-final, ci/wndpkg-stabilization]
+    branches: [ci/wndpkg-final, ci/wndpkg-stabilization, ci/wndpkg-hardening]
 
 permissions:
   contents: read
@@ -171,6 +171,7 @@ jobs:
           $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;" + $env:Path
           $wind = (Resolve-Path 'stage/Wind stage/bin/wind.exe').Path
           $pkg = (Resolve-Path 'stage/Wind stage/bin/wndpkg.exe').Path
+          python src/packager/tests/hardening.py $wind $pkg
           foreach ($test in @('stage1','stage2','stage3','stage4')) {
             python "src/packager/tests/$test.py" $wind $pkg --cc gcc --boehm
           }
@@ -288,6 +289,7 @@ jobs:
           "$wind" --version
           "$wndpkg" --version
           "$wndpkg" --help
+          python3 src/packager/tests/hardening.py "$wind" "$wndpkg"
           for test in stage1 stage2 stage3; do
             python3 "src/packager/tests/$test.py" "$wind" "$wndpkg" --cc clang
           done
