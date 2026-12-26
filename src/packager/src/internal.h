@@ -58,6 +58,7 @@ int wpk_absolute(const char *path);
 int wpk_parent(char path[WPK_PATH]);
 const char *wpk_leaf(const char *path);
 int wpk_component(const char *name);
+int wpk_snapshot_ignored(const char *name);
 int wpk_path_equal(const char *a, const char *b);
 int wpk_case_order(const char *a, const char *b);
 WpkFileKind wpk_kind(const char *path);

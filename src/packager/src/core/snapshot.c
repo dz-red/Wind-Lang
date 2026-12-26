@@ -20,11 +20,6 @@ static int byte_order(const void *a, const void *b) {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-static int excluded(const char *name) {
-    return !wpk_case_order(name, ".git") || !wpk_case_order(name, "wind.lock") ||
-           !wpk_case_order(name, "wind.lock.guard");
-}
-
 WpkStatus wpk_snapshot_file(FILE *in, const WpkDir *destination, const char *name,
                            uint64_t *total, unsigned char digest[32], WpkError *error) {
     FILE *out = destination ? wpk_dir_write(destination, name) : NULL;
@@ -69,7 +64,7 @@ static WpkStatus walk(Snapshot *s, const WpkDir *source, const WpkDir *destinati
     if (names.count > 1) qsort(names.items, names.count, sizeof *names.items, byte_order);
     for (size_t i = 0; i < names.count && status == WPK_OK; ++i) {
         const char *name = names.items[i];
-        if (excluded(name)) continue;
+        if (wpk_snapshot_ignored(name)) continue;
         char key[WPK_PATH];
         if (!wpk_component(name) || !wpk_join(key, relative, name) || ++s->entries > WPK_MAX_ENTRIES) {
             status = wpk_error(s->error, "Invalid path or too many snapshot entries: %s", name);
