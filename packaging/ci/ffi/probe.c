@@ -62,6 +62,10 @@ int stream_close_out(StreamAlias *s) {
     free(s);
     return 7;
 }
+int text_visit(const char *s, int (*fn)(int)) {
+    int result = fn((int)strlen(s));
+    return !strcmp(s, "Wind 42") ? result : -1;
+}
 FlagBits flag_bits(FlagBits bits) { return bits; }
 unsigned char octet(unsigned char value) { return value; }
 int (stream_inspect)(const StreamAlias *s) { return s->value; }

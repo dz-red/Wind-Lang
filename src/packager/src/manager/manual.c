@@ -161,8 +161,10 @@ static int policies(const toml_table_t *v, const WpkApi *api, WpkFunction *f) {
         } else if (arg.kind != WP_CSTR || strcmp(policy, "borrow_cstr") || !keys(r, "index policy"))
             return 0;
     }
+    int outputs = 0, callbacks = 0;
     for (int j = 0; j < f->count; j++) {
         WpkType t = f->args[j];
+        callbacks += t.kind == WP_CALLBACK;
         if (t.kind == WP_HANDLE && !strcmp(api->types[t.id].close, f->name)) {
             if (seen[j]) return 0;
         } else if (t.kind == WP_CALLBACK && *f->off) {
@@ -173,8 +175,18 @@ static int policies(const toml_table_t *v, const WpkApi *api, WpkFunction *f) {
                         f->symbol, j + 1, t.kind == WP_OUT_HANDLE ? "out_handle" : "null_out");
                 return 0;
             }
+            if (t.kind == WP_OUT_HANDLE &&
+                (++outputs != 1 || f->result.kind != WP_INT || strcmp(api->types[t.id].create, f->name))) {
+                fprintf(stderr, "wndpkg: '%s': argument %d requires a single out_handle on the resource "
+                                "constructor with an int status result\n", f->symbol, j + 1);
+                return 0;
+            }
         } else if ((wpk_is_handle(t.kind) || t.kind == WP_CALLBACK || t.kind == WP_CSTR) && !seen[j])
             return 0;
+    }
+    if (outputs && callbacks) {
+        fprintf(stderr, "wndpkg: '%s': an out_handle constructor cannot accept C callbacks\n", f->symbol);
+        return 0;
     }
     return 1;
 }

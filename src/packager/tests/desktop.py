@@ -44,8 +44,9 @@ with tempfile.TemporaryDirectory(prefix="wind native ") as tmp:
         extended = kind == "shared"
         declarations = "int scale(int);\n"
         if extended:
-            declarations += """typedef struct counter CounterAlias;
-CounterAlias *counter_create(void);
+            declarations += """#include <stddef.h>
+typedef struct counter CounterAlias;
+int counter_create(const char *, size_t, CounterAlias **, const char **);
 void counter_close(CounterAlias *);
 int counter_read(const CounterAlias *);
 unsigned int roundtrip(unsigned int);
@@ -56,9 +57,14 @@ unsigned int roundtrip(unsigned int);
                   if "shared" in kind else "#define EXPORT\n")
         source += "EXPORT int scale(int n){return 2*n;}\n"
         if extended:
-            source += """struct counter { int value; };
+            source += """#include <stddef.h>
+struct counter { int value; };
 static struct counter counter = {42};
-EXPORT struct counter *counter_create(void) { return &counter; }
+EXPORT int counter_create(const char *text, size_t length, struct counter **out, const char **tail) {
+    if (*out || tail || length != 4 || text[length]) return 17;
+    *out = &counter;
+    return 0;
+}
 EXPORT void counter_close(struct counter *c) { c->value = 0; }
 EXPORT int counter_read(const struct counter *c) { return c->value; }
 EXPORT unsigned int roundtrip(unsigned int flags) { return flags; }
@@ -74,7 +80,10 @@ EXPORT unsigned int roundtrip(unsigned int flags) { return flags; }
             resources = ('resources=[{name="counter",c_name="CounterAlias",c_tag="counter",'
                          'create="counter_create",close="counter_close"}]\n')
             functions += [
-                '{name="counter_create",symbol="counter_create",params=[],result="handle:counter"}',
+                '{name="counter_create",symbol="counter_create",'
+                'params=["const char*","size_t","out_handle:counter","const char**"],result="int",'
+                'args=[{index=1,policy="borrow_cstr",length=2},{index=3,policy="out_handle",type="counter"},'
+                '{index=4,policy="null_out"}]}',
                 '{name="counter_close",symbol="counter_close",params=["handle:counter"],result="void"}',
                 '{name="counter_read",symbol="counter_read",params=["const_handle:counter"],result="int",'
                 'args=[{index=1,policy="borrow_handle",type="counter"}]}',
@@ -120,7 +129,7 @@ EXPORT unsigned int roundtrip(unsigned int flags) { return flags; }
         arg = -42 if kind == "system" else 21
         program = f"use desktopcalc\nconsole.print(desktopcalc.scale({arg}))\n"
         if extended:
-            program += """var c = desktopcalc.counter_create()
+            program += """var c = desktopcalc.counter_create("wind")
 console.print(desktopcalc.counter_read(c))
 desktopcalc.counter_close(c)
 console.print(desktopcalc.roundtrip(4294967295))

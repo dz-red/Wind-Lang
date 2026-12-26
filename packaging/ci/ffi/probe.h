@@ -29,6 +29,7 @@ int stream_visit(struct stream *s, int (*fn)(int));
 int stream_close(struct stream *s);
 int stream_open_out(int mode, const char *text, int len, StreamAlias **out, const char **tail);
 int stream_close_out(StreamAlias *s);
+int text_visit(const char *s, int (*fn)(int));
 FlagBits flag_bits(FlagBits bits);
 unsigned char octet(unsigned char value);
 int stream_inspect(const StreamAlias *s);

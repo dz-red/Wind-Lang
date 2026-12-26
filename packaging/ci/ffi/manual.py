@@ -334,6 +334,7 @@ console.print(api.fire(1))''', "-1")
   {name="inspect", symbol="stream_inspect", params=["const_handle:stream"], result="int", args=[{index=1,policy="borrow_handle",type="stream"}]},
   {name="inspect_visit", symbol="stream_inspect_visit", params=["const_handle:stream","callback:handler"], result="int", args=[{index=1,policy="borrow_handle",type="stream"},{index=2,policy="borrow_callback",type="handler"}]},
   {name="current", symbol="stream_current", params=[], result="const_handle:stream", result_policy="discard_borrowed_handle"},
+  {name="text_visit", symbol="text_visit", params=["const char*","callback:handler"], result="int", args=[{index=1,policy="borrow_cstr"},{index=2,policy="borrow_callback",type="handler"}]},
 '''
         manifest = other / "wind.toml"
         manual = (metadata.replace("functions = [", extras)
@@ -384,6 +385,11 @@ console.print("${flags} ${byte} ${value} ${closed}")''', "4294967295 255 42 7")
         program('''global var s = api.stream_open(1)
 func.close_now(int.x) -> int { return api.stream_close(s) }
 api.inspect_visit(s, close_now)''', error="while it is borrowed")
+        program('''func.collect(int.n) -> int {
+    repeat 25 { str.temp = api.echo_text("nested ${n}") }
+    return n
+}
+console.print(api.text_visit("Wind ${42}", collect))''', "7")
         print("unsigned boundaries, resource typedefs, const borrowing and C macro names OK", flush=True)
 
         def output_metadata(base, clang):
@@ -409,13 +415,19 @@ api.inspect_visit(s, close_now)''', error="while it is borrowed")
             (',{index=5,policy="null_out"}', '', "argument 5 requires the explicit null_out"),
             ('policy="borrow_cstr",length=3', 'policy="borrow_cstr",length=4', "ownership or lifetime"),
             ('policy="out_handle",type="stream"', 'policy="out_handle",type="other"', "ownership"),
-            ('create="stream_open"', 'create="stream_read"', "ownership or lifetime"),
+            ('create="stream_open"', 'create="stream_read"', "requires a single out_handle"),
         ]:
             assert before in out_clang
             manifest.write_text(out_clang.replace(before, after, 1))
             run(*generate, cwd=other, error=error)
             assert new_api.read_bytes() == output_api
         manifest.write_text(out_clang)
+        header = other / "include/probe.h"
+        declarations = header.read_text()
+        header.write_text(declarations.replace("StreamAlias **out", "const StreamAlias **out", 1))
+        run(*generate, cwd=other, error="argument 4 has C type")
+        assert new_api.read_bytes() == output_api
+        header.write_text(declarations)
         run(pkg, "uninstall", "--local", "probe")
         run(pkg, "install", "--offline", "--local", other)
         program('''var s = api.stream_open(0, "Ж!")
