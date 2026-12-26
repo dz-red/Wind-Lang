@@ -141,19 +141,26 @@ WindSource *wind_source_open(WindDiagnostics *diags, const char *path) {
     return src;
 }
 
-WindSource *wind_source_read(WindDiagnostics *diags, const char *path, FILE *stream) {
-    size_t size = 0, cap = 4096;
+WindSource *wind_source_read_limit(WindDiagnostics *diags, const char *path, FILE *stream, size_t limit) {
+    size_t size = 0, cap = limit < 4096 ? limit + 1 : 4096;
     char *text = malloc(cap);
     if (!text) return NULL;
     for (;;) {
+        if (size == limit) {
+            if (fgetc(stream) != EOF) { free(text); return NULL; }
+            break;
+        }
         size_t room = cap - size - 1;
         size_t n = fread(text + size, 1, room, stream);
         size += n;
         if (n < room) break;
-        char *grown = cap <= SIZE_MAX / 2 ? realloc(text, cap * 2) : NULL;
+        if (size == limit) continue;
+        size_t next = cap <= SIZE_MAX / 2 ? cap * 2 : SIZE_MAX;
+        if (next - 1 > limit) next = limit + 1;
+        char *grown = next > cap ? realloc(text, next) : NULL;
         if (!grown) { free(text); return NULL; }
         text = grown;
-        cap *= 2;
+        cap = next;
     }
     if (ferror(stream)) { free(text); return NULL; }
     WindSource *src = malloc(sizeof *src);
@@ -164,9 +171,13 @@ WindSource *wind_source_read(WindDiagnostics *diags, const char *path, FILE *str
     }
     text[size] = '\0';
     strcpy(name, path);
-    *src = (WindSource){name, text, diags->sources};
+    *src = (WindSource){name, text, diags->sources, size};
     diags->sources = src;
     return src;
+}
+
+WindSource *wind_source_read(WindDiagnostics *diags, const char *path, FILE *stream) {
+    return wind_source_read_limit(diags, path, stream, SIZE_MAX);
 }
 
 void wind_diag_free(WindDiagnostics *diags) {

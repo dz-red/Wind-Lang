@@ -32,6 +32,7 @@ typedef struct {
 typedef struct WindSource {
     char *path, *text;
     struct WindSource *next;
+    size_t size;
 } WindSource;
 
 typedef struct {
@@ -50,6 +51,7 @@ typedef struct {
 
 WindSource *wind_source_open(WindDiagnostics *diags, const char *path);
 WindSource *wind_source_read(WindDiagnostics *diags, const char *path, FILE *stream);
+WindSource *wind_source_read_limit(WindDiagnostics *diags, const char *path, FILE *stream, size_t limit);
 void wind_diag_emit(WindDiagnostics *diags, const WindDiagnostic *diag);
 void wind_diag_summary(const WindDiagnostics *diags);
 void wind_diag_free(WindDiagnostics *diags);
