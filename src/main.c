@@ -63,8 +63,9 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
     enum { SOURCE_COUNT = sizeof sources / sizeof *sources };
     char *args[32 + SOURCE_COUNT + (1 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS) * WIND_MAX_NATIVE_IMPORTS];
     char mem_flag[32];
+    char lib_flags[WPK_FFI_LIBS * WIND_MAX_NATIVE_IMPORTS][WPK_NAME + 2];
     char *paths[WIND_MAX_NATIVE_IMPORTS + SOURCE_COUNT];
-    size_t argc = 0, npaths = 0;
+    size_t argc = 0, npaths = 0, nlib_flags = 0;
     int ok = 0;
     int native = 0;
     args[argc++] = (char *)cc;
@@ -112,27 +113,32 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
                 fputs("[wind] Native link plan exceeds the argument limit\n", stderr);
                 goto done;
             }
-            const char *flag = module->links[j];
+            const WindNativeLink *link = &module->links[j];
             int shared = 0;
-            if (flag[0] == '-' && j + 1 == module->nlinks) {
+            if (link->kind == WIND_LINK_SYSTEM && j + 1 == module->nlinks) {
                 for (int k = 0; k < i - 1; k++) {
                     const WindCModule *later = program->native_imports[k].api;
-                    if ((module->nlinks == 1 || later->nlinks == 1) &&
-                        !strcmp(flag, later->links[later->nlinks - 1])) shared = 1;
+                    if (!later->nlinks || (module->nlinks != 1 && later->nlinks != 1)) continue;
+                    const WindNativeLink *last = &later->links[later->nlinks - 1];
+                    if (last->kind == WIND_LINK_SYSTEM && !strcmp(link->name, last->name)) shared = 1;
                 }
             }
-            if (flag[0] != '-') {
+            if (link->kind == WIND_LINK_ARTIFACT) {
                 int count = bundle->count;
-                char *copy = wind_stage_library(bundle, output, flag, module->digests[j]);
+                char *copy = wind_stage_library(bundle, output, link->name, link->digest);
                 if (!copy) {
                     fputs("[wind] Failed to stage native library or conflicting runtime name\n", stderr);
                     goto done;
                 }
 #ifdef _WIN32
-                if (wpk_shared(flag)) continue;
+                if (wpk_shared(link->name)) continue;
 #endif
-                if (bundle->count != count || !wpk_shared(flag)) args[argc++] = copy;
-            } else if (!shared) args[argc++] = module->links[j];
+                if (bundle->count != count || !wpk_shared(link->name)) args[argc++] = copy;
+            } else if (!shared) {
+                char *flag = lib_flags[nlib_flags++];
+                snprintf(flag, sizeof *lib_flags, "-l%s", link->name);
+                args[argc++] = flag;
+            }
         }
     }
     if (!gc_strings) args[argc++] = "-lgc";
@@ -183,8 +189,9 @@ static int report_c_build_error(const Program *p, WindDiagnostics *diags, FILE *
                 const WindCModule *module = p->native_imports[i].api;
                 int j = 0;
                 for (; j < module->nlinks; j++) {
-                    const char *flag = module->links[j];
-                    if (!strncmp(flag, "-l", 2) && strlen(flag + 2) == len && !strncmp(flag + 2, lib, len)) break;
+                    const WindNativeLink *link = &module->links[j];
+                    if (link->kind == WIND_LINK_SYSTEM && strlen(link->name) == len && !strncmp(link->name, lib, len))
+                        break;
                 }
                 if (j < module->nlinks) break;
             }

@@ -211,8 +211,14 @@ static WpkStatus package_import(HostedModules *m, unsigned scope, const char *na
 
 static int shared_system_symbol(const WindCModule *a, const WindCModule *b, const WindCFunction *f,
                                 const WindCFunction *g) {
-    if (a->links[0][0] != '-' || strcmp(a->links[0], b->links[0]) || f->result != g->result || f->nargs != g->nargs ||
-        f->result_resource || f->result_record || f->subscription || g->subscription)
+    if (!a->nlinks || !b->nlinks || a->links[0].kind != WIND_LINK_SYSTEM || b->links[0].kind != WIND_LINK_SYSTEM ||
+        strcmp(a->links[0].name, b->links[0].name) || f->result != g->result || f->nargs != g->nargs ||
+        f->result_resource || g->result_resource || f->result_record || g->result_record ||
+        f->subscription || g->subscription || f->consumes_resource != g->consumes_resource)
+        return 0;
+    if (f->result == TK_C_RESOURCE &&
+        (f->result_pointer.read_only != g->result_pointer.read_only ||
+         strcmp(f->result_pointer.tag, g->result_pointer.tag)))
         return 0;
     for (int i = 0; i < f->nargs; i++)
         if (f->args[i] != g->args[i] || f->arg_records[i] || f->args[i] == TK_C_CALLBACK ||
