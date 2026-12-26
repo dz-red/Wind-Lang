@@ -14,7 +14,7 @@ wind="$prefix/bin/wind"
 pkg="$prefix/bin/wndpkg"
 "$pkg" doctor | grep 'bubblewrap probe passed'
 python3 src/packager/tests/hardening.py "$wind" "$pkg"
-for test in resolver toml_alloc directory; do
+for test in resolver toml_alloc directory snapshot_sources; do
   cc -Wall -I src/packager/include -I src/packager/src -I src/packager/vendor/tomlc99 \
     "src/packager/tests/$test.c" src/packager/build/libwndpkg-core.a -o "$scratch/$test"
 done
@@ -22,6 +22,8 @@ done
 "$scratch/toml_alloc"
 mkdir "$scratch/dir-fixture"
 "$scratch/directory" "$scratch/dir-fixture"
+mkdir "$scratch/source-fixture"
+"$scratch/snapshot_sources" "$scratch/source-fixture"
 python3 src/packager/tests/variants.py "$wind" "$pkg" native.lock
 python3 src/packager/tests/artifacts.py "$pkg"
 cc -shared -fPIC src/packager/tests/activation_fault.c -o "$scratch/activation-fault.so" -ldl

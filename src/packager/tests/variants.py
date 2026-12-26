@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not (root / "duplicate").exists()
     if len(sys.argv) > 4:
         others = [p.resolve() for p in Path(sys.argv[4]).rglob("*.lock")]
-        assert len(others) == 7
+        assert len(others) == 7, f"Expected lock artifacts from all seven native targets, found {len(others)}"
         run(pkg, "lock", "combine", "first", *others)
         run(pkg, "lock", "combine", "second", *reversed(others))
         combined = (root / "first").read_bytes()

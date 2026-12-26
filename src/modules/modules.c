@@ -100,6 +100,7 @@ typedef struct {
     const char *validation_root;
     int validating_plan;
     unsigned package_ids[WPK_MAX_PACKAGES];
+    WpkSourceIndex *source_indexes[WPK_MAX_PACKAGES];
     WpkReader *reader;
 } HostedModules;
 
@@ -165,6 +166,14 @@ static void index_module(HostedModules *m, unsigned id) {
         m->by_name[module_bucket(m, m->modules[id].name, m->modules[id].lookup_scope)] = id;
 }
 
+static WpkSourceIndex *source_index(const HostedModules *m, const WpkPackage *package) {
+    if (!package || m->validating_plan) return NULL;
+    for (size_t i = 0; i < m->packages.count; ++i)
+        if (m->source_indexes[i] && !strcmp(m->packages.items[i].digest, package->digest))
+            return m->source_indexes[i];
+    return NULL;
+}
+
 static WpkStatus package_import(HostedModules *m, unsigned scope, const char *name, char root[WPK_PATH],
                                 char path[WPK_PATH], FILE **input, const WpkPackage **found,
                                 unsigned *next, WpkError *error) {
@@ -201,8 +210,9 @@ static WpkStatus package_import(HostedModules *m, unsigned scope, const char *na
     }
     if (wpk_package_root(&m->packages, package, root, error) != WPK_OK) return WPK_ERROR;
     /* Менеджер уже проверил все снимки перед проверкой плана. */
-    if (!m->validating_plan && !*package->ffi.target &&
-        wpk_verify_snapshot(root, package->digest, error) != WPK_OK) return WPK_ERROR;
+    if (!m->validating_plan && *package->entry && !source_index(m, package) &&
+        wpk_snapshot_sources(root, package->digest,
+                             &m->source_indexes[package - m->packages.items], error) != WPK_OK) return WPK_ERROR;
     WpkStatus status = *package->entry ? wpk_source_open(root, package->entry, path, input, error) :
                                        wpk_api_open(root, package, path, input, error);
     if (status == WPK_MISSING) {
@@ -259,7 +269,8 @@ static int typed_import(HostedModules *m, unsigned id) {
     im->package_module = id;
     im->api = wind_typed_module(im->name, src, package, &m->packages, &error);
     if (!im->api) goto fail;
-    if (!m->validating_plan && wpk_verify_snapshot(owner->package_root, package->digest, &error) != WPK_OK) goto fail;
+    if (!m->validating_plan && !source_index(m, package) &&
+        wpk_verify_snapshot(owner->package_root, package->digest, &error) != WPK_OK) goto fail;
     for (unsigned k = 1; k < m->count; k++) {
         const Program *other = m->modules[k].program;
         if (k == id) continue;
@@ -363,6 +374,9 @@ static int hosted_discover(HostedModules *m) {
             return hosted_import_error(m, owner, im, "module ID space exhausted");
         FILE *input = NULL;
         const WpkPackage *package = NULL;
+        WpkSourceIndex *verified = NULL;
+        size_t source_size = 0;
+        const char *source_name = member;
         if ((m->target == WIND_TARGET_HOSTED || m->validation_root || m->validating_plan) &&
             !strcmp(im->module, "math")) {
             char runtime[WIND_PATH_CAP];
@@ -373,6 +387,10 @@ static int hosted_discover(HostedModules *m) {
         } else if (private_root) {
             WpkStatus status = wpk_source_open(private_root, member, path, &input, &pkg_error);
             if (status == WPK_ERROR) return hosted_import_error(m, owner, im, pkg_error.text);
+            verified = m->validation_root ? NULL : source_index(m, self);
+            if (status == WPK_MISSING && verified && wpk_snapshot_source_size(verified, member, &source_size))
+                return hosted_import_error(m, owner, im, "Verified package source is missing");
+            if (status == WPK_MISSING) verified = NULL;
             if (status == WPK_MISSING && scope &&
                 package_import(m, scope, im->module, root, path, &input, &package, &next, &pkg_error) == WPK_ERROR)
                 return hosted_import_error(m, owner, im, pkg_error.text);
@@ -384,8 +402,19 @@ static int hosted_discover(HostedModules *m) {
         }
         owner->imports[i] = next;
         if (next < m->count) continue;
-        WindSource *src = input ? wind_source_read(m->diags, path, input) : NULL;
+        if (package && *package->entry) {
+            verified = source_index(m, package);
+            source_name = package->entry;
+        }
+        WindSource *src = NULL;
+        if (input) {
+            if (!verified) src = wind_source_read(m->diags, path, input);
+            else if (wpk_snapshot_source_size(verified, source_name, &source_size))
+                src = wind_source_read_limit(m->diags, path, input, source_size);
+        }
         if (input) fclose(input);
+        if (verified && (!src || !wpk_snapshot_source_matches(verified, source_name, src->text, src->size)))
+            return hosted_import_error(m, owner, im, "Verified package source digest mismatch");
         if (!src) {
             snprintf(error, sizeof error, "cannot read module '%.64s' (looked for %s)", im->module, path);
             return hosted_import_error(m, owner, im, error);
@@ -598,6 +627,8 @@ static int bind_globals(HostedModules *m, int entry_body_count) {
 }
 
 static void hosted_free(HostedModules *modules) {
+    for (size_t i = 0; i < modules->packages.count; ++i)
+        wpk_snapshot_sources_free(modules->source_indexes[i]);
     for (unsigned i = 0; i < modules->count; i++) {
         free(modules->modules[i].imports);
         free(modules->modules[i].package_root);

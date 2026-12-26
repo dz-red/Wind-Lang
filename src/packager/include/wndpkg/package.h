@@ -108,6 +108,11 @@ int wpk_has_requirement(const WpkRequirement *items, size_t count, const char *n
 WpkStatus wpk_package_root(const WpkSelection *selection, const WpkPackage *package,
                            char root[WPK_PATH], WpkError *error);
 WpkStatus wpk_verify_snapshot(const char *path, const char *digest, WpkError *error);
+typedef struct WpkSourceIndex WpkSourceIndex;
+WpkStatus wpk_snapshot_sources(const char *path, const char *digest, WpkSourceIndex **index, WpkError *error);
+int wpk_snapshot_source_size(const WpkSourceIndex *index, const char *member, size_t *size);
+int wpk_snapshot_source_matches(const WpkSourceIndex *index, const char *member, const void *bytes, size_t size);
+void wpk_snapshot_sources_free(WpkSourceIndex *index);
 WpkStatus wpk_source_path(const char *root, const char *entry, char path[WPK_PATH], WpkError *error);
 WpkStatus wpk_source_open(const char *root, const char *entry, char path[WPK_PATH], FILE **stream, WpkError *error);
 WpkStatus wpk_artifact_open(const char *root, const WpkArtifact *artifact, char path[WPK_PATH], FILE **stream, WpkError *error);
