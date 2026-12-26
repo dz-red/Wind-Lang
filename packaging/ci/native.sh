@@ -21,10 +21,13 @@ suse_refresh() {
         sed -i 's|http://download.opensuse.org/tumbleweed/|https://downloadcontentcdn.opensuse.org/tumbleweed/|g' /etc/zypp/repos.d/*.repo
     fi
     for delay in 2 5 10; do
-        if zypper -n refresh -f; then return; fi
+        if zypper -n refresh -f; then break; fi
         sleep "$delay"
     done
-    zypper -n refresh -f
+    zypper -n refresh
+    if test "$(. /etc/os-release; printf '%s' "$ID")" = opensuse-tumbleweed; then
+        zypper -n dup -y
+    fi
 }
 
 removed() {

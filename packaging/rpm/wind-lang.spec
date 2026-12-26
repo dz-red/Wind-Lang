@@ -28,8 +28,8 @@ Requires:       hicolor-icon-theme
 
 %description
 Wind checks Wind source code and translates it to C. A system C compiler
-then emits native executables. The package includes the Hosted runtime,
-WGC, wndpkg, its Linux header reader and the Wind Output and Runtime Exception.
+then builds the native program. The package includes the Hosted runtime,
+WGC, the package manager and its Linux header reader.
 
 %prep
 printf '%%s  %%s\n' __WIND_SOURCE_SHA256__ '%{SOURCE0}' | sha256sum -c -

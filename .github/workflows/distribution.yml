@@ -124,7 +124,7 @@ jobs:
             -v "$PWD/candidate-source:/input:ro" -v "$PWD/artifacts:/out" "$IMAGE" sh -eu <<'SH'
           test "$(uname -m)" = "$ARCH"
           if test "$LIBC" = musl; then
-            apk add --no-cache build-base clang python3 git gc-dev curl-dev libarchive-dev cjson-dev openssl-dev
+            apk add --no-cache build-base clang coreutils python3 git gc-dev curl-dev libarchive-dev cjson-dev openssl-dev
           else
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential clang python3 git libgc-dev libcurl4-openssl-dev libarchive-dev libcjson-dev libssl-dev

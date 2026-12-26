@@ -53,9 +53,20 @@ jobs:
           [[ "$RUN_ID" =~ ^[0-9]+$ && "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
           jq -e --arg repo "$GITHUB_REPOSITORY" '
-            .conclusion == "success" and .head_repository.full_name == $repo and
-            (.event == "push" or .event == "workflow_dispatch") and .head_branch == "main" and
+            .status == "completed" and .head_repository.full_name == $repo and
+            (.event == "push" or .event == "workflow_dispatch") and
             (.path == ".github/workflows/distribution.yml" or .path == ".github/workflows/linux-packaging.yml")' <<< "$run"
+          if jq -e '.head_branch == "ci/wndpkg-release" and .path == ".github/workflows/distribution.yml"' <<< "$run"; then
+            test "$PUBLISH" = true
+            jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100")
+            while IFS= read -r target; do
+              jq -e --arg name "native-packages / $target (x86_64)" '
+                [.[].jobs[] | select(.name == $name)] | length == 1 and .[0].conclusion == "success"' <<< "$jobs"
+            done < <(jq -r '.[].target' packaging/pages/targets.json)
+            jq -e '[.[].jobs[] | select(.name == "linux")] | length == 1 and .[0].conclusion == "success"' <<< "$jobs"
+          else
+            jq -e '.head_branch == "main" and .conclusion == "success"' <<< "$run"
+          fi
           commit=$(jq -r .head_sha <<< "$run")
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           mkdir "$RUNNER_TEMP/upstream"

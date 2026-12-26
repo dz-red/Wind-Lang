@@ -31,6 +31,7 @@ rpm:fedora-*)
             sed -i 's|http://download.opensuse.org/tumbleweed/|https://downloadcontentcdn.opensuse.org/tumbleweed/|g' /etc/zypp/repos.d/*.repo
         fi
         zypper -n refresh
+        if test "$target" = opensuse-tumbleweed; then zypper -n dup -y; fi
         zypper -n install -y curl clang gc-devel
         key=wind-rpm.asc
         ;;
