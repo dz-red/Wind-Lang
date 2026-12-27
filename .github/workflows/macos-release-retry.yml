@@ -13,7 +13,7 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x86_64
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -22,7 +22,12 @@ jobs:
         with:
           ref: 7aaf76f497efc70379076b0f2302868927ca15eb
           persist-credentials: false
-      - run: brew install bdw-gc curl libarchive openssl@3 cjson
+      - run: |
+          deps=(bdw-gc cjson openssl@3)
+          if [ "$(uname -m)" = arm64 ]; then deps+=(curl libarchive); fi
+          for dep in "${deps[@]}"; do
+            if ! brew list --versions "$dep" >/dev/null; then brew install "$dep"; fi
+          done
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -36,7 +41,9 @@ jobs:
           python-version: '3.12'
       - run: |
           test "$(uname -m)" = '${{ matrix.arch }}'
-          for dep in curl libarchive openssl@3 cjson; do
+          deps=(openssl@3 cjson)
+          if [ "$(uname -m)" = arm64 ]; then deps+=(curl libarchive); fi
+          for dep in "${deps[@]}"; do
             export CPATH="$(brew --prefix "$dep")/include:${CPATH:-}"
             export LIBRARY_PATH="$(brew --prefix "$dep")/lib:${LIBRARY_PATH:-}"
           done
