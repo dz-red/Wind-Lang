@@ -48,6 +48,7 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 
 Скачайте архив и `SHA256SUMS` из одной записи на
 [официальной странице релизов](https://github.com/dz-red/Wind-Lang/releases).
+Для PKG и архива 4.0.0 под Apple Silicon используйте `SHA256SUMS.macos-arm64`.
 Проверьте, что задание для вашего файла прошло в CI-прогоне релиза. Если скачан весь
 комплект, выполните `sha256sum -c SHA256SUMS` (на macOS —
 `shasum -a 256 -c SHA256SUMS`). Для одного файла выполните
