@@ -1,0 +1,44 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA256
+
+Architectures: amd64
+Codename: jammy
+Components: main
+Date: Fri, 11 Dec 2026 16:21:04 +0000
+Label: Wind
+Origin: Wind
+Suite: jammy
+MD5Sum:
+ a268aa99ff480683b46558b4a55a2e06             2944 main/binary-amd64/Packages
+ 6ed39a04e27709c6d735a2282f84a4ca             1072 main/binary-amd64/Packages.gz
+ cc1b3e38b097a40dfd43a3e38ddcacd7             5265 main/source/Sources
+ 77becd0000e4f06a8c6b3475c27e513f             1998 main/source/Sources.gz
+SHA1:
+ 8a27f1c15ee63cc1c10c1a7877b2ea8dba3991a1             2944 main/binary-amd64/Packages
+ 53e9eadc4a970330bc4da5891b94fa3de8fb727f             1072 main/binary-amd64/Packages.gz
+ a111e597cf6d87c2a72fbb7447c6de6cbda13256             5265 main/source/Sources
+ 14e8941d6f549b46136f0b2defc7ef9f1e2460ae             1998 main/source/Sources.gz
+SHA256:
+ e652be32bac881c4b9afc1713d0158e272b769ce74614acfadf3bd2f4e101a11             2944 main/binary-amd64/Packages
+ 901576884b8c0d1a8b5108124eebe7cc5ccff15624a2178adfd5c169dda59c1d             1072 main/binary-amd64/Packages.gz
+ 8f54d95f13339cb2b368a6e4a6b8c2e0ce32f2a3b75531c81037cb12651ecf8d             5265 main/source/Sources
+ f81ec2b459c55305ad5a1187c899efa7a870febc8142a59114279b375fb22613             1998 main/source/Sources.gz
+SHA512:
+ fd699add532423572b55ffa842254bb1f93d43dd48d092dca04967bb63b2c2ae10dcb2bc482949aaeffb4b5fd5bbed5eb42ee8002c097c97d39fce70cdc32d30             2944 main/binary-amd64/Packages
+ 68eb9efc390e9a01aa630ad178ec0463ce733a186f4f2644a2275bd5e67885806e0fa4cb6b0c69ab4731c3a79d6b661960bfcd8af06c8c79595e62951efb60e9             1072 main/binary-amd64/Packages.gz
+ 95e4f31d4742481b9f64ba47c28e5e6a857bc4b1f0d73ac9dd47e3008f0d3ead686064085a3a925479bb857d180f54d56f0de0c28a7a327a8697e9dce48f955b             5265 main/source/Sources
+ a42946b3cc9ae411bc005cb619debcbd2a035184173a470f47b0deb0e5f984a2907634551a789b795a74bd9a383a5bdd097262ddc9887054bb7d1783942833fd             1998 main/source/Sources.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQGzBAEBCAAdFiEErvmVB438QxY1fLiJOeSamhrVSGIFAmscIvAACgkQOeSamhrV
+SGLiZQv/YR9Fhk70D+c/sEDcgW3FEQ+BJspWoODN+9RnymJdbLE6cgx4xj8WFVs2
+aLuadO2C9kMvXrJqgd7tfh55PsR2qsqjNXoV95zrPIdguOOV+6I3aORnbnMOtp0u
+jOZe7laUFoKS+9/Gla9YWG6hnLHYppvvxlSStoJfv2rCkw985CJL5yihZL5JO2HM
+h+GHFepGiw0J7VI941CG+pEm853YPu5MBqeVwMso4t7xZIWt6sTVgTpR8VC9Lano
+9PPXZsVCs3eL5rfYnhRmtMOoiUB+3BjaWGxeute0abkCx79LSRz8EDRwkQQ+8Ctw
+jPMZXgwdfY5b0/sP9RJJyHDTMB5B8/81tbZQKH2xxDeiSbQF8voslbGLBSKQm4Km
+MbSq/IO01CaSGY8GDk8hMkHY0c6WDufM0MAcrY0LjGg0VL8NmRd7Yy/BGvui9zre
+l4dOs14wuC+//xzCLqg45pUiPJW5ldzgyy7d9TMPvwrhurai973D1IsY2prpv35j
+QQLSkyE1
+=mRiB
+-----END PGP SIGNATURE-----
