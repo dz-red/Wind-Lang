@@ -220,7 +220,7 @@ int hosted_block_has_try(const Block *block) {
             case ST_WHILE: if (hosted_block_has_try(&s->as.whilel.body)) return 1; break;
             case ST_REPEAT: if (hosted_block_has_try(&s->as.repeatl.body)) return 1; break;
             case ST_FOR: if (hosted_block_has_try(&s->as.forr.body)) return 1; break;
-            case ST_LOOP: if (hosted_block_has_try(&s->as.loopl.body)) return 1; break;
+            case ST_LOCK: case ST_LOOP: if (hosted_block_has_try(&s->as.loopl.body)) return 1; break;
             default: break;
         }
     }
@@ -492,6 +492,8 @@ int wind_check_hosted_call(const HostedTypeQuery *q, const Stmt *func, int nargs
 
 int wind_check_hosted_argument(const HostedTypeQuery *q, const Stmt *func, int index, Expr *arg) {
     WType want = func->as.func.params[index].resolved, have = arg->resolved_type;
+    if (want >= WT_C_RESOURCE_BASE && want == have && arg->ownership == WIND_UNIQUE &&
+        func->as.func.params[index].type.ownership == WIND_UNIQUE) return 1;
     if (!check_non_binding_value(q, have, "as arguments to non-binding functions")) return 0;
     if (!wind_bind_value(hosted_types_program(q->types), arg, want, 0)) {
         return check_error(q, "argument %d of `%s`: expected `%s`, found `%s`",

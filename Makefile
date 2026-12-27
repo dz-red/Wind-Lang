@@ -50,12 +50,12 @@ ifneq ($(filter wind_ucrt,$(UCRT_CAPS)),)
 UCRT_DIR := runtime/.ucrt
 UCRT_HOSTED := hosted hosted_clock collections_gc hosted_control hosted_http hosted_json hosted_stdlib
 UCRT_WGC := $(UCRT_HOSTED) gc strings_gc
-UCRT_INPUTS := $(sort $(wildcard runtime/*.h) $(addprefix runtime/,$(addsuffix .c,$(UCRT_WGC) memcheck)))
+UCRT_INPUTS := $(sort $(wildcard runtime/*.h) $(addprefix runtime/,$(addsuffix .c,$(UCRT_WGC) memcheck hosted_thread)))
 UCRT_RES := $(UCRT_DIR)/runtime.o
 UCRT_AR := $(shell $(CC) -print-prog-name=ar)
 UCRT_WINDRES := $(shell $(CC) -print-prog-name=windres)
-UCRT_ARCHIVES := $(addprefix $(UCRT_DIR)/,wgc0.a wgc1.a wgc2.a wgc3.a)
-UCRT_BOEHM := $(if $(filter wind_boehm,$(UCRT_CAPS)),$(UCRT_DIR)/boehm.a)
+UCRT_ARCHIVES := $(addprefix $(UCRT_DIR)/,wgc0.a wgc1.a wgc2.a wgc3.a twgc0.a twgc1.a twgc2.a twgc3.a)
+UCRT_BOEHM := $(if $(filter wind_boehm,$(UCRT_CAPS)),$(UCRT_DIR)/boehm.a $(UCRT_DIR)/tboehm.a)
 UCRT_WGC_FLAGS := -Werror=int-conversion -Werror=incompatible-pointer-types -Werror=return-type
 
 define wind_ucrt_profile
@@ -74,6 +74,11 @@ $(foreach level,0 1 2 3, \
 	$(eval $(call wind_ucrt_profile,wgc$(level),$(UCRT_WGC) $(if $(filter-out 0,$(level)),memcheck), \
 		$(UCRT_WGC_FLAGS) -DWIND_MEMCHECK=$(level))))
 
+$(eval $(call wind_ucrt_profile,tboehm,$(UCRT_HOSTED) hosted_thread,-DWIND_USE_BOEHM -DWIND_THREADS))
+$(foreach level,0 1 2 3, \
+	$(eval $(call wind_ucrt_profile,twgc$(level),$(UCRT_WGC) hosted_thread $(if $(filter-out 0,$(level)),memcheck), \
+		$(UCRT_WGC_FLAGS) -DWIND_THREADS -DWIND_MEMCHECK=$(level))))
+
 -include $(wildcard $(UCRT_DIR)/*/*.d)
 
 $(UCRT_DIR)/inputs: $(UCRT_INPUTS) Makefile
@@ -82,7 +87,8 @@ $(UCRT_DIR)/inputs: $(UCRT_INPUTS) Makefile
 
 $(UCRT_RES): $(UCRT_ARCHIVES) $(UCRT_BOEHM) $(UCRT_DIR)/inputs Makefile
 	{ printf '%s\n' '100 RCDATA "wgc0.a"' '101 RCDATA "wgc1.a"' '102 RCDATA "wgc2.a"' '103 RCDATA "wgc3.a"' '105 RCDATA "inputs"'; \
-	  $(if $(UCRT_BOEHM),printf '%s\n' '104 RCDATA "boehm.a"',:); } > $(UCRT_DIR)/runtime.rc
+	  printf '%s\n' '110 RCDATA "twgc0.a"' '111 RCDATA "twgc1.a"' '112 RCDATA "twgc2.a"' '113 RCDATA "twgc3.a"'; \
+	  $(if $(UCRT_BOEHM),printf '%s\n' '104 RCDATA "boehm.a"' '114 RCDATA "tboehm.a"',:); } > $(UCRT_DIR)/runtime.rc
 	cd $(UCRT_DIR) && "$(UCRT_WINDRES)" -O coff runtime.rc runtime.o
 endif
 

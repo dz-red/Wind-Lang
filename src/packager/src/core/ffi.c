@@ -109,6 +109,7 @@ int wpk_api_valid(const WpkApi *api, int hybrid) {
         if (t->kind == WP_HANDLE) {
             const WpkFunction *create = function(api, t->create), *close = function(api, t->close);
             if (!creates(create, (unsigned)i) || !close ||
+                ((create->threading == WPK_TRANSFERABLE) != (close->threading == WPK_TRANSFERABLE)) ||
                 close->count != 1 || close->args[0].kind != WP_HANDLE || close->args[0].id != (unsigned)i ||
                 close->result.kind > WP_INT || t->count)
                 return 0;
@@ -132,6 +133,16 @@ int wpk_api_valid(const WpkApi *api, int hybrid) {
     }
     for (int i = 0; i < api->count; i++) {
         const WpkFunction *f = api->functions + i;
+        if (f->threading) {
+            if (f->threading > WPK_TRANSFERABLE || *f->off ||
+                (f->threading == WPK_SERIALIZED && (f->result.kind == WP_CSTR || f->result.kind == WP_MUT_CSTR))) return 0;
+            int resource = wpk_is_handle(f->result.kind);
+            for (int j = 0; j < f->count; ++j) {
+                if (f->args[j].kind == WP_CALLBACK && f->threading != WPK_THREAD_SAFE) return 0;
+                if (wpk_is_handle(f->args[j].kind) || f->args[j].kind == WP_OUT_HANDLE) resource = 1;
+            }
+            if (f->threading == WPK_TRANSFERABLE && !resource) return 0;
+        }
         if (!wpk_identifier(f->name) || !wpk_identifier(f->symbol) || !strncmp(f->symbol, "_wind", 5) ||
             !strncmp(f->symbol, "wind_", 5) || !strcmp(f->symbol, "main") || (i && strcmp(f[-1].name, f->name) >= 0) ||
             !known(api, f->result))
@@ -148,7 +159,7 @@ int wpk_api_valid(const WpkApi *api, int hybrid) {
             return 0;
         if (*f->off) {
             const WpkFunction *stop = function(api, f->off);
-            if (f->result.kind != WP_VOID || f->count != 1 || f->args[0].kind != WP_CALLBACK || !stop || stop->count ||
+            if (f->result.kind != WP_VOID || f->count != 1 || f->args[0].kind != WP_CALLBACK || !stop || stop->threading || stop->count ||
                 stop->result.kind != WP_VOID)
                 return 0;
         }
@@ -182,6 +193,7 @@ int wpk_api_valid(const WpkApi *api, int hybrid) {
 enum { API_LIMIT = WPK_API_LIMIT };
 
 static int api_schema(const WpkApi *api) {
+    for (int i = 0; i < api->count; i++) if (api->functions[i].threading) return 4;
     int schema = 1;
     for (int i = 0; i < api->count; i++) {
         const WpkFunction *f = &api->functions[i];
@@ -229,6 +241,7 @@ char *wpk_api_encode(const WpkApi *api, const char *target) {
         const WpkFunction *f = api->functions + i;
         PUT("[[functions]]\nname = \"%s\"\nsymbol = \"%s\"\npublic = %d\nresult = %d\nref = %u\n", f->name, f->symbol,
             f->exported, f->result.kind, f->result.id);
+        if (f->threading) PUT("threading = %d\n", (int)f->threading);
         if (*f->off) PUT("unregister = \"%s\"\n", f->off);
         if (f->discard_result) PUT("discard_result = 1\n");
         PUT("args = [");
@@ -289,6 +302,7 @@ static int decode(toml_table_t *t, WpkApi *api) {
         word(v, "name", f->name);
         word(v, "symbol", f->symbol);
         word(v, "unregister", f->off);
+        f->threading = (WpkThreadPolicy)number(v, "threading", WPK_TRANSFERABLE);
         f->exported = number(v, "public", 1);
         f->result.kind = number(v, "result", WP_KIND_COUNT - 1);
         f->discard_result = number(v, "discard_result", 1);
@@ -324,6 +338,6 @@ WpkStatus wpk_api_decode(const char *data, const WpkPackage *p, WpkApi *api, Wpk
     char *encoded = ok ? wpk_api_encode(api, p->ffi.target) : NULL;
     ok = encoded && !strcmp(encoded, data);
     free(encoded);
-    return ok ? WPK_OK : wpk_error(error, "Invalid native interface for '%s'; expected canonical schema 1, 2 or 3",
+    return ok ? WPK_OK : wpk_error(error, "Invalid native interface for '%s'; expected canonical schema 1, 2, 3 or 4",
                                    p->name);
 }

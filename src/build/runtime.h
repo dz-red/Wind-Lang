@@ -13,7 +13,7 @@ typedef struct {
 } WindHostedRuntime;
 
 int wind_hosted_runtime_open(WindHostedRuntime *runtime, const char *sources,
-                             const char *cc, int wgc, int memcheck);
+                             const char *cc, int wgc, int memcheck, int threaded);
 void wind_hosted_runtime_close(WindHostedRuntime *runtime);
 
 #endif

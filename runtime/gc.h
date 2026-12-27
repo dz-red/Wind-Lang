@@ -28,6 +28,18 @@ typedef void (*WindGcVisit)(void *context, const void *ref);
 typedef void (*WindGcTrace)(const void *data, WindGcVisit visit, void *context);
 
 void *wind_gc_alloc_traced(WindGc *gc, size_t size, WindGcTrace trace);
+#ifdef WIND_THREADS
+typedef struct {
+    struct WindGcPage *pages[6];
+    size_t count, bytes;
+} WindGcLocal;
+void *wind_gc_local_alloc(WindGc *gc, WindGcLocal *local, size_t size, WindGcTrace trace);
+#if WIND_MEMCHECK
+void wind_gc_temporary(size_t amount, int added);
+#endif
+int wind_gc_has_block(const WindGc *gc, const void *value);
+void wind_gc_local_release(WindGc *gc, WindGcLocal *local);
+#endif
 
 size_t wind_gc_collect(WindGc *gc, const void *const *roots, size_t count);
 

@@ -11,6 +11,7 @@ static int has_objects(const Program *p) {
 static void object_header(FILE *out, const Program *p, const char *(*ctype)(TypeId), int hosted) {
     fputs("struct wind$dispatch {\n    unsigned char wind$unused;\n", out);
     if (!hosted) fputs("    __SIZE_TYPE__ wind$size, wind$align;\n", out);
+    if (hosted && p->threads) fputs("    WindClone clone; WindEdges edges;\n", out);
     for (int i = 0; i < p->body.n; i++) {
         const Stmt *f = p->body.items[i];
         if (f->kind != ST_FUNC || !f->as.func.virtual_slot || f->as.func.virtual_slot != f->symbol) continue;
@@ -25,7 +26,7 @@ static void object_header(FILE *out, const Program *p, const char *(*ctype)(Type
 }
 
 void wind_emit_struct_layouts(FILE *out, const Program *p, const char *(*ctype)(TypeId), int wgc, int hosted) {
-    if (has_objects(p)) {
+    if (has_objects(p) || (hosted && p->threads && p->nstructures)) {
         for (int i = 0; i < p->nstructures; i++)
             if (p->structures[i].kind != WIND_NOMINAL_INTERFACE) fprintf(out, "%s;\n", p->structures[i].c_name);
         object_header(out, p, ctype, hosted);
@@ -79,7 +80,8 @@ void wind_emit_struct_layouts(FILE *out, const Program *p, const char *(*ctype)(
                 fprintf(out, "        wind$trace%d(&items[i].wind$field%d, 1, visit, context);\n", -1 - (int)t, i);
             else if (shape && (shape->kind == WIND_TYPE_LIST || shape->kind == WIND_TYPE_DICT || wind_is_reference(p, t)))
                 fprintf(out, "        visit(context, items[i].wind$field%d);\n", i);
-            else if (t == WT_STR) fprintf(out, "        visit(context, items[i].wind$field%d);\n", i);
+            else if (t == WT_STR || wind_is_shared(&p->type_table, t))
+                fprintf(out, "        visit(context, items[i].wind$field%d);\n", i);
         }
         fputs("    }\n}\n", out);
         if (s->kind == WIND_NOMINAL_STRUCT)
@@ -113,6 +115,7 @@ void wind_emit_dispatch(FILE *out, const Program *p, const char *function_prefix
         fprintf(out, "static const struct wind$dispatch wind$table%d "
                 "__attribute__((unused, aligned(_Alignof(struct wind$dispatch)))) = { .wind$unused = 0",
                 -1 - (int)s->id);
+        if (hosted && p->threads) fprintf(out, ", .clone = wind$clone%d, .edges = wind$edges%d", -1-(int)s->id, -1-(int)s->id);
         if (!hosted) fprintf(out, ", .wind$size = sizeof(%s), .wind$align = _Alignof(%s)", s->c_name, s->c_name);
         for (int j = 1; j <= p->body.n; j++) if (s->dispatch[j] && !s->dispatch[j]->as.func.no_body)
             fprintf(out, ", .wind$call%d = %s%u", j, function_prefix, s->dispatch[j]->symbol);

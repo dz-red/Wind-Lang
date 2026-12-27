@@ -56,8 +56,13 @@ typedef struct {
     WpkKind types[WPK_API_FIELDS], result;
 } WpkNamedType;
 
+typedef enum {
+    WPK_MAIN_ONLY, WPK_THREAD_BOUND, WPK_SERIALIZED, WPK_THREAD_SAFE, WPK_TRANSFERABLE
+} WpkThreadPolicy;
+
 typedef struct {
     char name[WPK_NAME], symbol[WPK_NAME];
+    WpkThreadPolicy threading;
     int exported, count, discard_result;
     WpkType result, args[WPK_API_ARGS];
     unsigned lengths[WPK_API_ARGS];

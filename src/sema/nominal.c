@@ -163,8 +163,43 @@ int wind_bind_struct_literal(const WindStruct *s, Expr *e, const WindSource *sou
     return 1;
 }
 
+static TypeId shared_type(Program *p, TypeSyntax type, TypeId value) {
+    if (type.ownership || ((type.dictionary || type.list_depth) && !type.payload_ownership)) return WT_ERROR;
+    if (type.dictionary) {
+        if ((type.dict_key != WT_INT && type.dict_key != WT_BOOL && type.dict_key != WT_STR && type.dict_key != WT_FRAC) ||
+            (value != WT_INT && value != WT_BOOL && value != WT_STR && value != WT_FRAC)) return WT_ERROR;
+        value = wind_intern_type(&p->type_table, (WindTypeShape){.kind=WIND_TYPE_DICT, .element=value, .key=type.dict_key});
+    }
+    if (type.list_depth && value >= 0 && value != WT_INT && value != WT_BOOL && value != WT_STR && value != WT_FRAC)
+        return WT_ERROR;
+    for (unsigned i = 0; i < type.list_depth; ++i)
+        value = wind_intern_type(&p->type_table, (WindTypeShape){.kind=WIND_TYPE_LIST, .element=value, .key=WT_UNKNOWN});
+    if (type.payload_ownership) {
+        const WindTypeShape *shape = wind_type_shape(&p->type_table, value);
+        if (type.shared == WT_ATOMIC_INT || !shape ||
+            (!wind_is_reference(p, value) && shape->kind != WIND_TYPE_LIST && shape->kind != WIND_TYPE_DICT)) return WT_ERROR;
+    } else if (value != WT_INT && value != WT_BOOL && value != WT_FRAC && !wind_is_fixed_integer(value) &&
+               (value != WT_STR || type.shared == WT_ATOMIC_INT)) return WT_ERROR;
+    if (value == WT_INT) return type.shared;
+    return wind_intern_type(&p->type_table, (WindTypeShape){.kind = WIND_TYPE_SHARED, .element = value,
+        .key = type.shared, .length = type.payload_ownership});
+}
+
 int wind_resolve_struct_decl(const Program *p, Stmt *s, const Stmt *function, int (*is_value)(const void *, const char *),
                              const void *context, const WindSource *source, WindDiagnostics *diags) {
+    if (s->kind == ST_VAR_DECL && s->as.decl.dtype.base.shared) {
+        if (s->as.decl.dtype.base.resolved < 0 && s->as.decl.dtype.nominal == s->as.decl.dtype.base.resolved)
+            return 1;
+        TypeSyntax inner = s->as.decl.dtype.base;
+        inner.shared = 0;
+        const WindStruct *object = inner.named ? wind_find_struct_in(p, inner.spelling, source, function) : NULL;
+        TypeId shared = shared_type((Program *)p, s->as.decl.dtype.base, object ? object->id : wind_builtin_type(inner));
+        if (shared == WT_ERROR || s->as.decl.dtype.kind != DT_SCALAR || !s->as.decl.init)
+            return at_expr(diags, source, s->line, s->col, "invalid shared type or missing initializer");
+        s->as.decl.dtype.nominal = shared;
+        s->as.decl.dtype.base.resolved = shared;
+        return 1;
+    }
     if (s->kind == ST_VAR_DECL && s->as.decl.dtype.base.named) {
         const WindStruct *type = wind_find_struct_in(p, s->as.decl.dtype.base.spelling, source, function);
         if (!type) return at_expr(diags, source, s->line, s->col, "unknown declaration type");
@@ -221,6 +256,20 @@ static int visit(Program *p, WindDiagnostics *diags, unsigned char *color, int i
         Param *f = &s->fields[i];
         for (int j = 0; j < i; j++)
             if (!strcmp(s->fields[j].name, f->name)) return error(diags, s, f->range, "duplicate structure field");
+        if (f->type.shared) {
+            TypeSyntax inner = f->type;
+            inner.shared = 0;
+            int candidate = inner.named ? find_relative(p, s->name, inner.spelling, s->source) : -1;
+            f->resolved = shared_type(p, f->type, candidate < 0 ? wind_builtin_type(inner) : p->structures[candidate].id);
+            if (!hosted || s->kind != WIND_NOMINAL_CLASS || f->resolved == WT_ERROR)
+                return error(diags, s, f->type.range, "invalid synchronization field");
+            if (++s->leaves > 65536) return error(diags, s, f->range, "structure has too many value fields");
+            continue;
+        }
+        if (f->type.ownership && (!hosted || s->kind != WIND_NOMINAL_CLASS ||
+                                  f->type.ownership != WIND_FROZEN ||
+                                  (!f->type.named && !f->type.list_depth && !f->type.dictionary)))
+            return error(diags, s, f->type.range, "invalid field ownership");
         if (f->type.dictionary) {
             if (!hosted) return error(diags, s, f->type.range, "dictionary fields require the hosted target");
             TypeId elem = wind_builtin_type(f->type), key = f->type.dict_key;
@@ -378,7 +427,18 @@ int wind_register_nominals(Program *p, WindDiagnostics *diags, int hosted) {
                 if (index >= 0) t->resolved = p->structures[index].id;
             }
             TypeId resolved = wind_signature_type(*t);
-            if (t->list_depth || t->dictionary) {
+            if (t->shared) {
+                TypeSyntax inner = *t;
+                inner.shared = 0;
+                resolved = shared_type(p, *t, wind_signature_type(inner));
+                if (resolved == WT_ERROR) {
+                    if (t->shared == WT_CHANNEL_INT && t->payload_ownership == WIND_UNIQUE &&
+                        t->named && wind_signature_type(inner) == WT_UNKNOWN) resolved = WT_UNKNOWN;
+                    else return at_expr(diags, s->source, t->range.line, t->range.col, "invalid shared value type");
+                }
+                t->resolved = resolved;
+            }
+            if (!t->shared && (t->list_depth || t->dictionary)) {
                 if (!hosted) return at_expr(diags, s->source, t->range.line, t->range.col, "collection signatures require the hosted target");
                 if (resolved == WT_VOID || resolved == WT_UNKNOWN || wind_is_fixed_integer(resolved))
                     return at_expr(diags, s->source, t->range.line, t->range.col, "unsupported collection signature element type");

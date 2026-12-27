@@ -15,9 +15,9 @@
 #endif
 
 typedef struct { int index; } _wt_frame;
-extern jmp_buf _wt_jb[32];
-extern int _wt_depth;
-extern const char *_wt_msg;
+extern _Thread_local jmp_buf _wt_jb[32];
+extern _Thread_local int _wt_depth;
+extern _Thread_local const char *_wt_msg;
 extern _Thread_local int _wind_cb_floor;
 
 _wt_frame _wt_enter(void);
@@ -25,6 +25,16 @@ void _wt_leave(_wt_frame *frame);
 _Noreturn void _wt_throw(const char *message);
 _Noreturn void _wt_fatal(const char *message);
 void _wt_caught(void);
+int wind_unwinding(void);
+
+typedef struct {
+    const char *message;
+    struct WindExceptionNote *first, *last;
+} WindFailure;
+#ifdef WIND_THREADS
+void wind_task_invoke(void (*body)(void *), void *packet, WindFailure *failure);
+void wind_task_raise(WindFailure failure);
+#endif
 
 static inline uint64_t _wind_array_index(int64_t index, uint64_t count) {
     if (index < 0 || (uint64_t)index >= count) _wt_throw("array index out of bounds");

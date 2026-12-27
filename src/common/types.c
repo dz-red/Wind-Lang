@@ -36,6 +36,8 @@ void wind_type_table_destroy(WindTypeTable *table) {
 }
 
 static const struct { TypeId id; TokenKind token; const char *name; } builtins[] = {
+    {WT_MUTEX_INT, TK_BAD, "Mutex<int>"}, {WT_CONDVAR, TK_BAD, "Condvar"},
+    {WT_ATOMIC_INT, TK_BAD, "Atomic<int>"}, {WT_CHANNEL_INT, TK_BAD, "Channel<int>"},
     {WT_INT, TK_KW_INT, "int"}, {WT_FRAC, TK_KW_FRAC, "frac"},
     {WT_STR, TK_KW_STR, "str"}, {WT_VOID, TK_KW_VOID, "void"},
     {WT_BOOL, TK_KW_BOOL, "bool"}, {WT_JSON, TK_BAD, "json"},
@@ -45,6 +47,7 @@ static const struct { TypeId id; TokenKind token; const char *name; } builtins[]
 };
 
 TypeId wind_builtin_type(TypeSyntax syntax) {
+    if (syntax.shared) return syntax.resolved < 0 ? syntax.resolved : syntax.shared;
     if (syntax.spelling && !syntax.named)
         for (size_t i = 0; i < sizeof builtins / sizeof *builtins; i++)
             if (!strcmp(syntax.spelling, builtins[i].name)) return builtins[i].id;

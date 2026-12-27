@@ -128,6 +128,8 @@ static size_t statement(WindCfg *g, Flow f, const Stmt *s, size_t next) {
             }
             return other;
         }
+        case ST_LOCK:
+            return input(g, f, s, s->as.loopl.coll, block(g, f, &s->as.loopl.body, next));
         case ST_WHILE: return loop(g, f, s, &s->as.whilel.body, next);
         case ST_FOR: return loop(g, f, s, &s->as.forr.body, next);
         case ST_REPEAT: return loop(g, f, s, &s->as.repeatl.body, next);

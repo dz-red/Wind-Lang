@@ -68,6 +68,7 @@ VType hosted_typed_ref(const HostedTypeQuery *q, const char *name, WType prefix)
 const char *hosted_type_name(const HostedTypes *types, WType type);
 WType hosted_scalar_conversion(const char *name);
 WType hosted_native_return_type(const char *name);
+const WindCResource *hosted_resource_type(const HostedTypes *types, TypeId type);
 WType hosted_c_value_type(const HostedTypeQuery *q, TokenKind kind, const WindCRecord *record,
                          const WindCResource *resource);
 WType hosted_c_result_type(const HostedTypeQuery *q, const WindCFunction *function);

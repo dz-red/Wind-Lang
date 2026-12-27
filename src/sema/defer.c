@@ -107,10 +107,10 @@ static void block(WindDeferPlan *p, const CaptureFrame *f, const Block *b, int r
                 block(p, f, &s->as.forr.body, multiple, function);
                 break;
             }
-            case ST_LOOP: {
+            case ST_LOCK: case ST_LOOP: {
                 const Expr *coll = s->as.loopl.coll;
                 expr(p, f, coll);
-                TypeId element = coll->resolved_view.ck == CK_DICT ? coll->resolved_view.key : coll->resolved_view.elem;
+                TypeId element = s->kind == ST_LOCK ? s->scalar_type : coll->resolved_view.ck == CK_DICT ? coll->resolved_view.key : coll->resolved_view.elem;
                 add_slot(p, (WindDeferSlot){.symbol = s->symbol, .statement = s, .owner = &s->as.loopl.body,
                     .type = element, .view = {CK_SCALAR, element}, .repeated = 1});
                 block(p, f, &s->as.loopl.body, 1, function);

@@ -28,11 +28,13 @@ static void emit_callback(FILE *o, const HostedFfiEmitter *ffi, const Stmt *s, i
         fprintf(o, "    WindFfiSubscription *_sub = _wind_cb_saved_%d;\n    wind_ffi_callback_enter(_sub);\n", id);
     else
         fprintf(o, "    if (!_wind_cb_active_%d) { fputs(\"Wind: C callback called outside its native call or on another thread\\n\", stderr); exit(EXIT_FAILURE); }\n", id);
+    if (ffi->program->threads) fputs("    int wind$parked = wind_native_callback_enter();\n", o);
     fputs("    int _old_floor = _wind_cb_floor;\n    _wind_cb_floor = _wt_depth;\n    ", o);
     if (returns) fprintf(o, "%s _result = ", type);
     fprintf(o, "_wind$function%u(", s->symbol);
     for (int i = 0; i < s->as.func.nparams; i++) fprintf(o, "%s_arg%d", i ? ", " : "", i);
     fputs(");\n    _wt_depth = _wind_cb_floor;\n    _wind_cb_floor = _old_floor;\n", o);
+    if (ffi->program->threads) fputs("    wind_native_callback_leave(wind$parked);\n", o);
     if (retained) fputs("    wind_ffi_callback_leave(_sub);\n", o);
     if (returns) fputs("    return _result;\n", o);
     fputs("}\n", o);
@@ -145,6 +147,8 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
     if (binding->discard_result) fputs("(void)", o);
     if (binding->result_resource && !out_handle) fputs("wind_ffi_open(", o);
     if (binding->copy_string) fputs("_wind_copy_cstr(", o);
+    if (ffi->program->threads)
+        fprintf(o, "WIND_NATIVE_%s(%d, ", returns || out_handle ? "VALUE" : "VOID", binding->serialized);
     fprintf(o, "(%s)(", binding->symbol);
     for (int i = 0; i < binding->nargs; i++) {
         if (i) fputs(", ", o);
@@ -169,6 +173,7 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
         }
     }
     fputc(')', o);
+    if (ffi->program->threads) fputc(')', o);
     if (out_handle) {
         emit_out_result(o, binding, (unsigned)plan->result_type);
     } else if (binding->result_resource) {
@@ -187,6 +192,7 @@ int wind_emit_hosted_c_call(FILE *o, const HostedFfiEmitter *ffi, const Expr *e,
         }
         if (binding->consumes_resource) for (int i = 0; i < binding->nargs; i++)
             if (binding->arg_resources[i]) fprintf(o, "wind_ffi_retire(wind$ffi%d); ", i);
+        if (e->consumed_resource) fprintf(o, "wind$local%u.id = 0; ", e->consumed_resource);
         fputs(returns ? "_wind_cb_result; })" : " (void)0; })", o);
     } else fputs("; })", o);
     return 1;

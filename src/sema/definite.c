@@ -124,7 +124,8 @@ static size_t index_of(const Analysis *a, SymbolId id) {
 }
 
 static void track(Analysis *a, const Stmt *s) {
-    if ((s->as.decl.init && !s->as.decl.is_global) || s->as.decl.dtype.kind == DT_ARRAY || !s->symbol) return;
+    if ((s->as.decl.init && !s->as.decl.is_global && !s->task_worker && s->as.decl.dtype.base.ownership != WIND_UNIQUE) ||
+        s->as.decl.dtype.kind == DT_ARRAY || !s->symbol) return;
     size_t n = decl_width(a, s);
     if (a->count + n > a->cap) {
         a->cap = a->cap ? a->cap * 2 : 16;
@@ -148,7 +149,7 @@ static void collect(Analysis *a, const Block *b) {
             case ST_WHILE: collect(a, &s->as.whilel.body); break;
             case ST_FOR: collect(a, &s->as.forr.body); break;
             case ST_REPEAT: collect(a, &s->as.repeatl.body); break;
-            case ST_LOOP: collect(a, &s->as.loopl.body); break;
+            case ST_LOCK: case ST_LOOP: collect(a, &s->as.loopl.body); break;
             case ST_TRY: collect(a, &s->as.tryc.body); collect(a, &s->as.tryc.catch_b); break;
             case ST_DEFER: collect(a, &s->as.defer.body); break;
             default: break;
@@ -197,7 +198,9 @@ static void check_read(Analysis *a, State s, size_t j, int line, int col) {
         const Stmt *decl = a->decls[j];
         const char *name = decl->as.decl.name;
         char message[256];
-        snprintf(message, sizeof message, a->startup && decl->as.decl.is_global && decl->as.decl.init ?
+        snprintf(message, sizeof message, decl->task_worker ?
+            "thread handle '%.160s' may already have been joined" : decl->as.decl.dtype.base.ownership == WIND_UNIQUE ?
+            "unique owner '%.160s' may have been moved" : a->startup && decl->as.decl.is_global && decl->as.decl.init ?
             "global '%.125s' may be read before initialization (cyclic or forward dependency)" :
             "variable '%.160s' may be read before initialization", name);
         wind_diag_emit(a->diags, &(WindDiagnostic){
@@ -225,6 +228,11 @@ static void run_action(Analysis *a, const Stmt *s, State *normal, State *thrown)
 static void run_block_defers(Analysis *a, const Scope *scope, State *normal, State *thrown) {
     for (int i = scope->reached; i-- > 0 && !a->failed;) {
         const Stmt *s = scope->body->items[i];
+        if (s->task_worker) {
+            size_t index = index_of(a, s->symbol);
+            if (normal->live && index < a->count && normal->set[index]) join(a, thrown, *normal);
+            continue;
+        }
         if (s->kind != ST_DEFER || s->as.defer.function_scope) continue;
         run_action(a, s, normal, thrown);
     }
@@ -364,11 +372,26 @@ static void read_expr(Analysis *a, State s, Edges edges, const Expr *e) {
             break;
         }
         case EX_CALL: {
+            if (e->move) {
+                const Expr *arg = e->as.call.args[0];
+                read_expr(a, s, edges, arg);
+                size_t index = index_of(a, arg->symbol);
+                if (index < a->count) memset(s.set + index, 0, decl_width(a, a->decls[index]));
+                break;
+            }
             read_expr(a, s, edges, e->call_plan.receiver ? e->call_plan.receiver : e->as.call.callee);
+            if (e->task_worker && !strcmp(e->call_plan.runtime, "wind_task_join")) {
+                size_t index = index_of(a, e->call_plan.receiver->symbol);
+                if (index < a->count) s.set[index] = 0;
+            }
             int old = a->in_super_arguments;
             if (e->call_plan.form == WIND_CALL_SUPER && e->call_plan.target->as.func.constructor) a->in_super_arguments = 1;
             for (int i = 0; i < e->as.call.nargs; i++) read_expr(a, s, edges, e->as.call.args[i]);
             a->in_super_arguments = old;
+            if (e->consumed_resource) {
+                size_t index = index_of(a, e->consumed_resource);
+                if (index < a->count) s.set[index] = 0;
+            }
             if (a->startup) {
                 int cursor = 0;
                 const Stmt *impl;
@@ -440,7 +463,12 @@ static void loop(Analysis *a, State *s, Edges edges, const Block *body, const Ex
     if (repeats) for (State *p = &next; p && !a->failed; p = p->next) {
         State one = *p;
         one.next = NULL;
-        if (condition && one.pending) read_expr(a, one, edges, condition);
+        for (size_t j = 0; j < a->count && one.live; j++) {
+            if ((a->decls[j]->task_worker || a->decls[j]->as.decl.dtype.base.ownership == WIND_UNIQUE) &&
+                s->set[j] && !one.set[j])
+                check_read(a, one, j, a->decls[j]->line, a->decls[j]->col);
+        }
+        if (condition && (one.pending || a->program->threads)) read_expr(a, one, edges, condition);
         if (iteration.thrown && one.pending) may_throw(a, edges, one);
         if (iteration.returned && one.pending) leave_edge(a, edges.scope, (Edge){0}, one, 0);
     }
@@ -462,8 +490,8 @@ static void statement(Analysis *a, State *s, Edges edges, Scope *scope, const St
                 if (!st->as.decl.is_global) {
                     read_expr(a, *s, edges, st->as.decl.init);
                     size_t j = index_of(a, st->symbol);
-                    if (j != a->count) memset(s->set + j, st == a->constructor_self &&
-                        !wind_nominal_by_id(a->program, st->as.decl.dtype.nominal)->nfields, decl_width(a, st));
+                    if (j != a->count) memset(s->set + j, st->task_worker || (st->as.decl.init && st->as.decl.dtype.base.ownership == WIND_UNIQUE) || (st == a->constructor_self &&
+                        !wind_nominal_by_id(a->program, st->as.decl.dtype.nominal)->nfields), decl_width(a, st));
                 }
                 break;
             case ST_ASSIGN: {
@@ -478,6 +506,11 @@ static void statement(Analysis *a, State *s, Edges edges, Scope *scope, const St
                 break;
             }
             case ST_IF: branch(a, s, edges, st); break;
+            case ST_LOCK:
+                read_expr(a, *s, edges, st->as.loopl.coll);
+                may_throw(a, edges, *s);
+                block(a, s, edges, &st->as.loopl.body);
+                break;
             case ST_WHILE: {
                 read_expr(a, *s, edges, st->as.whilel.cond);
                 int cond = truth(st->as.whilel.cond);
@@ -570,7 +603,7 @@ static void block(Analysis *a, State *s, Edges edges, const Block *b) {
             discard(s);
             *s = merged;
         }
-        if (st->kind == ST_DEFER && !st->as.defer.function_scope) ++scope.registered;
+        if (st->task_worker || (st->kind == ST_DEFER && !st->as.defer.function_scope)) ++scope.registered;
         scope.reached = i + 1;
     }
     if (!s->live || a->failed || (!scope.registered && !scope.function)) return;
@@ -598,15 +631,34 @@ int wind_check_definite(const Program *p, const WindSource *source, WindDiagnost
         const Stmt *f = p->body.items[i];
         if (f->kind != ST_FUNC || f->as.func.linkage == WIND_FUNC_EXTERN) continue;
         a.constructor_self = f->as.func.constructor && f->as.func.object_receiver ? f->as.func.body.items[0] : NULL;
+        Stmt *owners = NULL;
+        for (int j = 0; j < f->as.func.nparams; j++) {
+            const Param *param = &f->as.func.params[j];
+            if (param->type.ownership != WIND_UNIQUE) continue;
+            if (!owners) {
+                owners = calloc((size_t)f->as.func.nparams, sizeof *owners);
+                if (!owners) { perror("allocate parameter state"); exit(1); }
+            }
+            owners[j].symbol = param->symbol;
+            owners[j].line = f->line;
+            owners[j].col = f->col;
+            owners[j].as.decl.name = param->name;
+            owners[j].as.decl.dtype.base = param->type;
+            owners[j].as.decl.dtype.nominal = param->resolved;
+            track(&a, &owners[j]);
+        }
+        size_t parameters = a.count;
         collect(&a, &f->as.func.body);
         if (a.count) {
             State entry = state(&a, 1);
+            for (size_t j = globals; j < parameters; j++) entry.set[j] = 1;
             for (size_t j = 0; j < globals; j++) entry.set[j] = a.decls[j]->as.decl.init != NULL;
             a.source = f->source ? f->source : source;
             block(&a, &entry, (Edges){0}, &f->as.func.body);
             discard(&entry);
         }
         a.count = globals;
+        free(owners);
     }
     if (!a.failed && !freestanding) {
         a.constructor_self = NULL;

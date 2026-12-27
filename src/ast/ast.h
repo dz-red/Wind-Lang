@@ -65,6 +65,11 @@ struct Expr {
     WindCallPlan call_plan;
     WindPlace place;
     const Stmt *global_slot;
+    WindOwnership ownership;
+    TypeId sync_type;
+    SymbolId consumed_resource;
+    int move, freeze;
+    const Stmt *task_worker;
     uint64_t array_bound;
     TypeId resolved_type;
     WindConversion implicit_conversion;
@@ -128,6 +133,7 @@ typedef enum {
     ST_VAR_DECL,
     ST_ASSIGN,
     ST_IF,
+    ST_LOCK,
     ST_WHILE,
     ST_REPEAT,
     ST_LOOP,
@@ -151,6 +157,7 @@ struct Stmt {
     unsigned module;
     WindVisibility *visible;
     TypeId scalar_type;
+    const Stmt *task_worker;
     uint64_t scalar_count;
     union {
         struct { int is_global, is_const; DeclType dtype; char *name; Expr *init; VType view; } decl;
@@ -177,6 +184,8 @@ struct Stmt {
             WindAccess access;
             unsigned flags;
             int object_receiver, no_body;
+            int worker, worker_reachable;
+            unsigned receiver_required, receiver_checked, lock_reachable;
             SymbolId virtual_slot;
             SymbolId self_symbol;
             uint64_t address_result;
@@ -210,7 +219,7 @@ typedef struct {
     TypeId id;
     int order;
     size_t leaves;
-    int equatable;
+    int equatable, graph_visiting;
     char c_name[48];
     unsigned module;
     WindVisibility *visible;
@@ -263,6 +272,7 @@ typedef struct {
     int nstructures;
     unsigned freestanding_services;
     int freestanding_memcheck;
+    int threads;
     WindTypeTable type_table;
     const WindSource **module_sources;
     unsigned nmodules;

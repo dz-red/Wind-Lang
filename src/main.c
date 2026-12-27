@@ -65,13 +65,19 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
     char *args[35 + SOURCE_COUNT + (1 + WPK_MAX_ARTIFACTS + WPK_FFI_LIBS) * WIND_MAX_NATIVE_IMPORTS];
     char mem_flag[32];
     char lib_flags[WPK_FFI_LIBS * WIND_MAX_NATIVE_IMPORTS][WPK_NAME + 2];
-    char *paths[WIND_MAX_NATIVE_IMPORTS + SOURCE_COUNT];
+    char *paths[WIND_MAX_NATIVE_IMPORTS + SOURCE_COUNT + 1];
     size_t argc = 0, npaths = 0, nlib_flags = 0;
     int ok = 0;
     int native = 0;
     WindHostedRuntime runtime = {0};
     args[argc++] = (char *)cc;
     args[argc++] = "-O2";
+    if (program->threads) {
+        args[argc++] = "-DWIND_THREADS";
+#ifndef _WIN32
+        args[argc++] = "-pthread";
+#endif
+    }
     if (memcheck) {
         snprintf(mem_flag, sizeof mem_flag, "-DWIND_MEMCHECK=%d", memcheck);
         args[argc++] = mem_flag;
@@ -89,16 +95,16 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
     int output_index = (int)argc;
     args[argc++] = output;
     args[argc++] = generated;
-    int prebuilt = !pinned && wind_hosted_runtime_open(&runtime, runtime_dir, cc, gc_strings, memcheck);
+    int prebuilt = !pinned && wind_hosted_runtime_open(&runtime, runtime_dir, cc, gc_strings, memcheck, program->threads);
     if (prebuilt) {
         args[argc++] = "-Wl,--whole-archive";
         args[argc++] = runtime.archive;
         args[argc++] = "-Wl,--no-whole-archive";
     }
-    for (int i = prebuilt ? SOURCE_COUNT : 0; i < SOURCE_COUNT + program->nnative; i++) {
+    for (int i = prebuilt ? SOURCE_COUNT : -program->threads; i < SOURCE_COUNT + program->nnative; i++) {
         if ((!memcheck && i == SOURCE_COUNT - 1) ||
             (!gc_strings && (i == SOURCE_COUNT - 2 || i == SOURCE_COUNT - 3))) continue;
-        const char *source = i < SOURCE_COUNT ? sources[i] : native_runtime(program, i - SOURCE_COUNT);
+        const char *source = i < 0 ? "hosted_thread.c" : i < SOURCE_COUNT ? sources[i] : native_runtime(program, i - SOURCE_COUNT);
         if (!source) continue;
         size_t len = strlen(runtime_dir) + strlen(source) + 2;
         char *path = malloc(len);

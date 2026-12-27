@@ -240,7 +240,58 @@ static TypeSyntax expect_scalar_type(P *p, const char *what) {
     return wind_type_syntax(k, original_range(p, range));
 }
 
+static WindOwnership ownership_at(P *p) {
+    if (p->target == WIND_TARGET_FREESTANDING || cur(p) != TK_IDENT || peekk(p, 1) != TK_LT)
+        return WIND_LOCAL;
+    const char *name = tok(p)->text;
+    if (!strcmp(name, "unique")) return WIND_UNIQUE;
+    if (!strcmp(name, "frozen")) return WIND_FROZEN;
+    if (!strcmp(name, "borrow")) return WIND_BORROW;
+    if (!strcmp(name, "borrow_mut")) return WIND_BORROW_MUT;
+    return WIND_LOCAL;
+}
+
 static TypeSyntax signature_type(P *p, const char *what, int parameter) {
+    if (p->target != WIND_TARGET_FREESTANDING && cur(p) == TK_IDENT && !strcmp(tok(p)->text, "Condvar"))
+        return (TypeSyntax){.spelling = "Condvar", .range = token_range(adv(p))};
+    if (p->target != WIND_TARGET_FREESTANDING && cur(p) == TK_IDENT && peekk(p, 1) == TK_LT &&
+        (!strcmp(tok(p)->text, "Atomic") || !strcmp(tok(p)->text, "Channel") || !strcmp(tok(p)->text, "Mutex"))) {
+        Token *name = adv(p);
+        adv(p);
+        if (peekk(p, 1) == TK_LT && !ownership_at(p)) perr(p, "nested synchronization type");
+        TypeSyntax inner = signature_type(p, "shared value type", 0);
+        if (inner.shared || inner.ownership == WIND_BORROW || inner.ownership == WIND_BORROW_MUT)
+            perr(p, "invalid shared value type");
+        expect(p, TK_GT, "'>' after shared value type");
+        inner.shared = !strcmp(name->text, "Atomic") ? WT_ATOMIC_INT :
+                       !strcmp(name->text, "Mutex") ? WT_MUTEX_INT : WT_CHANNEL_INT;
+        inner.payload_ownership = inner.ownership;
+        inner.ownership = WIND_LOCAL;
+        return inner;
+    }
+    WindOwnership ownership = ownership_at(p);
+    if (ownership) {
+        adv(p);
+        adv(p);
+        if (ownership_at(p)) perr(p, "nested ownership qualifiers are not supported");
+        TypeSyntax inner;
+        if (accept(p, TK_KW_DICT)) {
+            expect(p, TK_LBRACKET, "'[' after dict");
+            TypeSyntax key = expect_scalar_type(p, "dictionary key type");
+            expect(p, TK_COMMA, "',' between dictionary types");
+            inner = expect_scalar_type(p, "dictionary value type");
+            expect(p, TK_RBRACKET, "']' after dictionary type");
+            inner.dictionary = 1;
+            inner.dict_key = wind_builtin_type(key);
+        } else inner = signature_type(p, what, 0);
+        while (cur(p) == TK_DOT && peekk(p, 1) == TK_KW_LIST) {
+            adv(p); adv(p);
+            if (++inner.list_depth > 64) perr(p, "list type nesting exceeds 64 levels");
+        }
+        expect(p, TK_GT, "'>' after ownership type");
+        inner.ownership = ownership;
+        return inner;
+    }
     if (cur(p) != TK_IDENT || is_scalar_type(type_at(p)) || at_pointer_type(p))
         return expect_scalar_type(p, what);
     Token *start = adv(p), *last = start;
@@ -730,7 +781,7 @@ static Stmt *parse_modified_decl(P *p, int is_global, int line, int col) {
     if (cur(p) == TK_IDENT && !is_scalar_type(type_at(p)) && !at_pointer_type(p)) {
         TypeSyntax type = signature_type(p, "declaration type", 1);
         expect(p, TK_DOT, "'.' between type and name");
-        unsigned depth = 0;
+        unsigned depth = type.shared ? 0 : type.list_depth;
         while (accept(p, TK_KW_LIST)) {
             if (++depth > 64) perr(p, "list type nesting exceeds 64 levels");
             expect(p, TK_DOT, "'.' after list");
@@ -740,6 +791,11 @@ static Stmt *parse_modified_decl(P *p, int is_global, int line, int col) {
         s->as.decl.is_global = is_global;
         s->as.decl.dtype.base = type;
         s->as.decl.dtype.kind = depth ? DT_LIST : DT_SCALAR;
+        if (type.dictionary && !type.shared) {
+            s->as.decl.dtype.kind = DT_DICT;
+            s->as.decl.dtype.val = type;
+            s->as.decl.dtype.key = (TypeSyntax){.spelling = wind_builtin_type_name(type.dict_key)};
+        }
         s->as.decl.dtype.list_depth = depth;
         s->as.decl.name = dup_s(p, name->text);
         if (accept(p, TK_ASSIGN)) s->as.decl.init = parse_expr(p);
@@ -1114,6 +1170,27 @@ static Stmt *parse_stmt(P *p) {
         case TK_KW_CONTINUE: adv(p); expect_eol(p); return node(p, stmt, ST_CONTINUE, line, col);
         case TK_IDENT: {
             const char *tx = t->text;
+            if (p->target != WIND_TARGET_FREESTANDING && !strcmp(tx, "with") && peekk(p, 1) == TK_IDENT) {
+                adv(p);
+                if (strcmp(adv(p)->text, "lock")) perr(p, "expected lock");
+                Stmt *s = node(p, stmt, ST_LOCK, line, col);
+                s->as.loopl.coll = parse_expr(p);
+                if (strcmp(expect(p, TK_IDENT, "as")->text, "as")) perr(p, "expected as");
+                s->as.loopl.var = dup_s(p, expect(p, TK_IDENT, "guarded variable")->text);
+                s->as.loopl.body = parse_block(p);
+                expect_eol(p);
+                return s;
+            }
+            if (p->target != WIND_TARGET_FREESTANDING && peekk(p, 1) == TK_LT &&
+                (!strcmp(tx, "Atomic") || !strcmp(tx, "Channel") || !strcmp(tx, "Mutex")))
+                return parse_modified_decl(p, 0, line, col);
+            if (ownership_at(p)) return parse_modified_decl(p, 0, line, col);
+            if (p->target != WIND_TARGET_FREESTANDING && !strcmp(tx, "worker") && peekk(p, 1) == TK_KW_FUNC) {
+                adv(p);
+                Stmt *worker = parse_func(p, line, col, WIND_FUNC_INTERNAL);
+                worker->as.func.worker = 1;
+                return worker;
+            }
             if (tx && !strcmp(tx, "defer") && (peekk(p, 1) == TK_LBRACE ||
                 (peekk(p, 1) == TK_DOT && peekk(p, 2) == TK_KW_FUNC)))
                 return parse_defer(p, line, col);
@@ -1181,9 +1258,14 @@ static void parse_structure(P *p, Program *out, int *body_cap, const char *prefi
     Stmt **initializers = NULL;
     int ninitializers = 0;
     while (cur(p) != TK_RBRACE) {
-        int access = -1;
+        int access = -1, worker = 0;
         unsigned flags = 0;
         while (kind != WIND_NOMINAL_STRUCT && cur(p) == TK_IDENT) {
+            if (p->target != WIND_TARGET_FREESTANDING && word_at(p, "worker") && peekk(p, 1) == TK_KW_FUNC) {
+                worker = 1;
+                adv(p);
+                break;
+            }
             int a = word_at(p, "private") ? WIND_PRIVATE : word_at(p, "protected") ? WIND_PROTECTED :
                 word_at(p, "public") ? WIND_PUBLIC : -1;
             unsigned flag = word_at(p, "static") ? WIND_STATIC : word_at(p, "virtual") ? WIND_VIRTUAL :
@@ -1202,6 +1284,7 @@ static void parse_structure(P *p, Program *out, int *body_cap, const char *prefi
             if (ctor && (flags || kind == WIND_NOMINAL_INTERFACE)) perr(p, "invalid constructor declaration");
             Stmt *f = parse_callable(p, tok(p)->line, tok(p)->col, WIND_FUNC_INTERNAL, s.name, ctor,
                 kind == WIND_NOMINAL_INTERFACE || (flags & WIND_ABSTRACT));
+            f->as.func.worker = worker;
             f->as.func.flags = flags;
             f->as.func.access = access < 0 ? WIND_PUBLIC : (WindAccess)access;
             f->source = p->source;

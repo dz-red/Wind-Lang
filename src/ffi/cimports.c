@@ -307,6 +307,9 @@ static void typed_functions(WindCModule *m, const WpkApi *api) {
         WindCFunction *f = functions + i;
         f->name = duplicate(src->name);
         f->symbol = duplicate(src->symbol);
+        f->worker_safe = src->threading != WPK_MAIN_ONLY;
+        f->serialized = src->threading == WPK_SERIALIZED;
+        f->transferable = src->threading == WPK_TRANSFERABLE;
         f->private_member = !src->exported;
         f->result = typed_token(src->result.kind);
         f->copy_string = src->result.kind == WP_CSTR || src->result.kind == WP_MUT_CSTR;

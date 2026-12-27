@@ -353,9 +353,18 @@ static int declarations(const toml_table_t *native, WpkApi *api, int hybrid, con
         WpkFunction *f = api->functions + i;
         const toml_table_t *v = toml_table_at(functions, i);
         char s[WPK_NAME + 16];
-        if (!keys(v, "name symbol params result public mode result_policy args") || !id(v, "name", f->name) ||
+        if (!keys(v, "name symbol params result public mode result_policy args threading") || !id(v, "name", f->name) ||
             !id(v, "symbol", f->symbol))
             return 0;
+        if (toml_key_exists(v, "threading")) {
+            if (!GET(v, "threading", s)) return 0;
+            if (!strcmp(s, "main_only")) f->threading = WPK_MAIN_ONLY;
+            else if (!strcmp(s, "thread_bound")) f->threading = WPK_THREAD_BOUND;
+            else if (!strcmp(s, "serialized")) f->threading = WPK_SERIALIZED;
+            else if (!strcmp(s, "thread_safe")) f->threading = WPK_THREAD_SAFE;
+            else if (!strcmp(s, "transferable")) f->threading = WPK_TRANSFERABLE;
+            else return 0;
+        }
         int automatic = mode_of(v, mode);
         int result = toml_key_exists(v, "result");
         if (automatic < 0 || (result && (!GET(v, "result", s) || !type(api, s, &f->result)))) return 0;

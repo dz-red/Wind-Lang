@@ -50,9 +50,9 @@ def verify(work, options):
     def program(body, output=None, error=None, check=False, prelude="use probe as api\n"):
         (project / "main.wnd").write_text(prelude + body + "\n")
         if check:
-            run(wind, "check", "main.wnd", error=error)
+            run(wind, "check", "main.wnd", error=error, cwd=project)
             return
-        run(wind, "build", *flags, "main.wnd")
+        run(wind, "build", *flags, "main.wnd", cwd=project)
         result = run(project / "app", error=error)
         if output is not None and result != output:
             raise AssertionError((body, output, result))
@@ -153,6 +153,131 @@ def verify(work, options):
     assert all(a["role"] == "archive" for a in item["artifact"])
     assert [a["path"] for a in item["artifact"]] == ["lib/libprobe.a", "lib/libcodec.a"]
     root = store / "objects/sha256" / item["sha256"]
+    program("worker func.bad() -> int { return api.scale(1) }", check=True, error="worker-safe")
+    threaded = work / "threads" / "probe"
+    shutil.copytree(package, threaded)
+    threaded_manifest = metadata.replace('symbol="scale"', 'symbol="scale", threading="thread_safe"')
+    threaded_manifest = threaded_manifest.replace('symbol="half"', 'symbol="half", threading="serialized"')
+    for operation in ("stream_open", "stream_close"):
+        threaded_manifest = threaded_manifest.replace(f'symbol="{operation}"',
+                                                      f'symbol="{operation}", threading="transferable"')
+    threaded_manifest = threaded_manifest.replace('symbol="stream_read"', 'symbol="stream_read", threading="thread_bound"')
+    threaded_manifest = threaded_manifest.replace('symbol="apply"', 'symbol="apply", threading="thread_safe"')
+    (threaded / "wind.toml").write_text(threaded_manifest)
+    run(*generate, cwd=threaded)
+    thread_api = (threaded / "wind.api.toml").read_bytes()
+    assert thread_api != original and tomllib.loads(thread_api.decode())["schema"] == 4
+    previous = project
+    project = work / "parallel"
+    project.mkdir()
+    run(pkg, "install", "--local", "--offline", threaded, cwd=project)
+    assert hashlib.sha256(thread_api).hexdigest() in (project / "wind.lock").read_text()
+    program("""worker func.twice(int.n) -> int { return api.scale(n) }
+worker func.half() -> frac { return api.half(9.0) }
+var a = thread.spawn(twice, 21)
+var b = thread.spawn(half)
+console.print(a.join())
+console.print(b.join())""", "42\n4.5")
+    program("""worker func.read(unique<api.stream>.s) -> int {
+    return api.stream_read(s)
+}
+var input = api.stream_open(42)
+var task = thread.spawn(read, move(input))
+console.print(task.join())
+var other = api.stream_open(3)
+console.print(api.stream_close(other))""", "42\n7")
+    program("""func.add(int.v) -> int {
+    console.print("callback")
+    return v + 1
+}
+worker func.call() -> int { return api.apply(add, 41) }
+var task = thread.spawn(call)
+console.print(task.join())""", "callback\n42")
+    program("""global int.x = 1
+func.bad(int.v) -> int { return x }
+worker func.call() -> int { return api.apply(bad, 41) }""", check=True, error="worker cannot access")
+    program("""worker func.acquire(int.n) -> unique<api.stream> {
+    var resource = api.stream_open(n)
+    return move(resource)
+}
+var t = thread.spawn(acquire, 42)
+var result = t.join()
+console.print(api.stream_read(result))
+console.print(api.stream_close(result))
+if true {
+    var abandoned = thread.spawn(acquire, 2)
+}
+var u = thread.spawn(acquire, 7)
+var next = u.join()
+console.print(api.stream_read(next))""", "42\n7\n7")
+    program("""worker func.produce(Channel<unique<api.stream>>.queue) -> int {
+    var resource = api.stream_open(42)
+    queue.send(move(resource))
+    return 7
+}
+Channel<unique<api.stream>>.queue = thread.channel(1)
+var worker = thread.spawn(produce, queue)
+var value = queue.recv()
+console.print(api.stream_read(value))
+console.print(api.stream_close(value))
+console.print(worker.join())""", "42\n7\n7")
+    program("""worker func.fail() -> unique<api.stream> {
+    var resource = api.stream_open(42)
+    defer { throw -> "cleanup failed" }
+    return move(resource)
+}
+try {
+    var t = thread.spawn(fail)
+    var resource = t.join()
+} catch err {
+    console.print(err)
+}
+var reused = api.stream_open(7)
+console.print(api.stream_read(reused))""", "cleanup failed\n7")
+    program("""worker func.recover() -> unique<api.stream> {
+    try {
+        var before = api.stream_open(42)
+        defer { throw -> "discard result" }
+        return move(before)
+    } catch error {
+        console.print(error)
+    }
+    var after = api.stream_open(9)
+    return move(after)
+}
+var t = thread.spawn(recover)
+var answer = t.join()
+console.print(api.stream_read(answer))""", "discard result\n9")
+    program("""Channel<unique<api.stream>>.queue = thread.channel(1)
+queue.close()
+var resource = api.stream_open(1)
+console.print(queue.try_send(move(resource)))
+var next = api.stream_open(2)
+console.print(api.stream_read(next))""", "false\n2")
+    program("""worker func.acquire() -> unique<api.stream> {
+    return api.stream_open(42)
+}
+var t = thread.spawn(acquire)
+var value = t.join()
+Channel<unique<api.stream>>.queue = thread.channel(1)
+queue.send(move(value))
+value = queue.recv()
+console.print(api.stream_read(value))
+console.print(api.stream_close(value))
+queue.send(api.stream_open(7))
+value = queue.recv()
+console.print(api.stream_read(value))""", "42\n7\n7")
+    if not options.boehm:
+        program("""if true {
+    Channel<unique<api.stream>>.abandoned = thread.channel(1)
+    var resource = api.stream_open(1)
+    abandoned.send(move(resource))
+}
+str.temp = ""
+for i in 0..8 { temp = "collect " + str(i) }
+var after = api.stream_open(42)
+console.print(api.stream_read(after))""", "42")
+    project = previous
     replica = work / "replica"
     replica.mkdir()
     other = replica / "probe"

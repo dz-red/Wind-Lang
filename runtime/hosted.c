@@ -25,10 +25,52 @@
 #include <time.h>
 #ifndef _WIN32
 #include <sys/types.h>
+#ifdef WIND_THREADS
+#include <poll.h>
+#include <fcntl.h>
+#endif
 #include <unistd.h>
 #else
 #include <windows.h>
 #include <io.h>
+#endif
+
+#ifdef WIND_THREADS
+#include "hosted_thread.h"
+#include "hosted_sync.h"
+static WindLock input_lock = WIND_LOCK_INIT;
+static void input_unlock(void *lock) { wind_unlock(lock); }
+#ifdef _WIN32
+#define HOSTED_FILE_IO(operation) ({ wind_thread_begin_io(); __auto_type result = WIND_BLOCKING(operation); \
+                                     wind_thread_end_io(); result; })
+#else
+#define HOSTED_FILE_IO(operation) WIND_BLOCKING(operation)
+#endif
+
+static int input_char(void) {
+    wind_thread_check_stop();
+#ifdef _WIN32
+    wind_thread_begin_io();
+    int result = WIND_BLOCKING(fgetc(stdin));
+    wind_thread_end_io();
+    wind_thread_check_stop();
+    return result;
+#else
+    for (;;) {
+        int available = wind_thread_poll(STDIN_FILENO, POLLIN, -1);
+        if (available < 0 && errno == EINTR) continue;
+        if (available < 0) _wt_throw("console.input: poll failed");
+        if (!available) continue;
+        unsigned char ch;
+        ssize_t got = WIND_BLOCKING(read(STDIN_FILENO, &ch, 1));
+        if (got < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (got < 0) _wt_throw("console.input: read failed");
+        return got ? ch : EOF;
+    }
+#endif
+}
+#else
+#define HOSTED_FILE_IO(operation) (operation)
 #endif
 
 #ifdef _WIN32
@@ -40,22 +82,31 @@ void _wc_console_init(void) {
 void _wc_output(int error, const char *format, ...) {
     va_list args;
     va_start(args, format);
-    int written = vfprintf(error ? stderr : stdout, format, args);
+    int written = WIND_BLOCKING(vfprintf(error ? stderr : stdout, format, args));
     va_end(args);
     if (written < 0) _wt_throw(error ? "console.error: write failed" : "console: write failed");
 }
 
 void _wc_flush(void) {
-    if (fflush(stdout)) _wt_throw("console.flush: write failed");
+    if (WIND_BLOCKING(fflush(stdout))) _wt_throw("console.flush: write failed");
 }
 
 char *_wc_input(const char *prompt) {
+#ifdef WIND_THREADS
+    wind_thread_check_stop();
+    while (!wind_try_lock(&input_lock)) wind_thread_sleep_ms(2);
+    WIND_CLEANUP(input_guard, input_unlock, &input_lock);
+#endif
     if (prompt) _wc_output(0, "%s", prompt);
     _wc_flush();
     WindTextBuffer line = {0};
     int invalid = 0;
     for (;;) {
+#ifdef WIND_THREADS
+        int ch = input_char();
+#else
         int ch = fgetc(stdin);
+#endif
         if (ch == EOF) {
             if (ferror(stdin)) {
                 int interrupted = errno == EINTR;
@@ -193,7 +244,7 @@ double _wtime_clock(void) {
     return ns == WIND_CLOCK_UNAVAILABLE ? 0 : (double)ns / WIND_NS_PER_SECOND;
 }
 
-void _wtime_sleep(double seconds) {
+static void sleep_interval(double seconds) {
 #ifdef _WIN32
     if (!isfinite(seconds) || seconds < 0 || seconds > 2147483647.0) return;
     while (seconds >= 86400.0) {
@@ -209,19 +260,59 @@ void _wtime_sleep(double seconds) {
 #endif
 }
 
-static void release_file(void *file) { WIND_MC_CLOSE("file", file); fclose(file); }
+void _wtime_sleep(double seconds) {
+#ifdef WIND_THREADS
+    if (!isfinite(seconds) || seconds < 0 || seconds > 2147483647.0) return;
+    if (wind_thread_id() == 1) {
+        WIND_BLOCKING((sleep_interval(seconds), 0));
+        return;
+    }
+    while (seconds > 86400.0) {
+        wind_thread_sleep_ms(86400000);
+        seconds -= 86400.0;
+    }
+    wind_thread_sleep_ms((unsigned)ceil(seconds * 1000.0));
+#else
+    sleep_interval(seconds);
+#endif
+}
+
+static void release_file(void *file) { WIND_MC_CLOSE("file", file); WIND_BLOCKING(fclose(file)); }
 
 static int finish_file(WindCleanup *guard, FILE *file) {
     wind_cleanup_disarm(guard);
     WIND_MC_CLOSE("file", file);
-    return fclose(file);
+    return WIND_BLOCKING(fclose(file));
+}
+
+static FILE *open_file(const char *path, const char *mode) {
+#if defined(WIND_THREADS) && !defined(_WIN32)
+    int flags = mode[0] == 'r' ? O_RDONLY : O_CREAT | O_WRONLY |
+                                  (mode[0] == 'a' ? O_APPEND : O_TRUNC);
+    int fd = WIND_BLOCKING(open(path, flags | O_NONBLOCK | O_CLOEXEC, 0666));
+    if (fd < 0) return NULL;
+    FILE *file = fdopen(fd, mode);
+    if (!file) close(fd);
+    return file;
+#else
+    return HOSTED_FILE_IO(wind_fopen(path, mode));
+#endif
 }
 
 char *_wf_read(const char *path) {
-    FILE *f = wind_fopen(path, "rb");
+#ifdef WIND_THREADS
+    wind_thread_check_stop();
+#endif
+    FILE *f = open_file(path, "rb");
+#ifdef WIND_THREADS
+    if (!f) wind_thread_check_stop();
+#endif
     if (!f) _wt_throw("file.read: cannot open file");
     WIND_MC_OPEN("file", f);
     WIND_CLEANUP(guard, release_file, f);
+#ifdef WIND_THREADS
+    wind_thread_check_stop();
+#endif
 #ifdef _WIN32
     int64_t size = _fseeki64(f, 0, SEEK_END) == 0 ? _ftelli64(f) : -1;
     if (size < 0 || _fseeki64(f, 0, SEEK_SET) != 0)
@@ -232,19 +323,28 @@ char *_wf_read(const char *path) {
         _wt_throw("file.read: cannot determine file size");
     if ((uintmax_t)size >= SIZE_MAX) _wt_fatal("file.read: file is too large");
     char *buf = wind_str_alloc((size_t)size + 1);
-    buf[fread(buf, 1, (size_t)size, f)] = 0;
+    buf[HOSTED_FILE_IO(fread(buf, 1, (size_t)size, f))] = 0;
+#ifdef WIND_THREADS
+    wind_thread_check_stop();
+#endif
     int read_error = ferror(f);
     if (finish_file(&guard, f) != 0 || read_error) _wt_throw("file.read: cannot read file");
     return buf;
 }
 
 static void write_file(const char *path, const char *text, const char *mode, const char *operation) {
-    FILE *f = wind_fopen(path, mode);
+#ifdef WIND_THREADS
+    wind_thread_check_stop();
+#endif
+    FILE *f = open_file(path, mode);
     const char *failure = operation[0] == 'w' ? "file.write: cannot write file" : "file.append: cannot write file";
     if (!f) _wt_throw(failure);
     WIND_MC_OPEN("file", f);
     WIND_CLEANUP(guard, release_file, f);
-    int write_error = text && fputs(text, f) == EOF;
+    int write_error = text && HOSTED_FILE_IO(fputs(text, f)) == EOF;
+#ifdef WIND_THREADS
+    wind_thread_check_stop();
+#endif
     if (finish_file(&guard, f) != 0 || write_error) _wt_throw(failure);
 }
 

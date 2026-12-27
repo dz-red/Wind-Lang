@@ -4,22 +4,25 @@
 #include "hosted_control.h"
 #include "hosted_alloc.h"
 #include "memcheck.h"
+#ifdef WIND_THREADS
+#include "hosted_thread.h"
+#endif
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #ifndef WIND_USE_BOEHM
 #include "strings_gc.h"
-static WindStrState saved_roots[32];
+static _Thread_local WindStrState saved_roots[32];
 #endif
 
-jmp_buf _wt_jb[32];
-int _wt_depth;
-const char *_wt_msg = "";
+_Thread_local jmp_buf _wt_jb[32];
+_Thread_local int _wt_depth;
+_Thread_local const char *_wt_msg = "";
 _Thread_local int _wind_cb_floor = -1;
-static WindCleanup *active_cleanup;
-static WindCleanup *saved_cleanup[32];
+static _Thread_local WindCleanup *active_cleanup;
+static _Thread_local WindCleanup *saved_cleanup[32];
 #if WIND_MEMCHECK >= 3
-static const WindMcSite *saved_sites[32];
+static _Thread_local const WindMcSite *saved_sites[32];
 #endif
 
 typedef struct WindExceptionNote {
@@ -27,13 +30,12 @@ typedef struct WindExceptionNote {
     const char *message;
 } WindExceptionNote;
 
-typedef struct {
-    const char *message;
-    WindExceptionNote *first, *last;
-} WindException;
+typedef WindFailure WindException;
 
-static WindException *unwinding;
-static WindException arrived;
+static _Thread_local WindException *unwinding;
+static _Thread_local WindException arrived;
+
+int wind_unwinding(void) { return unwinding != NULL; }
 
 #ifndef WIND_USE_BOEHM
 static void trace_exception(const volatile void *data, size_t count, WindGcVisit visit, void *ctx) {
@@ -69,6 +71,16 @@ void wind_cleanup_leave(WindCleanup *guard) {
 }
 
 void wind_cleanup_unwind(WindCleanup *target) {
+#ifdef WIND_THREADS
+    if (unwinding) {
+        for (WindCleanup *c = active_cleanup; c && c != target; c = c->prev) {
+            if (c->action == wind_task_cleanup) {
+                WindTask *task = *(WindTask *volatile *)c->context;
+                if (task) wind_task_stop(task);
+            }
+        }
+    }
+#endif
     while (active_cleanup != target) {
         if (!active_cleanup) _wt_fatal("invalid cleanup checkpoint");
         wind_cleanup_leave(active_cleanup);
@@ -172,6 +184,24 @@ static void append_error(WindException *pending, WindException error) {
     else pending->first = note;
     pending->last = error.last ? error.last : note;
 }
+
+#ifdef WIND_THREADS
+void wind_task_invoke(void (*body)(void *), void *packet, WindFailure *failure) {
+    _wt_frame frame = _wt_enter();
+    if (setjmp(_wt_jb[frame.index]) == 0) {
+        body(packet);
+        _wt_leave(&frame);
+    } else {
+        *failure = arrived;
+        _wt_caught();
+    }
+}
+
+void wind_task_raise(WindFailure failure) {
+    if (unwinding) append_error(unwinding, failure);
+    else deliver_exception(failure);
+}
+#endif
 
 void wind_defer_push(volatile WindDeferStack *stack, volatile WindDeferAction *action) {
     action->previous = stack->head;

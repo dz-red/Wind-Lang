@@ -47,7 +47,7 @@ TypeId hosted_type_id(HostedTypes *types, VType v) {
 
 VType hosted_type_view(const HostedTypes *types, TypeId id) {
     const WindTypeShape *shape = wind_type_shape(types->table, id);
-    if (!shape || shape->declaration) return vt_scalar(id);
+    if (!shape || shape->declaration || shape->kind == WIND_TYPE_SHARED) return vt_scalar(id);
     if (shape->kind == WIND_TYPE_ARRAY) return (VType){CK_ARRAY, shape->element, WT_UNKNOWN};
     return (VType){shape->kind == WIND_TYPE_LIST ? CK_LIST : CK_DICT, shape->element, shape->key};
 }
@@ -73,6 +73,19 @@ const char *hosted_type_name(const HostedTypes *types, WType type) {
     const WindStruct *s = wind_nominal_by_id(types->program, type);
     if (s) return s->name;
     if (type == WT_NULL) return "null";
+    if (type == WT_THREAD) return "Thread";
+    if (wind_shared_type(type)) return wind_builtin_type_name(type);
+    const WindTypeShape *shape = wind_type_shape(types->table, type);
+    if (shape && shape->kind == WIND_TYPE_SHARED) {
+        static _Thread_local char names[8][128];
+        static _Thread_local unsigned index;
+        char *name = names[index++ % (sizeof names / sizeof *names)];
+        const char *kind = shape->key == WT_ATOMIC_INT ? "Atomic" : shape->key == WT_MUTEX_INT ? "Mutex" : "Channel";
+        const char *ownership = shape->length == WIND_UNIQUE ? "unique<" : shape->length == WIND_FROZEN ? "frozen<" : "";
+        snprintf(name, sizeof names[0], "%s<%s%.96s%s>", kind, ownership,
+                 hosted_type_name(types, shape->element), *ownership ? ">" : "");
+        return name;
+    }
     if (type >= WT_C_RESOURCE_BASE && type < (WType)(WT_C_RESOURCE_BASE + types->nresources))
         return wind_c_resource_name(types->resources[type - WT_C_RESOURCE_BASE]);
     const WindCRecord *record = hosted_record_type(types, type);
@@ -123,6 +136,11 @@ WType hosted_native_return_type(const char *name) {
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
         if (!strcmp(names[i], name)) return WT_FRAC;
     return WT_UNKNOWN;
+}
+
+const WindCResource *hosted_resource_type(const HostedTypes *types, TypeId type) {
+    return type >= WT_C_RESOURCE_BASE && (int)type - WT_C_RESOURCE_BASE < types->nresources ?
+        types->resources[type - WT_C_RESOURCE_BASE] : NULL;
 }
 
 WType hosted_c_value_type(const HostedTypeQuery *q, TokenKind kind, const WindCRecord *record,
@@ -436,6 +454,11 @@ int hosted_resolve_member_call(const HostedTypeQuery *q, const Expr *call, const
 static WType identifier_call_type(const HostedTypeQuery *q, const Expr *call, const char *name) {
     const HostedTypes *types = q->types;
     if (hosted_names_symbol(types->names, name)) return type_error(q, "a variable cannot be called as a function");
+    if (call->as.call.nargs == 1 && (!strcmp(name, "move") || !strcmp(name, "freeze"))) {
+        const Stmt *existing = NULL;
+        if (!hosted_resolve_call(q, call, name, &existing)) return WT_ERROR;
+        if (!existing) return hosted_expr_type(q, call->as.call.args[0], WT_UNKNOWN);
+    }
     WType conversion = hosted_scalar_conversion(name);
     if (conversion != WT_UNKNOWN) return conversion;
     if (!strcmp(name, "len")) return WT_INT;
@@ -463,6 +486,17 @@ static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
     const char *method = callee->as.dot.field;
     if (receiver->kind == EX_IDENT) {
         const char *name = receiver->as.ident;
+        const HostedSymbol *symbol = hosted_names_local(q->types->names, name);
+        const WindTypeShape *shape = symbol ? wind_type_shape(q->types->table, symbol->value.elem) : NULL;
+        int typed = shape && shape->kind == WIND_TYPE_SHARED;
+        const StdlibFunction *shared = symbol ? shared_method(typed ? shape->key : symbol->value.elem, method) : NULL;
+        if (shared && typed && shared->result == WT_INT) return shape->element;
+        if (shared) return shared->result;
+        if (symbol && symbol->decl && symbol->decl->task_worker) {
+            if (!strcmp(method, "join")) return symbol->decl->task_worker->as.func.result_type;
+            if (!strcmp(method, "is_finished")) return WT_BOOL;
+            if (!strcmp(method, "request_stop")) return WT_VOID;
+        }
         const StdlibFunction *standard = stdlib_function(name, method);
         if (standard) {
             HostedReceiver resolved = hosted_resolve_receiver(q->types->names, q->types->program, name);
@@ -509,6 +543,7 @@ static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
 
 WType hosted_expr_type(const HostedTypeQuery *q, const Expr *expr, WType expected) {
     if (!expr) return WT_UNKNOWN;
+    if (expr->sync_type < 0 && !expr->call_plan.receiver) return expr->sync_type;
     if (expr->sem_checked) return expr->resolved_type;
     TypeId literal_type;
     int64_t ignored;

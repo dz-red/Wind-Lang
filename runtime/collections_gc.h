@@ -45,6 +45,7 @@ void _wl_set_str(_wl *l, int i, char *v);
 int _wl_len(const _wl *l);
 void _wl_pop(_wl *l);
 
+_wd *_wd_clone(const _wd *source);
 _wd *_wd_new(int string_keys, int string_values);
 uint64_t _wd_packf(double value);
 double _wd_unpackf(uint64_t value);

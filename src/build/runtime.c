@@ -94,10 +94,10 @@ static int stage_archive(WindHostedRuntime *runtime, const char *archive, DWORD 
 }
 
 int wind_hosted_runtime_open(WindHostedRuntime *runtime, const char *sources,
-                             const char *cc, int wgc, int memcheck) {
+                             const char *cc, int wgc, int memcheck, int threaded) {
     if (memcheck < 0 || memcheck > 3 || (!wgc && memcheck)) return 0;
     DWORD size;
-    const char *archive = resource(wgc ? UCRT_WGC + memcheck : UCRT_BOEHM, &size);
+    const char *archive = resource((threaded ? 10 : 0) + (wgc ? UCRT_WGC + memcheck : UCRT_BOEHM), &size);
     if (!archive || !sources_match(sources) || !wind_ucrt_compiler(cc)) return 0;
     if (!wind_scratch_dir(runtime->directory)) {
         runtime->directory[0] = 0;
@@ -118,8 +118,8 @@ void wind_hosted_runtime_close(WindHostedRuntime *runtime) {
 }
 #else
 int wind_hosted_runtime_open(WindHostedRuntime *runtime, const char *sources,
-                             const char *cc, int wgc, int memcheck) {
-    (void)runtime; (void)sources; (void)cc; (void)wgc; (void)memcheck;
+                             const char *cc, int wgc, int memcheck, int threaded) {
+    (void)runtime; (void)sources; (void)cc; (void)wgc; (void)memcheck; (void)threaded;
     return 0;
 }
 

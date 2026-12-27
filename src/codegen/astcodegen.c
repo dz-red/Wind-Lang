@@ -81,7 +81,7 @@ static VType coll_vtype(const Expr *coll) {
 static int reference(TypeId t) { return wind_is_reference(cg_program, t); }
 
 static const char *ctype(WType t) {
-    if (t == WT_NULL || reference(t)) return "void *";
+    if (t == WT_NULL || reference(t) || wind_is_shared(&cg_program->type_table, t)) return "void *";
     const WindStruct *s = hosted_structure(cg_types, t);
     if (s) return s->c_name;
     if (hosted_type_view(cg_types, t).ck == CK_LIST) return "_wl*";
@@ -97,6 +97,7 @@ static const char *ctype(WType t) {
         case WT_FRAC: return "double";
         case WT_STR:  return "char*";
         case WT_JSON: return "_wj*";
+        case WT_THREAD: return "WindTask *";
         case WT_VOID: return "void";
         default: cg_fail("unknown type in codegen"); return "?";
     }
@@ -269,6 +270,86 @@ static HostedFfiEmitter ffi_emitter(void) {
 
 static const HostedOperandEmitter operands = {emit_expr, ctype};
 
+static void emit_shared_call(FILE *o, const Expr *e) {
+    const WindTypeShape *shape = wind_type_shape(&cg_program->type_table, e->sync_type);
+    const char *name = e->as.call.callee->as.dot.field;
+    TypeId type = shape->element;
+    const WindTypeShape *payload = wind_type_shape(&cg_program->type_table, type);
+    int ref = type == WT_STR || reference(type) ||
+              (payload && (payload->kind == WIND_TYPE_LIST || payload->kind == WIND_TYPE_DICT));
+    const char *member = type == WT_STR ? "s" : ref ? "p" : type == WT_FRAC ? "d" :
+                         type == WT_U32 ? "u" : type == WT_U8 ? "byte" : "i";
+    int constructor = !e->call_plan.receiver;
+    if (type >= WT_C_RESOURCE_BASE) {
+        fputs("({ ", o);
+        if (constructor) {
+            fputs("int capacity = ", o);
+            emit_expr(o, e->as.call.args[0]);
+            fprintf(o, "; wind_resource_channel(capacity, wind$drop_id%d); })", (int)type);
+            return;
+        }
+        fputs("void *channel = ", o);
+        emit_expr(o, e->call_plan.receiver);
+        fputs("; ", o);
+        if (g_gc_strings) fputs("WIND_ROOT(&channel, resource_channel, 1, wind_ref_trace_slots); ", o);
+        if (!strcmp(name, "send") || !strcmp(name, "try_send")) {
+            int attempt = !strcmp(name, "try_send");
+            fputs("WindFfiHandle value = ", o);
+            emit_expr(o, e->as.call.args[0]);
+            fprintf(o, "; WIND_CLEANUP(drop, wind$drop%d, &value); wind_ffi_escrow(value, %d); ", (int)type, (int)type);
+            if (attempt)
+                fputs("int sent = wind_value_try_send(channel, (WindValue){.bits=value.id}); if (sent) value.id=0; sent;", o);
+            else fputs("wind_value_send(channel, (WindValue){.bits=value.id}); value.id=0; (void)0;", o);
+        } else if (!strcmp(name, "recv")) {
+            fprintf(o, "WindFfiHandle value={wind_value_recv(channel).bits}; wind_ffi_accept(value, %d); value;", (int)type);
+        } else if (!strcmp(name, "try_recv")) {
+            fputs("__auto_type dest = &(", o);
+            emit_place(o, e->as.call.args[0]);
+            fprintf(o, "); WindFfiHandle value={0}; int received=wind_value_try_recv(channel, &value.id, sizeof value.id); "
+                       "if (received) { wind_ffi_accept(value, %d); wind$drop%d((void *)dest); *dest=value; } received;",
+                    (int)type, (int)type);
+        } else fputs("wind_channel_close(channel);", o);
+        fputs(" })", o);
+        return;
+    }
+    int unpack = !constructor && (!strcmp(name, "load") || !strcmp(name, "exchange") || !strcmp(name, "recv"));
+    int destination = !strcmp(name, "try_recv");
+    int capacity = constructor && shape->key == WT_CHANNEL_INT;
+    if (g_gc_strings && ref && unpack) fputs("WIND_STR_KEEP(", o);
+    fputs("({ ", o);
+    if (!constructor) {
+        fputs("void *wind$shared = ", o);
+        emit_expr(o, e->call_plan.receiver);
+        fputs("; ", o);
+        if (g_gc_strings) fputs("WIND_ROOT(&wind$shared, shared, 1, wind_ref_trace_slots); ", o);
+    }
+    for (int i = 0; i < e->as.call.nargs; ++i) {
+        if (destination) {
+            fputs("__auto_type wind$dest = &(", o);
+            emit_place(o, e->as.call.args[i]);
+            fputs("); ", o);
+        } else {
+            if (capacity) fputs("int wind$arg0 = ", o);
+            else fprintf(o, "WindValue wind$arg%d = {.bits=0}; wind$arg%d.%s = ", i, i, member);
+            emit_expr(o, e->as.call.args[i]);
+            fputs("; ", o);
+            if (g_gc_strings && ref && !capacity)
+                fprintf(o, "WIND_ROOT(&wind$arg%d.p, payload%d, 1, wind_ref_trace_slots); ", i, i);
+        }
+    }
+    if (!strcmp(name, "close")) fputs("wind_channel_close(", o);
+    else fprintf(o, "wind_value_%s(", name);
+    if (!constructor) fputs("wind$shared", o);
+    if (destination) fputs(", wind$dest, sizeof *wind$dest", o);
+    else for (int i = 0; i < e->as.call.nargs; i++)
+        fprintf(o, "%swind$arg%d", !constructor || i ? ", " : "", i);
+    if (constructor && shape->key != WT_ATOMIC_INT) fprintf(o, ", %d", ref);
+    fputc(')', o);
+    if (unpack) fprintf(o, ".%s", member);
+    fputs("; })", o);
+    if (g_gc_strings && ref && unpack) fputc(')', o);
+}
+
 static void emit_raw_expr(FILE *o, const Expr *e) {
     if (e->null_literal) { fputs("((void *)0)", o); return; }
     if (e->scalar.constant) {
@@ -381,6 +462,57 @@ static void emit_raw_expr(FILE *o, const Expr *e) {
             break;
         }
         case EX_CALL: {
+            if (e->sync_type < 0) { emit_shared_call(o, e); break; }
+            if (e->move || e->freeze) {
+                const Expr *arg = e->as.call.args[0];
+                if (e->move && arg->resolved_type >= WT_C_RESOURCE_BASE) {
+                    fprintf(o, "({ WindFfiHandle h = wind$local%u; wind$local%u.id = 0; h; })", arg->symbol, arg->symbol);
+                } else if (e->move && hosted_structure(cg_types, arg->resolved_type)) {
+                    if (g_gc_strings) fprintf(o, "wind$keep%d(", -1-(int)arg->resolved_type);
+                    const char *type = ctype(arg->resolved_type);
+                    fprintf(o, "({ %s moved=wind$local%u; wind$local%u=(%s){0}; moved; })",
+                            type, arg->symbol, arg->symbol, type);
+                    if (g_gc_strings) fputc(')', o);
+                } else if (e->move) {
+                    if (g_gc_strings) fputs("WIND_STR_KEEP(", o);
+                    fprintf(o, "({ void *wind$moved = wind$local%u; wind$local%u = NULL; wind$moved; })",
+                            arg->symbol, arg->symbol);
+                    if (g_gc_strings) fputc(')', o);
+                } else if (arg->move || arg->ownership == WIND_FROZEN) {
+                    emit_expr(o, arg);
+                } else {
+                    const WindTypeShape *shape = wind_type_shape(&cg_program->type_table, arg->resolved_type);
+                    if (hosted_structure(cg_types, arg->resolved_type)) {
+                        fputs("({ __auto_type copy = ", o);
+                        emit_expr(o, arg);
+                        fprintf(o, "; wind_snapshot_inline(&copy, wind$edges%d); copy; })", -1-(int)arg->resolved_type);
+                        break;
+                    }
+                    if (shape && shape->kind == WIND_TYPE_LIST) fputs("wind_snapshot(", o);
+                    else if (shape && shape->kind == WIND_TYPE_DICT) fputs("wind_snapshot(", o);
+                    else fputs("wind$snapshot(", o);
+                    emit_expr(o, arg);
+                    if (shape && shape->kind == WIND_TYPE_LIST)
+                        fprintf(o, ", wind_clone_list, wind$list_edges%d", -1 - (int)arg->resolved_type);
+                    if (shape && shape->kind == WIND_TYPE_DICT) fputs(", wind_clone_dict, NULL", o);
+                    fputc(')', o);
+                }
+                break;
+            }
+            if (e->task_worker) {
+                unsigned id = e->call_plan.receiver->symbol;
+                if (strcmp(e->call_plan.runtime, "wind_task_join"))
+                    fprintf(o, "%s(wind$local%u)", e->call_plan.runtime, id);
+                else if (e->resolved_type >= WT_C_RESOURCE_BASE) {
+                    unsigned symbol = e->task_worker->symbol;
+                    fprintf(o, "({ wind$packet%u *p = wind_task_join(wind$local%u); WindFfiHandle result = p->result; "
+                               "wind_ffi_accept(result, %d); p->result.id = 0; result; })", symbol, id, (int)e->resolved_type);
+                } else if (e->resolved_type == WT_VOID)
+                    fprintf(o, "(void)wind_task_join(wind$local%u)", id);
+                else
+                    fprintf(o, "((wind$packet%u *)wind_task_join(wind$local%u))->result", e->task_worker->symbol, id);
+                break;
+            }
             if (e->call_plan.form == WIND_CALL_OBJECT_NEW || e->call_plan.form == WIND_CALL_OBJECT ||
                 e->call_plan.form == WIND_CALL_SUPER || e->call_plan.form == WIND_CALL_DISPATCH) {
                 TypeId t = e->resolved_type;
@@ -467,7 +599,7 @@ static void emit_raw_expr(FILE *o, const Expr *e) {
                  break;
              }
              WType user_ret = func->as.func.result_type;
-              int keep = g_gc_strings && (user_ret == WT_STR || user_ret == WT_JSON || reference(user_ret) || e->resolved_view.ck != CK_SCALAR);
+              int keep = g_gc_strings && (user_ret == WT_STR || user_ret == WT_JSON || reference(user_ret) || wind_is_shared(&cg_program->type_table, user_ret) || e->resolved_view.ck != CK_SCALAR);
              int keep_struct = g_gc_strings && hosted_structure(cg_types, user_ret);
              if (keep) fputs("WIND_STR_KEEP(", o);
              if (keep_struct) fprintf(o, "wind$keep%d(", -1 - (int)user_ret);
@@ -673,7 +805,7 @@ static void emit_gc_json_root(FILE *o, const char *name, int ind) {
 
 static void emit_gc_collection_root(FILE *o, const char *name, VType type, int ind) {
     if (!g_gc_strings) return;
-    if (type.ck == CK_SCALAR && reference(type.elem)) {
+    if (type.ck == CK_SCALAR && (reference(type.elem) || wind_is_shared(&cg_program->type_table, type.elem))) {
         emit_gc_slot(o, name, "wind_ref_trace_slots", ind);
         return;
     }
@@ -783,7 +915,7 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
     VType v = s->as.decl.view;
     char name[32];
     snprintf(name, sizeof name, "wind$local%u", s->symbol);
-    if (wind_escape_on_stack(&cg_escape, s)) {
+    if (!s->as.decl.dtype.base.ownership && wind_escape_on_stack(&cg_escape, s)) {
         const WindStruct *object = wind_nominal_by_id(cg_program, v.elem);
         const Expr *init = s->as.decl.init;
         while (init->kind == EX_GROUP) init = init->as.group.inner;
@@ -861,6 +993,8 @@ static void emit_local_decl(FILE *o, const Stmt *s, int ind) {
     if (s->as.decl.init) fprintf(o, "_wind$init%d", temporary);
     else fputs(t == WT_STR ? "\"\"" : hosted_structure(cg_types, t) ? "{0}" : "0", o);
     fputs(";\n", o);
+    if (t >= WT_C_RESOURCE_BASE && s->as.decl.dtype.base.ownership == WIND_UNIQUE)
+        fprintf(o, "WIND_CLEANUP(wind$resource%u, wind$drop%d, (void *)&%s);\n", s->symbol, (int)t, name);
     if (g_gc_strings) {
         if (t == WT_STR && wind_liveness_needs_root(&cg_live, s->symbol)) emit_gc_root(o, name, ind);
         if (t == WT_JSON) emit_gc_json_root(o, name, ind);
@@ -888,6 +1022,12 @@ static const char *assignop_c(TokenKind op) {
     }
 }
 
+static TypeId resource_return_type;
+static void discard_failed_return(FILE *o) {
+    if (resource_return_type >= WT_C_RESOURCE_BASE)
+        fprintf(o, "wind$drop%d((void *)&wind$return_value);\n", (int)resource_return_type);
+}
+
 static void emit_wgc_try(FILE *o, const Stmt *s, int ind) {
     indent(o, ind); fputs("{\n", o);
     indent(o, ind + 1); fputs("_wt_frame _wt_local __attribute__((cleanup(_wt_leave))) = _wt_enter();\n", o);
@@ -898,19 +1038,57 @@ static void emit_wgc_try(FILE *o, const Stmt *s, int ind) {
         char name[32];
         snprintf(name, sizeof name, "wind$local%u", s->symbol);
         indent(o, ind + 2); fprintf(o, "char *volatile %s = (char *)_wt_msg;\n", name);
-        if (wind_liveness_needs_root(&cg_live, s->symbol)) emit_gc_root(o, name, ind + 2);
+        if (resource_return_type >= WT_C_RESOURCE_BASE || wind_liveness_needs_root(&cg_live, s->symbol)) emit_gc_root(o, name, ind + 2);
         emit_extended_local(o, s->symbol, ind + 2);
     }
     indent(o, ind + 2); fputs("_wt_caught();\n", o);
+    discard_failed_return(o);
     emit_gc_checkpoint(o, ind + 2);
     emit_block_body(o, &s->as.tryc.catch_b, ind + 2);
     indent(o, ind + 1); fputs("}\n", o);
     indent(o, ind); fputs("}\n", o);
 }
 
+static void emit_spawn(FILE *o, const Stmt *s, int ind) {
+    const Stmt *worker = s->task_worker;
+    unsigned id = s->symbol, target = worker->symbol;
+    indent(o, ind);
+    fprintf(o, "WindTask *volatile wind$local%u = NULL;\n", id);
+    if (g_gc_strings) {
+        fprintf(o, "WIND_ROOT(&wind$local%u, task%u, 1, wind_task_trace);\n", id, id);
+        fputs("{ WindStrTemps wind$args __attribute__((cleanup(wind_str_temps_leave))); wind_str_temps_enter(&wind$args);\n", o);
+    } else fputs("{\n", o);
+    fprintf(o, "wind$packet%u *packet = wind_str_alloc_traced(sizeof *packet, wind$packet_trace%u);\n", target, target);
+    fputs("memset(packet, 0, sizeof *packet);\n", o);
+    for (int i = 0; i < worker->as.func.nparams; i++) {
+        TypeId type = worker->as.func.params[i].resolved;
+        if (type >= WT_C_RESOURCE_BASE)
+            fprintf(o, "WIND_CLEANUP(wind$pending%d, wind$drop%d, &packet->arg%d);\n", i, (int)type, i);
+        fprintf(o, "packet->arg%d = ", i);
+        emit_expr(o, s->as.decl.init->as.call.args[i + 1]);
+        fputs(";\n", o);
+    }
+    for (int i = 0; i < worker->as.func.nparams; ++i) {
+        TypeId type = worker->as.func.params[i].resolved;
+        if (type >= WT_C_RESOURCE_BASE) fprintf(o, "wind_ffi_escrow(packet->arg%d, %d);\n", i, (int)type);
+    }
+    if (worker->as.func.result_type >= WT_C_RESOURCE_BASE)
+        fprintf(o, "wind$local%u = wind_task_start_with_dispose(wind$worker%u, packet, wind$dispose%u);\n", id, target, target);
+    else fprintf(o, "wind$local%u = wind_task_start(wind$worker%u, packet);\n", id, target);
+    for (int i = worker->as.func.nparams; i-- > 0;)
+        if (worker->as.func.params[i].resolved >= WT_C_RESOURCE_BASE)
+            fprintf(o, "wind_cleanup_disarm(&wind$pending%d);\n", i);
+    fputs("}\n", o);
+    fprintf(o, "WIND_CLEANUP(wind$join%u, wind_task_cleanup, (void *)&wind$local%u);\n", id, id);
+}
+
 static void emit_stmt(FILE *o, const Stmt *s, int ind) {
     switch (s->kind) {
         case ST_VAR_DECL:
+            if (s->task_worker) {
+                emit_spawn(o, s, ind);
+                break;
+            }
             emit_local_decl(o, s, ind);
             if (!s->as.decl.is_global) emit_extended_local(o, s->symbol, ind);
             break;
@@ -921,6 +1099,13 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             TokenKind op = s->as.assign.op;
             WindStorePlan plan = s->as.assign.plan;
             WType target = plan.type;
+            if (target >= WT_C_RESOURCE_BASE && tgt->ownership == WIND_UNIQUE) {
+                fputs("{ WindFfiHandle replacement = ", o);
+                emit_full_expr(o, value);
+                fprintf(o, "; wind$drop%d((void *)&wind$local%u); wind$local%u = replacement; }\n",
+                        (int)target, tgt->symbol, tgt->symbol);
+                break;
+            }
             const Expr *slot = list_place(tgt);
             if (slot) {
                 indent(o, ind);
@@ -1011,6 +1196,23 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                 break;
             }
         }
+        case ST_LOCK: {
+            unsigned id = s->symbol;
+            fprintf(o, "{ void *volatile wind$mutex%u = ", id);
+            emit_expr(o, s->as.loopl.coll);
+            fputs(";\n", o);
+            if (g_gc_strings) fprintf(o, "WIND_ROOT(&wind$mutex%u, mutex%u, 1, wind_ref_trace_slots);\n", id, id);
+            const WindTypeShape *shape = wind_type_shape(&cg_program->type_table, s->as.loopl.coll->resolved_type);
+            TypeId type = shape ? shape->element : WT_INT;
+            fprintf(o, "%s volatile wind$local%u = 0; WindGuard wind$lock_guard%u = {wind$mutex%u, &wind$local%u, sizeof wind$local%u};\n",
+                    ctype(type), id, id, id, id, id);
+            if (g_gc_strings && (type == WT_STR || reference(type)))
+                fprintf(o, "WIND_ROOT(&wind$local%u, locked%u, 1, wind_ref_trace_slots);\n", id, id);
+            fprintf(o, "wind_mutex_enter(&wind$lock_guard%u); WIND_CLEANUP(wind$unlock%u, wind_mutex_leave, &wind$lock_guard%u);\n", id, id, id);
+            emit_flow_body(o, &s->as.loopl.body, ind + 1, id);
+            fputs("}\n", o);
+            break;
+        }
         case ST_IF: case ST_WHILE: case ST_REPEAT:
         case ST_FOR: {
             HostedFlow flow = {&g_rep_id, g_gc_strings, local_qualifier(),
@@ -1019,6 +1221,12 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
             break;
         }
         case ST_RETURN: {
+            if (cg_func && cg_func->as.func.result_type >= WT_C_RESOURCE_BASE) {
+                fprintf(o, "wind$drop%d((void *)&wind$return_value); wind$return_value = ", (int)cg_func->as.func.result_type);
+                emit_full_expr(o, s->as.ret.value);
+                fputs("; return wind$return_value;\n", o);
+                break;
+            }
             if (g_gc_strings && g_in_main) {
                 indent(o, ind); fputs("{ int _wind_status = ", o);
                 if (s->as.ret.value) emit_full_expr(o, s->as.ret.value);
@@ -1027,7 +1235,7 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                       "; wind_cleanup_unwind(NULL); wind_str_destroy(); return _wind_status; }\n", o);
                 break;
             }
-            if (g_gc_strings && cg_defer.plan.site_count && s->as.ret.value && cg_func) {
+            if (g_gc_strings && (cg_defer.plan.site_count || cg_program->threads) && s->as.ret.value && cg_func) {
                 indent(o, ind); fputs("wind$return_value = ", o);
                 emit_full_expr(o, s->as.ret.value);
                 fputs("; return wind$return_value;\n", o);
@@ -1059,6 +1267,7 @@ static void emit_stmt(FILE *o, const Stmt *s, int ind) {
                 emit_extended_local(o, s->symbol, ind + 2);
             }
             indent(o, ind + 2); fputs("_wt_caught();\n", o);
+    discard_failed_return(o);
             emit_block_body(o, &s->as.tryc.catch_b, ind + 2);
             indent(o, ind + 1); fputs("}\n", o);
             indent(o, ind); fputs("}\n", o);
@@ -1179,6 +1388,7 @@ static int stmt_needs_checkpoint(const Stmt *s) {
             for (int i = 0; i < s->as.iff.nclauses; i++)
                 if (needs_temps(s->as.iff.clauses[i].cond)) return 1;
             return 0;
+        case ST_LOCK: return 1;
         case ST_WHILE: return needs_temps(s->as.whilel.cond);
         case ST_REPEAT: return needs_temps(s->as.repeatl.count);
         case ST_FOR: return 1;
@@ -1250,21 +1460,28 @@ static void emit_func(FILE *o, const Stmt *s) {
     plan_body(&s->as.func.body, s);
     cg_defer.owner = s->symbol;
     wind_emit_defer_helpers(o, &cg_defer);
+    resource_return_type = s->as.func.result_type;
     emit_func_signature(o, s);
     fputs(" {\n", o);
+    if (s->as.func.result_type >= WT_C_RESOURCE_BASE)
+        fprintf(o, "volatile WindFfiHandle wind$return_value = {0}; WIND_CLEANUP(wind$return_guard, wind$return_drop%d, (void *)&wind$return_value);\n",
+                (int)s->as.func.result_type);
     if (s->as.func.object_receiver && g_gc_strings) emit_gc_slot(o, "wind$self", "wind_ref_trace_slots", 1);
     for (int i = 0; i < s->as.func.nparams; i++) {
         const Param *p = &s->as.func.params[i];
         WType t = p->resolved;
         char name[32];
         snprintf(name, sizeof name, "wind$local%u", p->symbol);
+        if (t >= WT_C_RESOURCE_BASE && p->type.ownership == WIND_UNIQUE)
+            fprintf(o, "WIND_CLEANUP(wind$resource%u, wind$drop%d, (void *)&%s);\n", p->symbol, (int)t, name);
         if (g_gc_strings && t == WT_STR && wind_liveness_needs_root(&cg_live, p->symbol))
             emit_gc_root(o, name, 1);
         if (g_gc_strings && t == WT_JSON) emit_gc_json_root(o, name, 1);
         emit_gc_collection_root(o, name, hosted_type_view(cg_types, t), 1);
     }
     emit_gc_checkpoint(o, 1);
-    if (g_gc_strings && cg_defer.plan.site_count && s->as.func.result_type != WT_VOID) {
+    if (g_gc_strings && (cg_defer.plan.site_count || cg_program->threads) && s->as.func.result_type != WT_VOID &&
+        s->as.func.result_type < WT_C_RESOURCE_BASE) {
         WType type = s->as.func.result_type;
         fprintf(o, "    %s volatile wind$return_value = {0};\n", ctype(type));
         if (type == WT_STR) emit_gc_root(o, "wind$return_value", 1);
@@ -1277,6 +1494,7 @@ static void emit_func(FILE *o, const Stmt *s) {
     wind_emit_defer_function_end(o, &cg_defer);
     g_volatile = 0;
     cg_func = NULL;
+    resource_return_type = WT_UNKNOWN;
     finish_body();
 }
 
@@ -1287,6 +1505,16 @@ static void emit_callbacks(FILE *out) {
 }
 
 static void emit_objects(FILE *out) {
+    if (cg_program->threads) {
+        for (int i = 0; i < cg_program->nstructures; i++) {
+            const WindStruct *s = &cg_program->structures[i];
+            if (s->kind == WIND_NOMINAL_INTERFACE) continue;
+            int id = -1 - (int)s->id;
+            fprintf(out, "static void wind$edges%d(WindSnapshot *, void *);\n", id);
+            if (s->kind == WIND_NOMINAL_CLASS && !s->abstract)
+                fprintf(out, "static void *wind$clone%d(const void *);\n", id);
+        }
+    }
     wind_emit_dispatch(out, cg_program, "_wind$function", 1);
     for (int i = 0; i < cg_program->nstructures; i++) {
         const WindStruct *s = &cg_program->structures[i];
@@ -1301,10 +1529,80 @@ static void emit_objects(FILE *out) {
         else fputs("GC_MALLOC(sizeof *p)", out);
         fputs("; if (!p) { fputs(\"Wind: cannot allocate object\\n\", stderr); exit(EXIT_FAILURE); } ", out);
         fprintf(out, "return wind$init%d(p); }\n", id);
+        if (cg_program->threads)
+            fprintf(out, "static void *wind$clone%d(const void *p) { return memcpy(wind$new%d(), p, sizeof(%s)); }\n",
+                    id, id, s->c_name);
+    }
+    for (int id = WT_C_RESOURCE_BASE; ; ++id) {
+        const WindCResource *resource = hosted_resource_type(cg_types, (TypeId)id);
+        if (!resource) break;
+        if (cg_program->threads)
+            fprintf(out, "static __attribute__((unused)) void wind$drop%d(void *slot) {\n"
+                         "    volatile WindFfiHandle *h = slot; if (!h->id) return;\n"
+                         "    wind_ffi_claim_for_drop(*h, %d);\n"
+                         "    void *ptr = wind_ffi_take(*h, %d, \"drop\");\n"
+                         "    WIND_NATIVE_VOID(0, (void)%s(ptr)); wind_ffi_retire(*h); h->id = 0;\n}\n"
+                         "static __attribute__((unused)) void wind$return_drop%d(void *slot) { if (wind_unwinding()) wind$drop%d(slot); }\n"
+                         "static __attribute__((unused)) void wind$drop_id%d(uint64_t id) { WindFfiHandle h = {id}; wind$drop%d(&h); }\n",
+                    id, id, id, wind_c_resource_close(resource), id, id, id, id);
+    }
+    if (!cg_program->threads) return;
+    for (size_t i = 0; i < cg_program->type_table.count; ++i)
+        if (cg_program->type_table.shapes[i].kind == WIND_TYPE_LIST)
+            fprintf(out, "static void wind$list_edges%zu(WindSnapshot *, void *);\n", i);
+    if (cg_program->nstructures) fputs("static __attribute__((unused)) void *wind$object_edge(WindSnapshot *map, const void *p) {\n"
+          "    if (!p) return NULL;\n"
+          "    const struct wind$dispatch *d = ((const struct wind$object *)p)->dispatch;\n"
+          "    return wind_snapshot_edge(map, p, d->clone, d->edges);\n}\n"
+          "static __attribute__((unused)) void *wind$snapshot(const void *p) {\n"
+          "    if (!p) return NULL;\n"
+          "    const struct wind$dispatch *d = ((const struct wind$object *)p)->dispatch;\n"
+          "    return wind_snapshot(p, d->clone, d->edges);\n}\n", out);
+    for (size_t i = 0; i < cg_program->type_table.count; ++i) {
+        const WindTypeShape *shape = &cg_program->type_table.shapes[i];
+        if (shape->kind != WIND_TYPE_LIST) continue;
+        TypeId type = shape->element;
+        const WindTypeShape *element = wind_type_shape(&cg_program->type_table, type);
+        fprintf(out, "static __attribute__((unused)) void wind$list_edges%zu(WindSnapshot *map, void *p) {\n"
+                     "    _wl *list = p; (void)map; (void)list;\n", i);
+        if (reference(type))
+            fputs("    for (int j = 0; j < list->len; ++j) _wl_set_ref(list, j, wind$object_edge(map, _wl_get_ref(list, j)));\n", out);
+        else if (hosted_structure(cg_types, type))
+            fprintf(out, "    for (int j = 0; j < list->len; ++j) wind$edges%d(map, _wl_at(list, j));\n", -1-(int)type);
+        else if (element && element->kind == WIND_TYPE_LIST)
+            fprintf(out, "    for (int j = 0; j < list->len; ++j) _wl_set_list(list, j, wind_snapshot_edge(map, _wl_get_list(list, j), wind_clone_list, wind$list_edges%d));\n",
+                    -1-(int)type);
+        fputs("}\n", out);
+    }
+    for (int i = 0; i < cg_program->nstructures; i++) {
+        const WindStruct *s = &cg_program->structures[i];
+        if (s->kind == WIND_NOMINAL_INTERFACE) continue;
+        fprintf(out, "static __attribute__((unused)) void wind$edges%d(WindSnapshot *map, void *p) {\n"
+                     "    %s *obj = p; (void)map; (void)obj;\n", -1 - (int)s->id, s->c_name);
+        const WindStruct *base = wind_nominal_by_id(cg_program, s->base);
+        if (base) fprintf(out, "    wind$edges%d(map, &obj->wind$base);\n", -1 - (int)base->id);
+        for (int j = 0; j < s->nfields; j++) {
+            if (s->fields[j].type.ownership == WIND_FROZEN) continue;
+            TypeId t = s->fields[j].resolved;
+            if (reference(t))
+                fprintf(out, "    obj->wind$field%d = wind$object_edge(map, obj->wind$field%d);\n", j, j);
+            else if (hosted_structure(cg_types, t))
+                fprintf(out, "    wind$edges%d(map, &obj->wind$field%d);\n", -1 - (int)t, j);
+            else {
+                const WindTypeShape *shape = wind_type_shape(&cg_program->type_table, t);
+                if (shape && shape->kind == WIND_TYPE_LIST)
+                    fprintf(out, "    obj->wind$field%d = wind_snapshot_edge(map, obj->wind$field%d, wind_clone_list, wind$list_edges%d);\n", j, j, -1-(int)t);
+                if (shape && shape->kind == WIND_TYPE_DICT)
+                    fprintf(out, "    obj->wind$field%d = wind_snapshot_edge(map, obj->wind$field%d, wind_clone_dict, NULL);\n", j, j);
+            }
+        }
+        fputs("}\n", out);
     }
 }
 
 static void enter_main(FILE *out, const Block *body) {
+    if (cg_program->threads) fputs("    wind_threads_init();\n"
+                                   "    WIND_CLEANUP(wind$resource_channels, wind_resource_shutdown, NULL);\n", out);
     if (cg_memcheck.level) {
         fprintf(out, "    wind_mc_init(%d, %d, ", cg_memcheck.json, cg_memcheck.strict);
         emit_mc_string(out, cg_memcheck.output);
@@ -1356,7 +1654,7 @@ static void defer_trace(FILE *out, const WindDeferSlot *slot, size_t index) {
     else if (v.ck == CK_SCALAR) v = hosted_type_view(cg_types, v.elem);
     const char *trace = v.ck == CK_LIST ? "_wl_trace_slots" : v.ck == CK_DICT ? "_wd_trace_slots" :
         v.elem == WT_STR ? "wind_str_trace_slots" : v.elem == WT_JSON ? "_wj_trace_slots" :
-        reference(v.elem) ? "wind_ref_trace_slots" : NULL;
+        (reference(v.elem) || wind_is_shared(&cg_program->type_table, v.elem)) ? "wind_ref_trace_slots" : NULL;
     if (trace) fprintf(out, "    %s(env[%zu], %" PRIu64 ", visit, ctx);\n", trace, index, slot->count ? slot->count : 1);
     else if (v.ck == CK_SCALAR && hosted_structure(cg_types, v.elem))
         fprintf(out, "    wind$trace%d(env[%zu], 1, visit, ctx);\n", -1 - (int)v.elem, index);
@@ -1450,6 +1748,7 @@ static int emit_program(const Program *p, FILE *out, WindDiagnostics *diags, int
     fputs("#include \"hosted_json.h\"\n", out);
     fputs("#include \"hosted_stdlib.h\"\n", out);
 
+    if (p->threads) fputs("#include \"hosted_thread.h\"\n", out);
     fputs("#include \"hosted_http.h\"\n", out);
     wind_emit_struct_layouts(out, p, ctype, g_gc_strings, 1);
     wind_emit_struct_list_ops(out, p, g_gc_strings);

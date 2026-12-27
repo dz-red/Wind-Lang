@@ -217,6 +217,25 @@ static void grow_dict_index(_wd *d) {
         }
 }
 
+_wd *_wd_clone(const _wd *source) {
+    _wd *copy = _wd_new(source->ks, source->vs);
+    for (int i = 0; i < DICT_ORDER_BUCKETS; ++i) {
+        _wde **next = &copy->b[i];
+        for (const _wde *entry = source->b[i]; entry; entry = entry->next) {
+            _wde *item = wind_str_alloc(sizeof *item);
+            *item = (_wde){.key = entry->key, .val = entry->val};
+            *next = item;
+            next = &item->next;
+        }
+    }
+    copy->count = source->count;
+    if (source->index) {
+        copy->capacity = source->capacity / 2;
+        grow_dict_index(copy);
+    }
+    return copy;
+}
+
 void _wd_set(_wd *d, uint64_t key, uint64_t value) {
     uint64_t hash = dict_hash(d, key);
     _wde **slot = d->index ? index_slot(d, key, hash) : NULL;

@@ -22,7 +22,7 @@ typedef struct {
 } WindMcMetrics;
 
 extern WindMcMetrics wind_mc_metrics;
-extern const WindMcSite *wind_mc_site;
+extern _Thread_local const WindMcSite *wind_mc_site;
 void wind_mc_init(int json, int strict, const char *path);
 int wind_mc_finish(int status, const char *reason);
 void wind_mc_abort(const char *reason);

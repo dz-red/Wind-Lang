@@ -43,7 +43,16 @@ void *wind_str_alloc(size_t size);
 void *wind_str_alloc_traced(size_t size, WindGcTrace trace);
 void *wind_str_grow(const void *old, size_t used, size_t size);
 char *wind_str_at(const char *s, int index);
+#ifdef WIND_THREADS
+#include <stdatomic.h>
+extern _Atomic int wind_str_needs_collection;
+void wind_str_attach(void);
+void wind_str_detach(void);
+void wind_str_block(void);
+void wind_str_resume(void);
+#else
 extern int wind_str_needs_collection;
+#endif
 void wind_str_collect(void);
 void wind_str_destroy(void);
 #if WIND_MEMCHECK
@@ -73,6 +82,12 @@ void wind_str_unwind(WindStrState state);
 #define WIND_STR_KEEP(...) \
     ({ __auto_type _wind_value = (__VA_ARGS__); wind_str_keep(_wind_value); _wind_value; })
 
+#ifdef WIND_THREADS
+#define WIND_CHECKPOINT() do { \
+    if (atomic_load_explicit(&wind_str_needs_collection, memory_order_relaxed)) wind_str_collect(); \
+} while (0)
+#else
 #define WIND_CHECKPOINT() do { if (wind_str_needs_collection) wind_str_collect(); } while (0)
+#endif
 
 #endif

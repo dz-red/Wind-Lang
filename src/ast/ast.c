@@ -163,7 +163,7 @@ void ast_free_stmt(Stmt *s) {
             ast_free_expr(s->as.whilel.cond); ast_free_block(&s->as.whilel.body); break;
         case ST_REPEAT:
             ast_free_expr(s->as.repeatl.count); ast_free_block(&s->as.repeatl.body); break;
-        case ST_LOOP:
+        case ST_LOCK: case ST_LOOP:
             free(s->as.loopl.var); ast_free_expr(s->as.loopl.coll);
             ast_free_block(&s->as.loopl.body); break;
         case ST_FOR:
@@ -486,6 +486,11 @@ static void dump_stmt(FILE *o, const Stmt *s, int d) {
                 indent(o, d + 1); fprintf(o, "else:\n");
                 dump_block(o, &s->as.iff.else_b, d + 2);
             }
+            break;
+        case ST_LOCK:
+            fprintf(o, "Lock %s\n", s->as.loopl.var);
+            dump_expr(o, s->as.loopl.coll, d + 1);
+            dump_block(o, &s->as.loopl.body, d + 1);
             break;
         case ST_WHILE:
             fprintf(o, "While\n");

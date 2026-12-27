@@ -134,6 +134,19 @@ static void *index_find(const WindGc *gc, uintptr_t key) {
     return NULL;
 }
 
+#ifdef WIND_THREADS
+int wind_gc_has_block(const WindGc *gc, const void *value) {
+    if (!gc->capacity) return 0;
+    uintptr_t addr = (uintptr_t)value;
+    struct WindGcPage *page = index_find(gc, page_key(value));
+    if (!page) return index_find(gc, addr) != NULL;
+    uintptr_t offset = addr - (uintptr_t)page->data;
+    if (offset >= PAGE_BYTES || (offset & (((size_t)1 << page->shift) - 1))) return 0;
+    size_t i = offset >> page->shift;
+    return (page->allocated[i / 64] >> (i % 64)) & 1;
+}
+#endif
+
 static void index_put(WindGc *gc, uintptr_t key, void *value) {
     size_t mask = gc->capacity - 1, i = bucket_of(key, gc->capacity);
     while (gc->index[i].key) i = (i + 1) & mask;
@@ -212,8 +225,7 @@ static void page_free(struct WindGcPage *p) {
 #endif
 }
 
-static struct WindGcBlock *alloc_small(WindGc *gc, size_t size) {
-    unsigned cls = size_class(size);
+static struct WindGcPage *available_page(WindGc *gc, unsigned cls) {
     struct WindGcPage *p = gc->available[cls];
     if (!p) {
         if (!grow_index(gc)) return NULL;
@@ -227,6 +239,10 @@ static struct WindGcBlock *alloc_small(WindGc *gc, size_t size) {
         gc->available[cls] = p;
         index_put(gc, page_key(p->data), p);
     }
+    return p;
+}
+
+static struct WindGcBlock *allocate_slot(struct WindGcPage *p, size_t size) {
     for (unsigned w = p->first_free_word; w < page_words(p); ++w) {
         uint64_t free_bits = ~p->allocated[w] & valid_bits(p, w);
         if (!free_bits) continue;
@@ -234,7 +250,7 @@ static struct WindGcBlock *alloc_small(WindGc *gc, size_t size) {
         uint64_t mask = UINT64_C(1) << bit;
         p->allocated[w] |= mask;
         p->first_free_word = w + (free_bits == mask);
-        if (++p->live == p->slots) gc->available[cls] = p->available_next;
+        ++p->live;
         struct WindGcBlock *block = &p->meta[i];
         block->data = p->data + ((size_t)i << p->shift);
         ASAN_UNPOISON_MEMORY_REGION(block->data, size);
@@ -260,8 +276,11 @@ static struct WindGcBlock *alloc_block(WindGc *gc, size_t size, WindGcTrace trac
         size > SIZE_MAX - gc->bytes) return NULL;
     struct WindGcBlock *block;
     if (size <= 512) {
-        block = alloc_small(gc, size);
-        if (!block) return NULL;
+        unsigned cls = size_class(size);
+        struct WindGcPage *p = available_page(gc, cls);
+        if (!p) return NULL;
+        block = allocate_slot(p, size);
+        if (p->live == p->slots) gc->available[cls] = p->available_next;
     } else {
         if (!grow_index(gc)) return NULL;
         struct WindGcLarge *large = malloc(sizeof *large + size);
@@ -283,6 +302,67 @@ static struct WindGcBlock *alloc_block(WindGc *gc, size_t size, WindGcTrace trac
     gc->bytes += size;
     return block;
 }
+
+#ifdef WIND_THREADS
+#include "hosted_sync.h"
+static WindLock pages_lock = WIND_LOCK_INIT;
+#if WIND_MEMCHECK
+void wind_gc_temporary(size_t amount, int added) {
+    wind_lock(&pages_lock);
+    if (added) {
+        wind_mc_metrics.temporary += amount;
+        wind_mc_reserved();
+    } else wind_mc_metrics.temporary -= amount;
+    wind_unlock(&pages_lock);
+}
+#endif
+
+void wind_gc_local_release(WindGc *gc, WindGcLocal *local) {
+    wind_lock(&pages_lock);
+    for (unsigned i = 0; i < 6; i++) {
+        struct WindGcPage *page = local->pages[i];
+        if (page) {
+            page->available_next = gc->available[i];
+            gc->available[i] = page;
+        }
+    }
+    gc->count += local->count;
+    gc->bytes += local->bytes;
+    *local = (WindGcLocal){0};
+    wind_unlock(&pages_lock);
+}
+
+void *wind_gc_local_alloc(WindGc *gc, WindGcLocal *local, size_t size, WindGcTrace trace) {
+#if !WIND_MEMCHECK && !defined(WIND_GC_PROFILE)
+    if (size && size <= 512) {
+        unsigned cls = size_class(size);
+        struct WindGcPage *page = local->pages[cls];
+        if (!page) {
+            wind_lock(&pages_lock);
+            page = available_page(gc, cls);
+            if (page) gc->available[cls] = page->available_next;
+            wind_unlock(&pages_lock);
+            if (!page) return NULL;
+            local->pages[cls] = page;
+        }
+        struct WindGcBlock *block = allocate_slot(page, size);
+        if (page->live == page->slots) local->pages[cls] = NULL;
+        block->trace = trace;
+        block->size_and_mark = size << 1;
+        block->pending_next = NULL;
+        local->count++;
+        local->bytes += size;
+        return block->data;
+    }
+#else
+    (void)local;
+#endif
+    wind_lock(&pages_lock);
+    void *result = wind_gc_alloc_traced(gc, size, trace);
+    wind_unlock(&pages_lock);
+    return result;
+}
+#endif
 
 void *wind_gc_alloc_traced(WindGc *gc, size_t size, WindGcTrace trace) {
 #ifdef WIND_GC_PROFILE

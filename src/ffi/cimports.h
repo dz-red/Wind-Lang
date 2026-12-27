@@ -46,6 +46,7 @@ typedef struct {
 typedef struct {
     const char *name, *symbol;
     TokenKind result;
+    int worker_safe, serialized, transferable;
     int copy_string;
     int discard_result;
     int out_handle;

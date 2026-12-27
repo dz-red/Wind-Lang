@@ -7,7 +7,7 @@
 #include <string.h>
 
 WindMcMetrics wind_mc_metrics;
-const WindMcSite *wind_mc_site;
+_Thread_local const WindMcSite *wind_mc_site;
 static int json, strict, reported;
 static FILE *output;
 static const char *output_path;
@@ -21,6 +21,14 @@ typedef struct Resource {
     const WindMcSite *site;
 } Resource;
 enum { RESOURCE_BUCKETS = 256 };
+#ifdef WIND_THREADS
+#include "hosted_sync.h"
+static WindLock resource_lock = WIND_LOCK_INIT;
+static void release_resources(WindLock **lock) { wind_unlock(*lock); }
+#define RESOURCE_GUARD WindLock *guard __attribute__((cleanup(release_resources))) = &resource_lock; wind_lock(guard)
+#else
+#define RESOURCE_GUARD ((void)0)
+#endif
 static Resource *resources[RESOURCE_BUCKETS];
 static size_t opened, closed, active, peak_resources, errors;
 static int incomplete;
@@ -33,14 +41,20 @@ static Resource **resource_slot(const char *kind, uintptr_t key) {
     return r;
 }
 
-void wind_mc_resource_error(const char *message) {
+static void record_error(const char *message) {
     if (!errors) { contract_error = message; error_site = wind_mc_site; }
     ++errors;
 }
 
+void wind_mc_resource_error(const char *message) {
+    RESOURCE_GUARD;
+    record_error(message);
+}
+
 void wind_mc_resource_open(const char *kind, uintptr_t key) {
+    RESOURCE_GUARD;
     Resource **slot = resource_slot(kind, key);
-    if (*slot) { wind_mc_resource_error("duplicate resource registration"); return; }
+    if (*slot) { record_error("duplicate resource registration"); return; }
     Resource *r = malloc(sizeof *r);
     if (!r) { incomplete = 1; return; }
     *r = (Resource){NULL, kind, key, ++opened, wind_mc_site};
@@ -49,10 +63,11 @@ void wind_mc_resource_open(const char *kind, uintptr_t key) {
 }
 
 void wind_mc_resource_close(const char *kind, uintptr_t key) {
+    RESOURCE_GUARD;
     Resource **slot = resource_slot(kind, key);
     Resource *r = *slot;
     if (!r) {
-        if (!incomplete) wind_mc_resource_error("resource released without a matching acquisition");
+        if (!incomplete) record_error("resource released without a matching acquisition");
         return;
     }
     *slot = r->next;
