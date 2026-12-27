@@ -13,8 +13,6 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x86_64
-          - runner: macos-26
-            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -30,6 +28,12 @@ jobs:
           done
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
+      - name: Fetch pinned libarchive headers for the Intel SDK
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz -o archive.tar.xz
+          echo 'a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  archive.tar.xz' | shasum -a 256 -c -
+          tar -xf archive.tar.xz
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: wind-linux-x86_64
@@ -47,7 +51,10 @@ jobs:
             export CPATH="$(brew --prefix "$dep")/include:${CPATH:-}"
             export LIBRARY_PATH="$(brew --prefix "$dep")/lib:${LIBRARY_PATH:-}"
           done
+          export CPATH="$RUNNER_TEMP/libarchive-3.8.11/libarchive:$CPATH"
           make -j2 wndpkg CC=clang
+          otool -L ./wndpkg | grep '/usr/lib/libarchive'
+          ! otool -L ./wndpkg | grep -F "$RUNNER_TEMP"
           ./wndpkg --version
           make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
           lipo "$RUNNER_TEMP/Wind stage/bin/wind" -verify_arch '${{ matrix.arch }}'
@@ -76,6 +83,7 @@ jobs:
           CPATH="$gc/include" LIBRARY_PATH="$gc/lib" python3 packaging/smoke.py /usr/local/bin/wind clang --wgc --boehm
           sudo installer -pkg "$pkg" -target /
           test "$(/usr/local/bin/wind --version)" = "Wind $(cat VERSION)"
+          /usr/local/bin/wndpkg --version
           sudo sh packaging/macos/uninstall.sh
           test ! -e /usr/local/bin/wndpkg
           test ! -e /usr/local/bin/wind
@@ -86,6 +94,7 @@ jobs:
           dest=$(mktemp -d)
           tar -xf "artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.tar.gz" -C "$dest"
           python3 packaging/smoke.py "$dest/bin/wind" clang --wgc
+          "$dest/bin/wndpkg" --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wind-macos-${{ matrix.arch }}
