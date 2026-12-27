@@ -167,7 +167,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: brew install bdw-gc curl libarchive openssl@3 cjson
+      - run: |
+          deps=(bdw-gc cjson openssl@3)
+          if [ "$(uname -m)" = arm64 ]; then deps+=(curl libarchive); fi
+          for dep in "${deps[@]}"; do
+            if ! brew list --versions "$dep" >/dev/null; then brew install "$dep"; fi
+          done
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+      - name: Fetch pinned libarchive headers for the Intel SDK
+        if: matrix.arch == 'x86_64'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz -o archive.tar.xz
+          echo 'a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  archive.tar.xz' | shasum -a 256 -c -
+          tar -xf archive.tar.xz
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: wind-linux-x86_64
@@ -177,11 +191,20 @@ jobs:
           python-version: '3.12'
       - run: |
           test "$(uname -m)" = '${{ matrix.arch }}'
-          for dep in curl libarchive openssl@3 cjson; do
+          deps=(openssl@3 cjson)
+          if [ "$(uname -m)" = arm64 ]; then deps+=(curl libarchive); fi
+          for dep in "${deps[@]}"; do
             export CPATH="$(brew --prefix "$dep")/include:${CPATH:-}"
             export LIBRARY_PATH="$(brew --prefix "$dep")/lib:${LIBRARY_PATH:-}"
           done
+          if [ "$(uname -m)" = x86_64 ]; then
+            export CPATH="$RUNNER_TEMP/libarchive-3.8.11/libarchive:$CPATH"
+          fi
           make -j2 wndpkg CC=clang
+          if [ "$(uname -m)" = x86_64 ]; then
+            otool -L ./wndpkg | grep '/usr/lib/libarchive'
+            if otool -L ./wndpkg | grep -F "$RUNNER_TEMP"; then exit 1; fi
+          fi
           ./wndpkg --version
           make install CC=clang PREFIX='/Wind stage' DESTDIR="$RUNNER_TEMP"
           lipo "$RUNNER_TEMP/Wind stage/bin/wind" -verify_arch '${{ matrix.arch }}'
@@ -210,6 +233,7 @@ jobs:
           CPATH="$gc/include" LIBRARY_PATH="$gc/lib" python3 packaging/smoke.py /usr/local/bin/wind clang --wgc --boehm
           sudo installer -pkg "$pkg" -target /
           test "$(/usr/local/bin/wind --version)" = "Wind $(cat VERSION)"
+          /usr/local/bin/wndpkg --version
           sudo sh packaging/macos/uninstall.sh
           test ! -e /usr/local/bin/wndpkg
           test ! -e /usr/local/bin/wind
@@ -220,6 +244,7 @@ jobs:
           dest=$(mktemp -d)
           tar -xf "artifacts/wind-$(cat VERSION)-macos-${{ matrix.arch }}.tar.gz" -C "$dest"
           python3 packaging/smoke.py "$dest/bin/wind" clang --wgc
+          "$dest/bin/wndpkg" --version
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wind-macos-${{ matrix.arch }}

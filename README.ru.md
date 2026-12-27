@@ -7,7 +7,7 @@
 
 Wind — статически типизированный язык с выводом типов для `var`. Компилятор переводит `.wnd` в C и вызывает GCC. По умолчанию выбран режим Hosted; на Linux он использует сборщик мусора Wind (WGC).
 
-[Установка](INSTALL.ru.md) · [Статус пакетов](packaging/README.md) · [Миграция с V2](MIGRATION.md) · [Справочник языка](LANGUAGE.md)
+[Что нового](RELEASE_NOTES.ru.md) · [Установка](INSTALL.ru.md) · [Статус пакетов](packaging/README.md) · [Миграция с V2](MIGRATION.md) · [Справочник языка](LANGUAGE.md)
 
 Для Linux доступны [подписанные репозитории APT, RPM, APK и XBPS](INSTALL.ru.md#пакетные-менеджеры-linux),
 [отдельные `.deb`](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0)
