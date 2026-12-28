@@ -65,6 +65,7 @@ Root: HKCU; Subkey: "Software\Classes\WindLang.Source\DefaultIcon"; ValueType: s
 [Code]
 const
   EnvironmentKey = 'Environment';
+  NativeCurrentUser = -2147483647;
   WindKey = 'Software\Wind-Lang\Compiler';
   ClassesKey = 'Software\Classes\';
   ExplorerFileExts = 'Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\';
@@ -178,11 +179,14 @@ begin
   Kind := 0;
   Size := 0;
   { RRF_NOEXPAND | RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ }
-  Code := GetRegistryPathType(HKCU, EnvironmentKey, 'Path', $10000006, Kind, 0, Size);
+  Code := GetRegistryPathType(NativeCurrentUser, EnvironmentKey, 'Path', $10000006, Kind, 0, Size);
   if Code = 2 then begin
     Kind := 0;
     Result := True;
-  end else Result := (Code = 0) and RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Value);
+  end else begin
+    Result := (Code = 0) and RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Value);
+    if not Result then Log(Format('Could not read user PATH (registry status %d)', [Code]));
+  end;
 end;
 
 function NormalPath(Value: String; ExpandVariables: Boolean): String;

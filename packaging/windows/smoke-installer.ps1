@@ -45,13 +45,18 @@ function Assert-DocumentIcons {
 }
 
 function Invoke-Installer($Path, $Arguments) {
-    $result = Start-Process -FilePath $Path -Wait -PassThru -ArgumentList $Arguments
+    $script:lastSetupLog = Join-Path $env:RUNNER_TEMP 'wind-installer-last.log'
+    $result = Start-Process -FilePath $Path -Wait -PassThru -ArgumentList "$Arguments /LOG=`"$lastSetupLog`""
     if ($result.ExitCode -ne 0) { throw "$Path exited with $($result.ExitCode)" }
 }
 
 function Assert-UserPath($Expected) {
-    if ($registry.GetValue('Path', $null, $raw) -cne $Expected) {
-        throw "Unexpected raw user PATH; expected '$Expected'"
+    $actual = $registry.GetValue('Path', $null, $raw)
+    if ($actual -cne $Expected) {
+        if (Test-Path $lastSetupLog) {
+            Select-String -LiteralPath $lastSetupLog -Pattern 'user PATH|current user PATH|RegGetValue|Exception' | Write-Host
+        }
+        throw "Unexpected raw user PATH '$actual'; expected '$Expected'"
     }
 }
 
@@ -215,10 +220,9 @@ try {
     Assert-UserPath $null
 
     $registry.SetValue('Path', 17, [Microsoft.Win32.RegistryValueKind]::DWord)
-    $failureLog = Join-Path $env:RUNNER_TEMP 'wind-path-failure.log'
-    Invoke-Installer $Setup "$silent /LANG=english /DIR=`"$prefix`" /LOG=`"$failureLog`""
+    Invoke-Installer $Setup "$silent /LANG=english /DIR=`"$prefix`""
     Assert-UserPath 17
-    if (!(Select-String -Quiet -LiteralPath $failureLog -Pattern 'could not verify the current user PATH')) {
+    if (!(Select-String -Quiet -LiteralPath $lastSetupLog -Pattern 'could not verify the current user PATH')) {
         throw 'Missing actionable PATH failure message'
     }
     Remove-Wind
