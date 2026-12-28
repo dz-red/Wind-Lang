@@ -126,7 +126,7 @@ test "$(wind run --wgc --cc=gcc demo.wnd | tr -d '\r')" = 42
     $oldPathType = $env:MSYS2_PATH_TYPE
     Push-Location $work
     try {
-        $env:Path = "$([WindTestEnvironment]::FreshPath());$env:MSYS2_ROOT\ucrt64\bin"
+        $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;$([WindTestEnvironment]::FreshPath())"
         $env:WIND_TEST_BIN = $Wind
         $env:WIND_TEST_VERSION = $Version
         $env:WIND_TEST_WORK = $work
@@ -174,7 +174,7 @@ try {
     if ($env:Path -cne $processPath) { throw 'Setup changed the already-open shell' }
     if (Get-Command wind.exe -ErrorAction SilentlyContinue) { throw 'The old shell can already find Wind' }
     Test-FreshTerminals (Join-Path $bin 'wind.exe')
-    $env:Path = "$([WindTestEnvironment]::FreshPath());$env:MSYS2_ROOT\ucrt64\bin;$processPath"
+    $env:Path = "$env:MSYS2_ROOT\ucrt64\bin;$([WindTestEnvironment]::FreshPath());$processPath"
     $wind = (Get-Command wind.exe).Source
     if ($wind -ne (Join-Path $bin 'wind.exe')) { throw 'Unexpected Wind on PATH' }
     if ((wind.exe --version) -ne "Wind $Version") { throw 'Unexpected Wind version' }
