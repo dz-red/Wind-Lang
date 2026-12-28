@@ -234,8 +234,13 @@ Freestanding builds are supported on Linux for the x86-64 ELF target.
 For `wndpkg.exe` install `mingw-w64-ucrt-x86_64-{curl,libarchive,cjson,openssl}`
 with pacman in the UCRT64 shell and keep its `bin` on PATH for the DLLs.
 
-The per-user Inno Setup installer optionally adds Wind's `bin` to `PATH`
-and removes its own entry when uninstalled. Open a new shell after install.
+The per-user Inno Setup installer adds Wind's `bin` to the user `Path` and
+removes its own entry on uninstall. Close the terminal application and
+reopen it from Start. Existing processes and new shells started inside them
+keep their inherited environment. For MSYS2 UCRT64, start
+`msys2_shell.cmd -ucrt64 -full-path` to inherit Windows `Path`.
+If Setup cannot verify the change, open **Edit environment variables for your
+account** and add the installed `bin` as a new entry in the user `Path`.
 The installer does not install MSYS2. Uninstall Wind from Windows' installed
 apps list. ZIP users can set `PATH` manually and remove the extracted prefix
 and their entry to uninstall. The installer has no publisher signature:
