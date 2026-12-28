@@ -195,8 +195,9 @@ var
   Count: LongWord;
 begin
   Value := Trim(Value);
-  if (Length(Value) >= 2) and (Value[1] = '"') and (Value[Length(Value)] = '"') then
-    Value := Copy(Value, 2, Length(Value) - 2);
+  if Length(Value) >= 2 then
+    if (Value[1] = '"') and (Value[Length(Value)] = '"') then
+      Value := Copy(Value, 2, Length(Value) - 2);
   if ExpandVariables and (Pos('%', Value) > 0) then begin
     Count := ExpandPathVariables(Value, Buffer, 0);
     if (Count > 0) and (Count <= 32768) then begin
@@ -205,9 +206,11 @@ begin
       if (Count > 0) and (Count <= Length(Buffer)) then Value := Copy(Buffer, 1, Count - 1);
     end;
   end;
-  StringChangeEx(Value, '/', '', True);
-  while (Length(Value) > 3) and (Value[Length(Value)] = '') do
+  StringChangeEx(Value, '/', #92, True);
+  while Length(Value) > 3 do begin
+    if Value[Length(Value)] <> #92 then Break;
     Delete(Value, Length(Value), 1);
+  end;
   Result := Value;
 end;
 
@@ -221,7 +224,10 @@ begin
   Left := 1;
   while Left <= Length(Value) do begin
     Right := Left;
-    while (Right <= Length(Value)) and (Value[Right] <> ';') do Right := Right + 1;
+    while Right <= Length(Value) do begin
+      if Value[Right] = ';' then Break;
+      Right := Right + 1;
+    end;
     Part := Copy(Value, Left, Right - Left);
     if Normalize then Part := NormalPath(Part, Kind = 2);
     if (Normalize and (CompareText(Part, Entry) = 0)) or
@@ -347,7 +353,7 @@ begin
   UpgradeFileTypes();
   if WizardIsTaskSelected('filetypes') then RegisterExtension('.wnd', 'WindLang.Source')
   else RemoveOwnedExtensions();
-  BinDir := ExpandConstant('{app}in');
+  BinDir := AddBackslash(ExpandConstant('{app}')) + 'bin';
   if not InstallUserPath(BinDir) then PathWarning('PathFailed', BinDir);
 end;
 

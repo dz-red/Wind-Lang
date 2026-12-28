@@ -54,7 +54,7 @@ function Assert-UserPath($Expected) {
     $actual = $registry.GetValue('Path', $null, $raw)
     if ($actual -cne $Expected) {
         if (Test-Path $lastSetupLog) {
-            Select-String -LiteralPath $lastSetupLog -Pattern 'user PATH|current user PATH|RegGetValue|Exception' | Write-Host
+            Select-String -LiteralPath $lastSetupLog -Pattern 'user PATH|Exception message' -Context 0,2 | Out-Host
         }
         throw "Unexpected raw user PATH '$actual'; expected '$Expected'"
     }
