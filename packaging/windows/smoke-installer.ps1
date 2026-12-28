@@ -105,7 +105,7 @@ if ((wind run --wgc --cc=gcc demo.wnd) -notcontains '42' -or $LASTEXITCODE) { ex
 '@ | Set-Content -Encoding utf8 (Join-Path $work 'test.ps1')
     @'
 @echo off
-for /f "delims=" %%i in ('where wind') do if /I not "%%i"=="%WIND_TEST_BIN%" exit /b 10
+for %%i in (wind.exe) do if /I not "%%~$PATH:i"=="%WIND_TEST_BIN%" exit /b 10
 wind --version | findstr /x /c:"Wind %WIND_TEST_VERSION%" > nul || exit /b 11
 wind check demo.wnd || exit /b 12
 wind build --wgc --cc=gcc demo.wnd || exit /b 13

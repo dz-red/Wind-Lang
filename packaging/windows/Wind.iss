@@ -167,7 +167,7 @@ function GetRegistryPathType(Root: Integer; const Key, Name: String; Flags: Long
   var Kind: LongWord; Data: LongWord; var Size: LongWord): Longint;
   external 'RegGetValueW@advapi32.dll stdcall';
 
-function ExpandPathVariables(const Input: String; var Buffer: String; Size: LongWord): LongWord;
+function ExpandPathVariables(const Input, Buffer: String; Size: LongWord): LongWord;
   external 'ExpandEnvironmentStringsW@kernel32.dll stdcall';
 
 function ReadUserPath(var Value: String; var Kind: LongWord): Boolean;
