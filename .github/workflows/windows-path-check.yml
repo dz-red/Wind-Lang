@@ -1,0 +1,52 @@
+name: Verify Windows installer PATH
+on:
+  push:
+    branches: ['ci/windows-path-*']
+permissions:
+  contents: read
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        id: msys2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gc
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-libarchive
+            mingw-w64-ucrt-x86_64-cjson
+            mingw-w64-ucrt-x86_64-openssl
+      - name: Build setup with the released payload
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $release = 'https://github.com/dz-red/Wind-Lang/releases/download/v4.0.0'
+          foreach ($file in 'SHA256SUMS','wind-4.0.0-windows-x86_64.zip','wind-4.0.0-windows-x86_64-setup.exe') {
+            Invoke-WebRequest "$release/$file" -OutFile "$env:RUNNER_TEMP/$file"
+            if ($file -eq 'SHA256SUMS') { continue }
+            $record = Get-Content "$env:RUNNER_TEMP/SHA256SUMS" | Where-Object { $_.EndsWith("  $file") }
+            if (!$record -or (Get-FileHash "$env:RUNNER_TEMP/$file").Hash -ne $record.Split(' ')[0]) { throw "Invalid $file" }
+          }
+          Expand-Archive "$env:RUNNER_TEMP/wind-4.0.0-windows-x86_64.zip" "$env:RUNNER_TEMP/stage"
+          python -m pip install Pillow==11.3.0
+          python packaging/branding/render.py "$env:RUNNER_TEMP/brand"
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/artifacts" | Out-Null
+          $inno = 'C:\Program Files (x86)\Inno Setup 6'
+          & "$inno/ISCC.exe" '/DWindVersion=4.0.0' "/DStageDir=$env:RUNNER_TEMP/stage" "/DArtifactDir=$env:RUNNER_TEMP/artifacts" "/DInnoLicense=$inno/license.txt" "/DBrandDir=$env:RUNNER_TEMP/brand" packaging/windows/Wind.iss
+      - name: Test install, repair, upgrade and uninstall across shells
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $name = 'wind-4.0.0-windows-x86_64-setup.exe'
+          packaging/windows/smoke-installer.ps1 -Setup "$env:RUNNER_TEMP/artifacts/$name" -Version 4.0.0 -PreviousSetup "$env:RUNNER_TEMP/$name" -PreviousVersion 4.0.0 -PreviousWithoutPath
