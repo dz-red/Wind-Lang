@@ -285,7 +285,6 @@ typedef struct {
 int wind_visibility_has(const WindVisibility *set, unsigned module);
 int wind_visibility_intersects(const WindVisibility *a, const WindVisibility *b);
 void wind_visibility_add(Program *p, WindVisibility **set, unsigned module);
-void wind_visibility_union(Program *p, WindVisibility **dst, const WindVisibility *src);
 unsigned wind_module_for_source(const Program *p, const WindSource *source);
 
 int ast_qualified_name(const Expr *expr, char *out, size_t capacity);
@@ -308,7 +307,6 @@ Expr *ast_binary(TokenKind op, Expr *l, Expr *r, int line, int col);
 Stmt *ast_stmt(StmtKind kind, int line, int col);
 
 void block_push(Block *b, Stmt *s);
-void exprvec_push(Expr ***arr, int *n, int *cap, Expr *e);
 
 void ast_free_expr(Expr *e);
 void ast_free_stmt(Stmt *s);

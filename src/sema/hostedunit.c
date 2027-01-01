@@ -217,182 +217,126 @@ static int binding_call(HostedUnit *u, const HostedTypeQuery *q, const Expr *cal
     return 1;
 }
 
-static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
-    const Expr *callee = call->as.call.callee;
-    const Expr *obj = callee->as.dot.obj;
-    const char *name = callee->as.dot.field;
-    const WindCFunction *binding;
-    if (!hosted_binding_function(q, callee, &binding)) return 0;
-    if (binding) return binding_call(u, q, call, binding);
-    const char *module = obj->kind == EX_IDENT ? obj->as.ident : "";
+static int check_shared_method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call,
+                               const Expr *obj, TypeId shared) {
+    const char *name = call->as.call.callee->as.dot.field;
     int n = call->as.call.nargs;
-    const HostedSymbol *local = hosted_names_local(u->names, module);
     const WindTypeTable *table = &u->program->type_table;
-    if (local && wind_is_shared(table, local->value.elem)) {
-        TypeId shared = local->value.elem;
-        const StdlibFunction *op = shared_method(wind_shared_kind(table, shared), name);
-        if (!op || n != op->nargs) return hosted_check_error(q, "invalid synchronization operation or argument count");
-        if (!u->locked && !strcmp(op->entry, "wind_cond_wait"))
-            return hosted_check_error(q, "condition wait requires a lock");
-        if (!expr(u, q, obj, WT_UNKNOWN)) return 0;
-        int receives_into = shared == WT_CHANNEL_INT && !strcmp(name, "try_recv");
-        if (receives_into)
-            shared = wind_intern_type(&((Program *)u->program)->type_table, (WindTypeShape){
-                .kind = WIND_TYPE_SHARED, .element = WT_INT, .key = WT_CHANNEL_INT});
-        if (receives_into && shared == WT_ERROR) return hosted_check_error(q, "too many synchronization types");
-        WindTypeShape shape = shared < 0 ? *wind_type_shape(table, shared) : (WindTypeShape){0};
-        if (shared < 0) {
-            if (shape.element >= WT_C_RESOURCE_BASE && !strcmp(name, "recv") && u->resource_init != call)
-                return hosted_check_error(q, "resource received from a channel requires a local owner");
-            ((Expr *)call)->sync_type = shared;
-            if (op->result == WT_INT) ((Expr *)call)->ownership = (WindOwnership)shape.length;
-        }
-        for (int i = 0; i < n; i++) {
-            Expr *arg = call->as.call.args[i];
-            if (shared < 0 && !strcmp(name, "try_recv")) {
-                if (!expr(u, q, arg, shape.element)) return 0;
-                if (arg->kind != EX_IDENT || arg->binding_const || arg->global_slot || arg->resolved_type != shape.element ||
-                    arg->ownership != (WindOwnership)shape.length || borrowed(u, arg->symbol))
-                    return hosted_check_error(q, "try_recv requires a writable local destination");
-            } else {
-                const Expr *prior_move = u->resource_move, *prior_init = u->resource_init;
-                if (shared < 0 && shape.element >= WT_C_RESOURCE_BASE)
-                    u->resource_move = u->resource_init = arg;
-                int ok = init_value(u, q, arg, shared < 0 ? shape.element : op->args[i]) &&
-                         ownership_matches(q, (WindOwnership)shape.length, arg);
-                u->resource_move = prior_move;
-                u->resource_init = prior_init;
-                if (!ok) return 0;
-            }
-        }
-        ((Program *)u->program)->threads = 1;
-        return runtime_call(call, obj, op->entry, n, WIND_CALL_DIRECT);
+    const StdlibFunction *op = hosted_shared_method(wind_shared_kind(table, shared), name);
+    if (!op || n != op->nargs) return hosted_check_error(q, "invalid synchronization operation or argument count");
+    if (!u->locked && !strcmp(op->entry, "wind_cond_wait"))
+        return hosted_check_error(q, "condition wait requires a lock");
+    if (!expr(u, q, obj, WT_UNKNOWN)) return 0;
+    int receives_into = shared == WT_CHANNEL_INT && !strcmp(name, "try_recv");
+    if (receives_into)
+        shared = wind_intern_type(&((Program *)u->program)->type_table, (WindTypeShape){
+            .kind = WIND_TYPE_SHARED, .element = WT_INT, .key = WT_CHANNEL_INT});
+    if (receives_into && shared == WT_ERROR) return hosted_check_error(q, "too many synchronization types");
+    WindTypeShape shape = shared < 0 ? *wind_type_shape(table, shared) : (WindTypeShape){0};
+    if (shared < 0) {
+        if (shape.element >= WT_C_RESOURCE_BASE && !strcmp(name, "recv") && u->resource_init != call)
+            return hosted_check_error(q, "resource received from a channel requires a local owner");
+        ((Expr *)call)->sync_type = shared;
+        if (op->result == WT_INT) ((Expr *)call)->ownership = (WindOwnership)shape.length;
     }
-    if (local && local->decl && local->decl->task_worker) {
-        if (n || u->defer_depth) return hosted_check_error(q, "invalid thread handle use");
-        const char *entry = !strcmp(name, "join") ? "wind_task_join" :
-                            !strcmp(name, "request_stop") ? "wind_task_stop" :
-                            !strcmp(name, "is_finished") ? "wind_task_finished" : NULL;
-        if (!entry) return hosted_check_error(q, "unknown thread operation");
-        if (!strcmp(name, "join") && local->decl->task_worker->as.func.result_type >= WT_C_RESOURCE_BASE &&
-            u->resource_init != call)
-            return hosted_check_error(q, "resource returned by join requires a local owner");
-        ((Expr *)obj)->symbol = local->id;
-        ((Expr *)obj)->place.kind = WIND_PLACE_SLOT;
-        ((Expr *)obj)->resolved_type = WT_THREAD;
-        ((Expr *)obj)->resolved_view = vt_scalar(WT_THREAD);
-        ((Expr *)obj)->sem_checked = 1;
-        ((Expr *)call)->task_worker = local->decl->task_worker;
-        if (!strcmp(name, "join")) ((Expr *)call)->ownership = local->decl->task_worker->as.func.ret.ownership;
-        return runtime_call(call, obj, entry, 0, WIND_CALL_DIRECT);
+    for (int i = 0; i < n; i++) {
+        Expr *arg = call->as.call.args[i];
+        if (shared < 0 && !strcmp(name, "try_recv")) {
+            if (!expr(u, q, arg, shape.element)) return 0;
+            if (arg->kind != EX_IDENT || arg->binding_const || arg->global_slot || arg->resolved_type != shape.element ||
+                arg->ownership != (WindOwnership)shape.length || borrowed(u, arg->symbol))
+                return hosted_check_error(q, "try_recv requires a writable local destination");
+        } else {
+            const Expr *prior_move = u->resource_move, *prior_init = u->resource_init;
+            if (shared < 0 && shape.element >= WT_C_RESOURCE_BASE)
+                u->resource_move = u->resource_init = arg;
+            int ok = init_value(u, q, arg, shared < 0 ? shape.element : op->args[i]) &&
+                     ownership_matches(q, (WindOwnership)shape.length, arg);
+            u->resource_move = prior_move;
+            u->resource_init = prior_init;
+            if (!ok) return 0;
+        }
     }
-    const StdlibFunction *standard = stdlib_function(module, name);
-    if (standard && !hosted_has_value(u->names, module)) {
-        if (!strncmp(standard->entry, "wind_thread_", 12) || wind_shared_type(standard->result))
-            ((Program *)u->program)->threads = 1;
-        if (call->sync_type < 0) {
-            WindTypeShape shape = *wind_type_shape(table, call->sync_type);
-            if (shape.key != standard->result || n != 1)
-                return hosted_check_error(q, "invalid synchronization constructor");
-            Expr *arg = call->as.call.args[0];
-            int channel = shape.key == WT_CHANNEL_INT;
-            if (!init_value(u, q, arg, channel ? WT_INT : shape.element) ||
-                !ownership_matches(q, channel ? WIND_LOCAL : (WindOwnership)shape.length, arg)) return 0;
-            return runtime_call(call, NULL, standard->entry, n, WIND_CALL_DIRECT);
-        }
-        if (n != standard->nargs)
-            return hosted_check_error(q, "%s.%s expects %d argument(s)", module, name, standard->nargs);
-        for (int i = 0; i < n; i++)
-            if (!plain(q, call->as.call.args[i], "as arguments to non-binding functions", "as arguments to methods") ||
-                !init_value(u, q, call->as.call.args[i], standard->args[i])) return 0;
-        return runtime_call(call, NULL, standard->entry, n, WIND_CALL_DIRECT);
+    ((Program *)u->program)->threads = 1;
+    return runtime_call(call, obj, op->entry, n, WIND_CALL_DIRECT);
+}
+
+static int check_console_method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
+    const char *name = call->as.call.callee->as.dot.field;
+    int n = call->as.call.nargs;
+    if (!strcmp(name, "clear") || !strcmp(name, "flush")) {
+        if (n) return hosted_check_error(q, "console.%s expects no arguments", name);
+        return runtime_call(call, NULL, !strcmp(name, "clear") ? "_wc_clear" : "_wc_flush", 0, WIND_CALL_DIRECT);
     }
-    if (!strcmp(module, "console")) {
-        if (!strcmp(name, "clear") || !strcmp(name, "flush")) {
-            if (n) return hosted_check_error(q, "console.%s expects no arguments", name);
-            return runtime_call(call, NULL, !strcmp(name, "clear") ? "_wc_clear" : "_wc_flush", 0, WIND_CALL_DIRECT);
-        }
-        if (!strcmp(name, "input")) {
-            if (n > 1) return hosted_check_error(q, "console.input expects zero or one argument");
-            if (n && !args(u, q, call)) return 0;
-            if (n && hosted_expr_type(q, call->as.call.args[0], WT_UNKNOWN) != WT_STR)
-                return hosted_check_error(q, "console.input expects a str prompt");
-            return runtime_call(call, NULL, n ? "_wc_input" : "_wc_read", n, WIND_CALL_DIRECT);
-        }
-        int print = !strcmp(name, "print");
-        if (!print && strcmp(name, "write") && strcmp(name, "error"))
-            return hosted_check_error(q, "console has no method .%s", name);
-        if (n > 1 || (!print && !n))
-            return hosted_check_error(q, "console.%s expects %s", name, print ? "zero or one argument" : "one argument");
+    if (!strcmp(name, "input")) {
+        if (n > 1) return hosted_check_error(q, "console.input expects zero or one argument");
         if (n && !args(u, q, call)) return 0;
-        if (n && !hosted_printable(hosted_expr_type(q, call->as.call.args[0], WT_UNKNOWN)))
-            return hosted_check_error(q, "console.%s expects a printable scalar", name);
-        return runtime_call(call, NULL, name, n, WIND_CALL_CONSOLE);
+        if (n && hosted_expr_type(q, call->as.call.args[0], WT_UNKNOWN) != WT_STR)
+            return hosted_check_error(q, "console.input expects a str prompt");
+        return runtime_call(call, NULL, n ? "_wc_input" : "_wc_read", n, WIND_CALL_DIRECT);
     }
-    if (strcmp(name, "add") || hosted_collection_type(q, obj).ck != CK_LIST)
-        for (int i = 0; i < call->as.call.nargs; i++)
-            if (!plain(q, call->as.call.args[i], "as arguments to non-binding functions", "as arguments to methods"))
-                return 0;
-    if (!strcmp(module, "time")) {
-        if (!strcmp(name, "now") || !strcmp(name, "clock"))
-            return argc_is(q, call, 0, "time.now and time.clock expect no arguments") &&
-                   runtime_call(call, NULL, !strcmp(name, "now") ? "_wtime_now" : "_wtime_clock", 0, WIND_CALL_DIRECT);
-        if (!strcmp(name, "sleep"))
-            return argc_is(q, call, 1, "time.sleep expects 1 argument") && args(u, q, call) &&
-                   runtime_call(call, NULL, "_wtime_sleep", 1, WIND_CALL_DIRECT);
-        return hosted_check_error(q, "module time has no method .%s", name);
-    }
-    if (!strcmp(module, "file")) {
-        int writes = !strcmp(name, "write") || !strcmp(name, "append");
-        int expected = writes ? 2 : 1;
-        if (n != expected) return hosted_check_error(q, "file.%s expects %d argument(s)", name, expected);
-        const char *entry = !strcmp(name, "write") ? "_wf_write" : !strcmp(name, "append") ? "_wf_append" :
-                            !strcmp(name, "read") ? "_wf_read" : !strcmp(name, "exists") ? "_wf_exists" : NULL;
-        if (entry) return args(u, q, call) && runtime_call(call, NULL, entry, n, WIND_CALL_DIRECT);
-        return hosted_check_error(q, "module file has no method .%s", name);
-    }
-    if (!strcmp(module, "json")) {
-        if (n == 1 && (!strcmp(name, "parse") || !strcmp(name, "decode")))
-            return args(u, q, call) && runtime_call(call, NULL, "_wj_parse", n, WIND_CALL_DIRECT);
-        if (n == 1 && !strcmp(name, "encode")) {
-            const Expr *arg = call->as.call.args[0];
-            WType type = hosted_expr_type(q, arg, WT_UNKNOWN);
-            if (type == WT_ERROR) return 0;
-            if (type != WT_JSON) {
-                VType v = hosted_collection_type(q, arg);
-                if (v.elem == WT_ERROR) return 0;
-                if (v.ck == CK_DICT && v.key != WT_STR)
-                    return hosted_check_error(q, "json.encode: dict keys must be str");
-                if (v.ck != CK_DICT && v.ck != CK_LIST)
-                    return hosted_check_error(q, "json.encode expects a json value, dict[str,_] or list");
-                if (hosted_type_view(q->types, v.elem).ck == CK_LIST || wind_is_nominal(u->program, v.elem))
-                    return hosted_check_error(q, "json.encode does not support nested lists yet");
-            }
-            return args(u, q, call) && runtime_call(call, NULL, "_wj_encode", n, WIND_CALL_JSON_ENCODE);
+    int print = !strcmp(name, "print");
+    if (!print && strcmp(name, "write") && strcmp(name, "error"))
+        return hosted_check_error(q, "console has no method .%s", name);
+    if (n > 1 || (!print && !n))
+        return hosted_check_error(q, "console.%s expects %s", name, print ? "zero or one argument" : "one argument");
+    if (n && !args(u, q, call)) return 0;
+    if (n && !hosted_printable(hosted_expr_type(q, call->as.call.args[0], WT_UNKNOWN)))
+        return hosted_check_error(q, "console.%s expects a printable scalar", name);
+    return runtime_call(call, NULL, name, n, WIND_CALL_CONSOLE);
+}
+
+static int check_builtin_method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call,
+                                HostedBuiltinModule module) {
+    const char *name = call->as.call.callee->as.dot.field;
+    const HostedBuiltin *op = hosted_builtin_method(module, name);
+    int n = call->as.call.nargs;
+    if (!op || n != op->nargs) {
+        if (module == HOSTED_TIME) {
+            if (!op) return hosted_check_error(q, "module time has no method .%s", name);
+            return hosted_check_error(q, "%s", op->nargs ? "time.sleep expects 1 argument" :
+                                                         "time.now and time.clock expect no arguments");
         }
-        return hosted_check_error(q, "module json has no method .%s", name);
-    }
-    if (!strcmp(module, "http")) {
-        if ((n == 1 && !strcmp(name, "get")) || (n == 2 && !strcmp(name, "post")))
-            return args(u, q, call) && runtime_call(call, NULL, n == 1 ? "_wh_get" : "_wh_post", n, WIND_CALL_DIRECT);
+        if (module == HOSTED_FILE) {
+            int expected = op ? op->nargs : 1;
+            if (n != expected) return hosted_check_error(q, "file.%s expects %d argument(s)", name, expected);
+            return hosted_check_error(q, "module file has no method .%s", name);
+        }
+        if (module == HOSTED_JSON)
+            return hosted_check_error(q, "module json has no method .%s", name);
         return hosted_check_error(q, "module http: bad call .%s (use http.get(url) / http.post(url,body); http.serve is a block)", name);
     }
+    int encode = module == HOSTED_JSON && !strcmp(name, "encode");
+    if (encode) {
+        const Expr *arg = call->as.call.args[0];
+        WType type = hosted_expr_type(q, arg, WT_UNKNOWN);
+        if (type == WT_ERROR) return 0;
+        if (type != WT_JSON) {
+            VType v = hosted_collection_type(q, arg);
+            if (v.elem == WT_ERROR) return 0;
+            if (v.ck == CK_DICT && v.key != WT_STR)
+                return hosted_check_error(q, "json.encode: dict keys must be str");
+            if (v.ck != CK_DICT && v.ck != CK_LIST)
+                return hosted_check_error(q, "json.encode expects a json value, dict[str,_] or list");
+            if (hosted_type_view(q->types, v.elem).ck == CK_LIST || wind_is_nominal(u->program, v.elem))
+                return hosted_check_error(q, "json.encode does not support nested lists yet");
+        }
+    }
+    return args(u, q, call) && runtime_call(call, NULL, op->entry, n, encode ? WIND_CALL_JSON_ENCODE : WIND_CALL_DIRECT);
+}
+
+static int check_value_method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call, const Expr *obj) {
+    const char *name = call->as.call.callee->as.dot.field;
+    int n = call->as.call.nargs;
     WType type = hosted_expr_type(q, obj, WT_UNKNOWN);
     if (type == WT_ERROR) return 0;
     if (type == WT_JSON) {
-        static const struct { const char *name, *entry; int nargs; } ops[] = {
-            {"str", "_wj_str", 0}, {"int", "_wj_int", 0}, {"frac", "_wj_frac", 0}, {"bool", "_wj_bool", 0},
-            {"len", "_wj_len", 0}, {"type", "_wj_type", 0},
-            {"get", "_wj_get", 1}, {"at", "_wj_at", 1}, {"has", "_wj_has", 1}
-        };
-        for (size_t i = 0; i < sizeof ops / sizeof *ops; i++) {
-            if (strcmp(ops[i].name, name)) continue;
-            if (ops[i].nargs && n != 1) return hosted_check_error(q, "json .%s expects exactly 1 argument", name);
-            return expr(u, q, obj, WT_UNKNOWN) && (!ops[i].nargs || args(u, q, call)) &&
-                   runtime_call(call, obj, ops[i].entry, ops[i].nargs, WIND_CALL_DIRECT);
-        }
-        if (n != 1) return hosted_check_error(q, "json .%s expects exactly 1 argument", name);
-        return hosted_check_error(q, "json value has no method .%s", name);
+        const HostedBuiltin *op = hosted_builtin_method(HOSTED_JSON_VALUE, name);
+        if (!op) return hosted_check_error(q, "json value has no method .%s", name);
+        if (n != op->nargs)
+            return hosted_check_error(q, "json .%s expects %s", name, op->nargs ? "exactly 1 argument" : "no arguments");
+        return expr(u, q, obj, WT_UNKNOWN) && args(u, q, call) &&
+               runtime_call(call, obj, op->entry, op->nargs, WIND_CALL_DIRECT);
     }
     WType cast = hosted_scalar_conversion(name);
     if (cast != WT_UNKNOWN && hosted_printable(type)) return conversion(u, q, call, cast);
@@ -435,6 +379,68 @@ static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
     if (v.elem == WT_UNKNOWN && obj->kind == EX_IDENT)
         return hosted_check_error(q, "unknown receiver '%s' for method .%s", obj->as.ident, name);
     return hosted_check_error(q, "method .%s is only supported on lists/dicts", name);
+}
+
+static int method(HostedUnit *u, const HostedTypeQuery *q, const Expr *call) {
+    const Expr *callee = call->as.call.callee;
+    const Expr *obj = callee->as.dot.obj;
+    const char *name = callee->as.dot.field;
+    const WindCFunction *binding;
+    if (!hosted_binding_function(q, callee, &binding)) return 0;
+    if (binding) return binding_call(u, q, call, binding);
+    const char *module = obj->kind == EX_IDENT ? obj->as.ident : "";
+    int n = call->as.call.nargs;
+    const HostedSymbol *local = hosted_names_local(u->names, module);
+    const WindTypeTable *table = &u->program->type_table;
+    if (local && wind_is_shared(table, local->value.elem))
+        return check_shared_method(u, q, call, obj, local->value.elem);
+    if (local && local->decl && local->decl->task_worker) {
+        if (n || u->defer_depth) return hosted_check_error(q, "invalid thread handle use");
+        const char *entry = !strcmp(name, "join") ? "wind_task_join" :
+                            !strcmp(name, "request_stop") ? "wind_task_stop" :
+                            !strcmp(name, "is_finished") ? "wind_task_finished" : NULL;
+        if (!entry) return hosted_check_error(q, "unknown thread operation");
+        if (!strcmp(name, "join") && local->decl->task_worker->as.func.result_type >= WT_C_RESOURCE_BASE &&
+            u->resource_init != call)
+            return hosted_check_error(q, "resource returned by join requires a local owner");
+        ((Expr *)obj)->symbol = local->id;
+        ((Expr *)obj)->place.kind = WIND_PLACE_SLOT;
+        ((Expr *)obj)->resolved_type = WT_THREAD;
+        ((Expr *)obj)->resolved_view = vt_scalar(WT_THREAD);
+        ((Expr *)obj)->sem_checked = 1;
+        ((Expr *)call)->task_worker = local->decl->task_worker;
+        if (!strcmp(name, "join")) ((Expr *)call)->ownership = local->decl->task_worker->as.func.ret.ownership;
+        return runtime_call(call, obj, entry, 0, WIND_CALL_DIRECT);
+    }
+    const StdlibFunction *standard = hosted_stdlib_function(module, name);
+    if (standard && !hosted_has_value(u->names, module)) {
+        if (!strncmp(standard->entry, "wind_thread_", 12) || wind_shared_type(standard->result))
+            ((Program *)u->program)->threads = 1;
+        if (call->sync_type < 0) {
+            WindTypeShape shape = *wind_type_shape(table, call->sync_type);
+            if (shape.key != standard->result || n != 1)
+                return hosted_check_error(q, "invalid synchronization constructor");
+            Expr *arg = call->as.call.args[0];
+            int channel = shape.key == WT_CHANNEL_INT;
+            if (!init_value(u, q, arg, channel ? WT_INT : shape.element) ||
+                !ownership_matches(q, channel ? WIND_LOCAL : (WindOwnership)shape.length, arg)) return 0;
+            return runtime_call(call, NULL, standard->entry, n, WIND_CALL_DIRECT);
+        }
+        if (n != standard->nargs)
+            return hosted_check_error(q, "%s.%s expects %d argument(s)", module, name, standard->nargs);
+        for (int i = 0; i < n; i++)
+            if (!plain(q, call->as.call.args[i], "as arguments to non-binding functions", "as arguments to methods") ||
+                !init_value(u, q, call->as.call.args[i], standard->args[i])) return 0;
+        return runtime_call(call, NULL, standard->entry, n, WIND_CALL_DIRECT);
+    }
+    if (!strcmp(module, "console")) return check_console_method(u, q, call);
+    if (strcmp(name, "add") || hosted_collection_type(q, obj).ck != CK_LIST)
+        for (int i = 0; i < call->as.call.nargs; i++)
+            if (!plain(q, call->as.call.args[i], "as arguments to non-binding functions", "as arguments to methods"))
+                return 0;
+    HostedBuiltinModule builtin = hosted_builtin_module(module);
+    if (builtin != HOSTED_NO_MODULE) return check_builtin_method(u, q, call, builtin);
+    return check_value_method(u, q, call, obj);
 }
 
 enum { NO_ESCAPE = 1, READ_ONLY = 2 };
@@ -1035,11 +1041,12 @@ static int local_decl(HostedUnit *u, const HostedTypeQuery *q, const Stmt *s) {
     Expr *init = s->as.decl.init;
     if (s->as.decl.dtype.kind == DT_INFER && init && init->kind == EX_CALL &&
         init->as.call.callee->kind == EX_DOT && !strcmp(init->as.call.callee->as.dot.field, "spawn")) {
-        if (u->locked) return hosted_check_error(q, "cannot spawn while holding a lock");
         const Expr *obj = init->as.call.callee->as.dot.obj;
         if (obj->kind == EX_IDENT && !strcmp(obj->as.ident, "thread") &&
-            !hosted_has_value(u->names, "thread") && !hosted_names_alias(u->names, "thread", 6))
+            !hosted_has_value(u->names, "thread") && !hosted_names_alias(u->names, "thread", 6)) {
+            if (u->locked) return hosted_check_error(q, "cannot spawn while holding a lock");
             return task_decl(u, q, (Stmt *)s, init);
+        }
     }
     if (!hosted_local_decl_type(q, u->names, s, u->program->nnative != 0,
                                                  &type)) return 0;

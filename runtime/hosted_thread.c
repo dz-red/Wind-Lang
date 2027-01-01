@@ -136,7 +136,7 @@ void wind_thread_sleep_ms(unsigned milliseconds) {
         }
         DWORD rc = WIND_BLOCKING(WaitForSingleObject(signal, milliseconds));
         if (rc == WAIT_FAILED) _wt_throw("cannot wait for stop signal");
-    } else WIND_BLOCKING((Sleep(milliseconds), 0));
+    } else (void)WIND_BLOCKING((Sleep(milliseconds), 0));
 #else
     uint64_t remaining = milliseconds;
     while (remaining > (uint64_t)INT_MAX) {

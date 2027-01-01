@@ -130,6 +130,5 @@ void wind_tokens_free(Token *tokens, int count);
 const char *wind_token_kind_name(TokenKind kind);
 TokenKind wind_fixed_integer_type(const char *name);
 TokenKind wind_pointer_type(TokenKind pointee);
-TokenKind wind_pointer_pointee(TokenKind type);
 
 #endif

@@ -666,12 +666,3 @@ TokenKind wind_pointer_type(TokenKind pointee) {
         default: return TK_BAD;
     }
 }
-
-TokenKind wind_pointer_pointee(TokenKind type) {
-    switch (type) {
-        case TK_TYPE_PTR_I32: return TK_TYPE_I32;
-        case TK_TYPE_PTR_U32: return TK_TYPE_U32;
-        case TK_TYPE_PTR_U8: return TK_TYPE_U8;
-        default: return TK_BAD;
-    }
-}

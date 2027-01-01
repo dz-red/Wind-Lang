@@ -1,0 +1,83 @@
+name: Wind stabilization
+on:
+  push:
+    branches: [ci/stabilize-f92dc31a]
+permissions:
+  contents: read
+jobs:
+  checks:
+    name: ${{ matrix.os }} / ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-22.04, cc: gcc}
+          - {os: ubuntu-24.04, cc: clang}
+          - {os: ubuntu-24.04-arm, cc: gcc}
+          - {os: macos-26, cc: clang}
+          - {os: macos-15-intel, cc: clang}
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc clang libclang-dev libssl-dev libcurl4-openssl-dev libarchive-dev libcjson-dev bubblewrap libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme libgtk-3-bin
+      - if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          deps=(bdw-gc cjson openssl@3)
+          if [ "$(uname -m)" = arm64 ]; then
+            deps+=(curl libarchive)
+          else
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz -o archive.tar.xz
+            echo 'a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  archive.tar.xz' | shasum -a 256 -c -
+            tar -xf archive.tar.xz
+            export CPATH="$RUNNER_TEMP/libarchive-3.8.11/libarchive"
+          fi
+          for dep in "${deps[@]}"; do
+            if ! brew list --versions "$dep" >/dev/null; then brew install "$dep"; fi
+            export CPATH="$(brew --prefix "$dep")/include${CPATH:+:$CPATH}"
+            export LIBRARY_PATH="$(brew --prefix "$dep")/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          done
+          echo "CPATH=$CPATH" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBRARY_PATH" >> "$GITHUB_ENV"
+      - name: Clean build
+        run: |
+          uname -m
+          make -j3 wndpkg CC="$CC"
+          ./wind --version
+          ./wndpkg --version
+      - name: Frontend and standard library
+        run: |
+          python3 packaging/ci/hosted_frontend.py ./wind
+          WGC_STRESS=1 python3 packaging/smoke.py ./wind "$CC" --wgc --boehm
+          for gc in wgc boehm; do python3 packaging/ci/stdlib.py ./wind "$CC" "$gc"; done
+      - name: CFG, liveness and threads
+        if: '!cancelled()'
+        run: bash packaging/ci/hosted-regressions.sh ./wind "$CC"
+      - name: Packages
+        if: '!cancelled()'
+        run: |
+          python3 src/packager/tests/hardening.py ./wind ./wndpkg
+          for n in 1 2 3; do python3 src/packager/tests/stage$n.py ./wind ./wndpkg --cc "$CC"; done
+          python3 src/packager/tests/stage4.py ./wind ./wndpkg --cc "$CC" --system-only
+      - name: Freestanding
+        if: ${{ !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' }}
+        run: sh packaging/ci/smoke-freestanding.sh ./wind
+      - name: Distribution and Native
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-22.04' }}
+        run: |
+          python3 packaging/ci/candidate-source.py "$RUNNER_TEMP/source.tar.gz"
+          python3 packaging/ci/distribution.py "$RUNNER_TEMP/source.tar.gz"
+          python3 packaging/ci/ffi/manual.py ./wind ./wndpkg --clang-api

@@ -211,10 +211,18 @@ void wpk_unlock(WpkLock *lock) { CloseHandle(lock->handle); }
 static WpkFileKind win_entry(const char *path, int directory, HANDLE *out) {
     wchar_t *wide = wind_path_wide(path);
     if (!wide) return WPK_IO;
-    HANDLE handle = CreateFileW(wide, directory ? FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES : GENERIC_READ,
-                                FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    DWORD code = GetLastError();
+    HANDLE handle;
+    DWORD code = ERROR_SUCCESS;
+    /* Ждём только временный конфликт доступа, не разрешая запись или переименование. */
+    for (DWORD delay = 1; ; delay *= 2) {
+        handle = CreateFileW(wide, directory ? FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES : GENERIC_READ,
+                             FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (handle != INVALID_HANDLE_VALUE) break;
+        code = GetLastError();
+        if (code != ERROR_SHARING_VIOLATION || delay > 128) break;
+        Sleep(delay);
+    }
     free(wide);
     if (handle == INVALID_HANDLE_VALUE)
         return code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND ? WPK_ABSENT : WPK_IO;

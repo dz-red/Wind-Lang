@@ -406,7 +406,7 @@ int hosted_resolve_qualified_call(const HostedTypeQuery *q, const Expr *call, co
     memcpy(owner, name, (size_t)(dot - name));
     owner[dot - name] = '\0';
     HostedReceiver receiver = hosted_resolve_receiver(q->types->names, q->types->program, owner);
-    if (receiver.value || receiver.binding || stdlib_function(owner, dot + 1) ||
+    if (receiver.value || receiver.binding || hosted_stdlib_function(owner, dot + 1) ||
         !strcmp(owner, "json") || !strcmp(owner, "file") ||
         !strcmp(owner, "http") || !strcmp(owner, "time") || !strcmp(owner, "console")) {
         type_error(q, "ambiguous qualifier '%s'", owner);
@@ -489,7 +489,7 @@ static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
         const HostedSymbol *symbol = hosted_names_local(q->types->names, name);
         const WindTypeShape *shape = symbol ? wind_type_shape(q->types->table, symbol->value.elem) : NULL;
         int typed = shape && shape->kind == WIND_TYPE_SHARED;
-        const StdlibFunction *shared = symbol ? shared_method(typed ? shape->key : symbol->value.elem, method) : NULL;
+        const StdlibFunction *shared = symbol ? hosted_shared_method(typed ? shape->key : symbol->value.elem, method) : NULL;
         if (shared && typed && shared->result == WT_INT) return shape->element;
         if (shared) return shared->result;
         if (symbol && symbol->decl && symbol->decl->task_worker) {
@@ -497,41 +497,24 @@ static WType method_type(const HostedTypeQuery *q, const Expr *callee) {
             if (!strcmp(method, "is_finished")) return WT_BOOL;
             if (!strcmp(method, "request_stop")) return WT_VOID;
         }
-        const StdlibFunction *standard = stdlib_function(name, method);
+        const StdlibFunction *standard = hosted_stdlib_function(name, method);
         if (standard) {
             HostedReceiver resolved = hosted_resolve_receiver(q->types->names, q->types->program, name);
             if (!resolved.value && !resolved.binding) return standard->result;
         }
         if (!strcmp(name, "console")) return !strcmp(method, "input") ? WT_STR : WT_VOID;
-        if (!strcmp(name, "file")) {
-            if (!strcmp(method, "read")) return WT_STR;
-            if (!strcmp(method, "exists")) return WT_BOOL;
-            return WT_VOID;
-        }
-        if (!strcmp(name, "time")) {
-            if (!strcmp(method, "now")) return WT_INT;
-            if (!strcmp(method, "clock")) return WT_FRAC;
-            return WT_VOID;
-        }
-        if (!strcmp(name, "json")) {
-            if (!strcmp(method, "parse") || !strcmp(method, "decode")) return WT_JSON;
-            if (!strcmp(method, "encode")) return WT_STR;
-            return WT_UNKNOWN;
-        }
-        if (!strcmp(name, "http")) {
-            if (!strcmp(method, "get") || !strcmp(method, "post")) return WT_STR;
-            return WT_UNKNOWN;
+        HostedBuiltinModule module = hosted_builtin_module(name);
+        if (module != HOSTED_NO_MODULE) {
+            const HostedBuiltin *op = hosted_builtin_method(module, method);
+            if (op) return op->result;
+            return module == HOSTED_FILE || module == HOSTED_TIME ? WT_VOID : WT_UNKNOWN;
         }
     }
     WType object = hosted_expr_type(q, receiver, WT_UNKNOWN);
     if (object == WT_ERROR) return WT_ERROR;
     if (object == WT_JSON) {
-        if (!strcmp(method, "get") || !strcmp(method, "at")) return WT_JSON;
-        if (!strcmp(method, "str") || !strcmp(method, "type")) return WT_STR;
-        if (!strcmp(method, "int") || !strcmp(method, "len")) return WT_INT;
-        if (!strcmp(method, "frac")) return WT_FRAC;
-        if (!strcmp(method, "bool") || !strcmp(method, "has")) return WT_BOOL;
-        return WT_UNKNOWN;
+        const HostedBuiltin *op = hosted_builtin_method(HOSTED_JSON_VALUE, method);
+        return op ? op->result : WT_UNKNOWN;
     }
     WType conversion = hosted_scalar_conversion(method);
     if (conversion != WT_UNKNOWN && (hosted_is_integer(object) || object == WT_FRAC || object == WT_STR))

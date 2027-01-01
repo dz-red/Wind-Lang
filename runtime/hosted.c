@@ -264,7 +264,7 @@ void _wtime_sleep(double seconds) {
 #ifdef WIND_THREADS
     if (!isfinite(seconds) || seconds < 0 || seconds > 2147483647.0) return;
     if (wind_thread_id() == 1) {
-        WIND_BLOCKING((sleep_interval(seconds), 0));
+        (void)WIND_BLOCKING((sleep_interval(seconds), 0));
         return;
     }
     while (seconds > 86400.0) {

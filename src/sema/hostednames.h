@@ -50,7 +50,6 @@ void hosted_names_set_module(HostedNames *names, unsigned module);
 void hosted_names_set_function(HostedNames *names, const Stmt *function);
 const Stmt *hosted_names_current_function(const HostedNames *names);
 const ModuleAlias *hosted_names_alias(const HostedNames *names, const char *name, size_t len);
-uint64_t hosted_names_module_bit(const HostedNames *names);
 unsigned hosted_names_module(const HostedNames *names);
 
 HostedScope hosted_names_enter(HostedNames *names);

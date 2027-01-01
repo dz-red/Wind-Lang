@@ -41,10 +41,6 @@ int hosted_names_function_index(const HostedNames *names, const Stmt *function) 
 void hosted_names_set_module(HostedNames *names, unsigned module) { names->module = module; }
 void hosted_names_set_function(HostedNames *names, const Stmt *function) { names->function = function; }
 const Stmt *hosted_names_current_function(const HostedNames *names) { return names->function; }
-/* Legacy internal API: all visibility checks must use the module ID instead. */
-uint64_t hosted_names_module_bit(const HostedNames *names) {
-    return names->module < 64 ? UINT64_C(1) << names->module : 0;
-}
 unsigned hosted_names_module(const HostedNames *names) { return names->module; }
 
 const ModuleAlias *hosted_names_alias(const HostedNames *names, const char *name, size_t len) {

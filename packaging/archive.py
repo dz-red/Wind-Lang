@@ -45,11 +45,11 @@ PACKAGE_FILES = {
     "src/packager/vm/controller.py", "src/packager/vm/guest.py",
     "src/packager/src/manager/reader.h", "src/packager/vendor/tomlc99/LICENSE",
     *(f"examples/ffi/{file}" for file in FFI_FILES),
-    *(f"examples/WindFetch/{file}" for file in (
-        "windfetch.wnd", "build-native.sh", "native/Makefile", "native/include/windfetch_native.h",
-        "native/windfetch_native.c", "native/wind.toml", "fetchio/wind.toml",
-        "fetchsys/wind.toml", "fetchcmd/wind.toml")),
 }
+WINDFETCH_FILES = {f"examples/WindFetch/{file}" for file in (
+    "windfetch.wnd", "build-native.sh", "native/Makefile", "native/include/windfetch_native.h",
+    "native/windfetch_native.c", "native/wind.toml", "fetchio/wind.toml",
+    "fetchsys/wind.toml", "fetchcmd/wind.toml")}
 
 
 def fail(message):
@@ -57,7 +57,7 @@ def fail(message):
 
 
 def source_file(name):
-    if name in {*DOCS, *LINUX_FILE_TYPES.values(), *WINDOWS_ICONS, *PACKAGE_FILES,
+    if name in {*DOCS, *LINUX_FILE_TYPES.values(), *WINDOWS_ICONS, *PACKAGE_FILES, *WINDFETCH_FILES,
                 f"{FILE_TYPES}/linux/Makefile", f"{FILE_TYPES}/make-icons.sh", f"{FILE_TYPES}/native-archive.sh",
                 "LICENSE", *(f"LICENSES/{file}" for file in LICENSE_FILES),
                 "CONTRIBUTING.md", "CHANGELOG.md", "SECURITY.md", "RELEASE_NOTES.md", "RELEASE_NOTES.ru.md",
@@ -88,7 +88,9 @@ def source_file(name):
         r"packaging/branding/render\.py",
         r"packaging/arch/wind-lang(?:-bin)?/(?:PKGBUILD|\.SRCINFO)",
         r"packaging/ci/(?:fetch-release|native|smoke-linux|file-types|smoke-freestanding)\.sh",
-        r"packaging/ci/hosted_threads\.(?:c|py)",
+        r"packaging/ci/(?:hosted_threads\.(?:c|py)|hosted_frontend\.py|hosted-regressions\.sh)",
+        r"packaging/ci/(?:cfg-test\.c|cfg-lifetime\.py)",
+        r"tests/hosted-(?:names|scopes|functions|expr-types)\.sh",
         r"packaging/ci/(?:candidate-source|materialize|checksums|stdlib)\.py",
         r"packaging/ci/ffi/(?:(?:manual|cases|fetch|link)\.py|manual\.toml|probe\.[ch]|codec\.c)",
         r"packaging/ci/releases/v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\.sha256",
@@ -124,6 +126,8 @@ def verify_source(source, staged):
                  "packaging/archive.py", "packaging/windows/Wind.iss", "flake.nix", "flake.lock",
                  "src/sema/nominal.c", "examples/freestanding/oop.wnd", "examples/freestanding/oop-allocator.c",
                  "packaging/ci/smoke-freestanding.sh"}
+    if seen & WINDFETCH_FILES:
+        required.update(WINDFETCH_FILES)
     if required - seen:
         fail(f"incomplete corresponding source: {', '.join(sorted(required - seen))}")
 
