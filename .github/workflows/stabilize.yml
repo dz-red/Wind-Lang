@@ -1,4 +1,4 @@
-name: Wind Linux Native
+name: Wind macOS package qualification
 on:
   push:
     branches: [ci/stabilize-f92dc31a]
@@ -13,9 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, cc: gcc}
-          - {os: ubuntu-24.04, cc: clang}
-          - {os: ubuntu-24.04-arm, cc: gcc}
+          - {os: macos-26, cc: clang}
+          - {os: macos-15-intel, cc: clang}
     env:
       CC: ${{ matrix.cc }}
     steps:
@@ -25,24 +24,37 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc clang libclang-dev libssl-dev libcurl4-openssl-dev libarchive-dev libcjson-dev bubblewrap libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme libgtk-3-bin
-      - name: Build and verify Native inside Bubblewrap
+          deps=(bdw-gc cjson openssl@3)
+          if [ "$(uname -m)" = arm64 ]; then
+            deps+=(curl libarchive)
+          else
+            cd "$RUNNER_TEMP"
+            curl -fsSL --retry 3 https://www.libarchive.org/downloads/libarchive-3.8.11.tar.xz -o archive.tar.xz
+            echo 'a3dc0872b1b39da34dc18ef1b944f0f11ffd37425d70ae04be679279f1cf43d2  archive.tar.xz' | shasum -a 256 -c -
+            tar -xf archive.tar.xz
+            export CPATH="$RUNNER_TEMP/libarchive-3.8.11/libarchive"
+          fi
+          for dep in "${deps[@]}"; do
+            if ! brew list --versions "$dep" >/dev/null; then brew install "$dep"; fi
+            export CPATH="$(brew --prefix "$dep")/include${CPATH:+:$CPATH}"
+            export LIBRARY_PATH="$(brew --prefix "$dep")/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          done
+          echo "CPATH=$CPATH" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$LIBRARY_PATH" >> "$GITHUB_ENV"
+      - name: Clean build
         run: |
+          uname -m
           make -j3 wndpkg CC="$CC"
-          key=kernel.apparmor_restrict_unprivileged_userns
-          if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
-            saved=$(sysctl -n "$key")
-            trap 'sudo sysctl -w "$key=$saved"' EXIT
-            sudo sysctl -w "$key=0"
-          fi
-          ./wndpkg doctor | grep 'bubblewrap probe passed'
-          python3 src/packager/tests/stage4.py ./wind ./wndpkg --cc "$CC" --build make
-          if [[ $(uname -m) == x86_64 && "$CC" == gcc ]]; then
-            python3 packaging/ci/candidate-source.py "$RUNNER_TEMP/source.tar.gz"
-            python3 packaging/ci/distribution.py "$RUNNER_TEMP/source.tar.gz"
-          fi
-          python3 packaging/ci/ffi/manual.py ./wind ./wndpkg --clang-api --cc "$CC"
+          ./wind --version
+          ./wndpkg --version
+      - name: Registry and Native tests
+        run: |
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          openssl version
+          python3 src/packager/tests/stage3.py ./wind ./wndpkg --cc clang
+          python3 src/packager/tests/stage4.py ./wind ./wndpkg --cc clang
 
