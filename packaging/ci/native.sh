@@ -232,7 +232,7 @@ void:build)
     xbps-install -Sy git bash xtools base-devel
     id builder >/dev/null 2>&1 || useradd -m builder
     usermod -aG xbuilder builder
-    void_tree=09a3668d1c0f68bd76ad9157f3ff35b4538bc49e
+    void_tree=df9bad0942905a92f3c48db955bdf970e78d080c
     runuser -u builder -- git init /home/builder/wind-void-packages
     cd /home/builder/wind-void-packages
     runuser -u builder -- git fetch --depth 1 https://github.com/void-linux/void-packages.git "$void_tree"
@@ -244,7 +244,7 @@ void:build)
     chown -R builder:builder srcpkgs/wind-lang hostdir
     printf '%s\n' 'XBPS_CHROOT_CMD=uchroot' > etc/conf
     runuser -u builder -- ./xbps-src binary-bootstrap
-    runuser -u builder -- ./xbps-src -Q pkg wind-lang
+    runuser -u builder -- ./xbps-src -1 -Q pkg wind-lang
     cp hostdir/binpkgs/wind-lang-"$version"*.xbps "$output/"
     ;;
 void:test)
