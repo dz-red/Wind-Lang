@@ -625,7 +625,8 @@ WindValue wind_value_recv(void *object) {
         _wt_throw("receive on closed channel");
     }
     WindValue value = channel_data(channel)[channel->head];
-    channel_data(channel)[channel->head] = (WindValue){0};
+    /* Освобождение читает все 64 бита, включая поколение дескриптора. */
+    channel_data(channel)[channel->head].bits = 0;
     channel->head = (channel->head + 1) % channel->capacity;
     channel->used--;
     wind_wake_all(&queue->changed);
@@ -654,7 +655,7 @@ int wind_value_try_recv(void *object, volatile void *result, size_t size) {
     int received = channel->used != 0;
     if (received) {
         store_value(result, channel_data(channel)[channel->head], size);
-        channel_data(channel)[channel->head] = (WindValue){0};
+        channel_data(channel)[channel->head].bits = 0;
         channel->head = (channel->head + 1) % channel->capacity;
         channel->used--;
         wind_wake_all(&queue->changed);

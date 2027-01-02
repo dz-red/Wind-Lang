@@ -66,10 +66,16 @@ static void queue_resources(void) {
 #ifndef WIND_USE_BOEHM
     WIND_ROOT(&channel, resource_channel, 1, wind_ref_trace_slots);
 #endif
-    wind_value_send(channel, (WindValue){.bits = 2});
+    const uint64_t first = (UINT64_C(1) << 32) | 2;
+    const uint64_t second = (UINT64_C(2) << 32) | 1;
+    wind_value_send(channel, (WindValue){.bits = first});
+    wind_value_send(channel, (WindValue){.bits = second});
     wind_value_send(channel, (WindValue){.bits = 3});
     wind_channel_close(channel);
-    assert(wind_value_recv(channel).bits == 2);
+    assert(wind_value_recv(channel).bits == first);
+    uint64_t received = 0;
+    assert(wind_value_try_recv(channel, &received, sizeof received));
+    assert(received == second);
     assert(disposed == 0);
 }
 
