@@ -13,9 +13,9 @@ user with the Linux SDKs installed to test both FFI preparation modes.
 The historical release archives do not supply these tools. Use matching
 source and binaries from the same build for the new recipes.
 
-All repository rows target x86-64. The table lists the targets verified in the [4.0.0 distribution run](https://github.com/dz-red/Wind-Lang/actions/runs/52126021024).
+All repository rows target x86-64. The table lists the targets verified in the [4.1.0 distribution run](https://github.com/dz-red/Wind-Lang/actions/runs/53286280884).
 
-| Target | Package | 4.0.0 verification |
+| Target | Package | 4.1.0 verification |
 | --- | --- | --- |
 | Debian 12 (bookworm) | DEB/APT | Passed |
 | Debian 13 (trixie) | DEB/APT | Passed |
