@@ -82,3 +82,24 @@ Description: compiler for the Wind programming language
  translates them to C and uses a system C compiler to build native programs.
  The package includes the Hosted runtime, WGC and wndpkg with its Linux header reader.
 
+Package: wind-lang
+Architecture: amd64
+Version: 4.1.0-1
+Priority: optional
+Section: devel
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Installed-Size: 1292
+Depends: libarchive13t64 (>= 3.2.1), libc6 (>= 2.34), libcjson1 (>= 1.7.13), libcurl4t64 (>= 7.16.2), libssl3t64 (>= 3.0.0), gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
+Suggests: bubblewrap, clang, libclang-dev, libgc-dev, zlib1g-dev
+Filename: pool/main/w/wind-lang/wind-lang_4.1.0-1_amd64.deb
+Size: 475520
+MD5sum: e854c9e9af9cc7c57bba843f9c401579
+SHA1: ada8183440c1ba1520a4c1562deff223e2f6f5b0
+SHA256: 214c433fe81bee7d079739c35e44fb87f34f9583359146358a0146bb64b3862a
+SHA512: b74bbb622332427a79b597095fc1f04b2f5671537225fc03ac00dcd87f04e9e1442f0d86365d51f8a85724cfe9baf154ffcdc8c0d220db95a85eafa69288d1b7
+Homepage: https://github.com/dz-red/Wind-Lang
+Description: compiler for the Wind programming language
+ Wind is a statically typed language. The compiler checks Wind sources,
+ translates them to C and uses a system C compiler to build native programs.
+ The package includes the Hosted runtime, WGC and wndpkg with its Linux header reader.
+

@@ -122,3 +122,34 @@ Checksums-Sha512:
  06ff1eda7df2c483ce016f63c2484424e1b7700316c0fcf71d4d8ddeaba30432c7e02cd421a614cbb8a111ed900ebec94fbe79ca98079c1164376b9bafb1a250 613706 wind-lang_4.0.0.orig.tar.gz
  2c7e84215dec28fb9ebbece8b83e191dc2b0f749812fce66f1a746a4559a631a33441115de65ce37a13639b7216c85a6de7215771a0a7711b7a0f3df9a431d89 2244 wind-lang_4.0.0-1.debian.tar.xz
 
+Package: wind-lang
+Format: 3.0 (quilt)
+Binary: wind-lang
+Architecture: amd64
+Version: 4.1.0-1
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Standards-Version: 4.7.2
+Build-Depends: debhelper-compat (= 13), libclang-dev, libssl-dev, libcurl4-openssl-dev, libarchive-dev, libcjson-dev
+Homepage: https://github.com/dz-red/Wind-Lang
+Vcs-Browser: https://github.com/dz-red/Wind-Lang/tree/main/packaging/deb
+Vcs-Git: https://github.com/dz-red/Wind-Lang.git
+Directory: pool/main/w/wind-lang
+Package-List:
+ wind-lang deb devel optional arch=amd64
+Files:
+ c7c4be815b0122733bd4e10026c1d43a 1058 wind-lang_4.1.0-1.dsc
+ d1aac738a456c806cd9855aeac4d7ab2 627668 wind-lang_4.1.0.orig.tar.gz
+ 9947c94914eeca2aab005ee300702158 2300 wind-lang_4.1.0-1.debian.tar.xz
+Checksums-Sha1:
+ cc23e1d724a652f8b0a728cab672a2f3f64fb14e 1058 wind-lang_4.1.0-1.dsc
+ d0223c32cef3587ac30ad6bd97cd518bf36aeef4 627668 wind-lang_4.1.0.orig.tar.gz
+ 299a30bfe3d1e0b0bbba806fd771f7ef7e27c075 2300 wind-lang_4.1.0-1.debian.tar.xz
+Checksums-Sha256:
+ 44771be0193ae48c63575367b556840284ceddb8736297d76dd1232540192566 1058 wind-lang_4.1.0-1.dsc
+ f69dc4c3d5e878407f129d76ab8bcedbf1102acb632282ae70abc520d3eb910c 627668 wind-lang_4.1.0.orig.tar.gz
+ ef2c9eaf5729bcfc6fa352ab58564cf899352ecb1f4ecd9e5e49040163d03627 2300 wind-lang_4.1.0-1.debian.tar.xz
+Checksums-Sha512:
+ ce31132f67e96549a396da784ce485546eb57983e9e37331b63de7e13d51f9cc31287213bcd57d0a8424292d9e7e929b838b58c324aab476a51b9c260feef8ac 1058 wind-lang_4.1.0-1.dsc
+ 5e0944b34ae3ddbdf3c099ff2eaa4f4288742b57c81ee648ce60a5aa2345bf98450d35ae80a172b6393faf33c99f601bf312167a62e4a817f5f92e8b5a13c68f 627668 wind-lang_4.1.0.orig.tar.gz
+ f6b6a377f555a2e72f287babda2f4b6504fae5ef62f74c9d295770c1fb6a0a29fbf0f13edb13a9ddccd55a0fc9e72502ea4a5966e0a0433880cee605697dff8b 2300 wind-lang_4.1.0-1.debian.tar.xz
+

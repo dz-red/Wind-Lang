@@ -1,0 +1,27 @@
+Architectures: amd64
+Codename: bookworm
+Components: main
+Date: Sun, 27 Dec 2026 15:39:59 +0000
+Label: Wind
+Origin: Wind
+Suite: bookworm
+MD5Sum:
+ 3142b7a16d39f09ac0341384fba8532d             4058 main/binary-amd64/Packages
+ fbf8ee208ee1495a98842656f7dda504             1359 main/binary-amd64/Packages.gz
+ 5388217c125cd4757551601d312bc934             7088 main/source/Sources
+ 8b3efaf1ffe187f6ad64975d77b9a3e7             2583 main/source/Sources.gz
+SHA1:
+ a6510c802500e92f07aa1706e1970c4e95321021             4058 main/binary-amd64/Packages
+ e98d2a797bc0bde9b4e49231b5ca720b11cd3371             1359 main/binary-amd64/Packages.gz
+ bc3da52c4957da445b1de099b1c8dd018771d9ed             7088 main/source/Sources
+ 081bff6091d23e1bbb835853c60ee8b85ac7843f             2583 main/source/Sources.gz
+SHA256:
+ f6d59b43b11cf519c0c6120e51a9586c4ed98fc14dfad7bbe91ce160e62a8e41             4058 main/binary-amd64/Packages
+ 1e9533184b6c2f26c38dfd4ec9d514b0c2a356af3be5fe2283e3874128fda0a1             1359 main/binary-amd64/Packages.gz
+ 57c10c475719d96b850d4ff59ee7e79f84c1fc3388d271bdba3f46b837c10def             7088 main/source/Sources
+ 6ad7049dbc9acf633b3cfef25f00cbe72aff651a2873f63e0ca0ba3f9b39b8a8             2583 main/source/Sources.gz
+SHA512:
+ 2201d72afd0dab1ce2e4cf5d70a4e28d8f825d0c50ea7b838a85ec891d238d46da250c076276fb2998f0652b6160c9b7921a9bf8b854dbeb58bf9d01a721c217             4058 main/binary-amd64/Packages
+ 8e9e9abb58af1e9bdacb5a0e90924dd1bc656669530ff45065892aa509db88b3d172723be7c02979d8c072490cd7ed5dc163168bee85b421fc51b5eab5e1e846             1359 main/binary-amd64/Packages.gz
+ 1720f446186d93c7daf12ca40107bd72e5e227254c3551c4c39d1f0b2795bc485c9bb42c4ca6dd0ce25c320ced7429a640a849c88e5f38dad7026e1053f69cfd             7088 main/source/Sources
+ 3353fef54a581e5d93d8a5c5de1bcb75a4cfdfd19a0ebd22f463e242f2f5b6d1430d6ff38a860ce4d86f13823c1aecd48aa49f620172cac3d9bf819c13a0cb08             2583 main/source/Sources.gz

@@ -1,0 +1,84 @@
+Package: wind-lang
+Architecture: amd64
+Version: 2.0.0-1
+Priority: optional
+Section: devel
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Installed-Size: 448
+Depends: libc6 (>= 2.34), gcc, libc6-dev
+Suggests: clang, libclang-dev, libgc-dev, zlib1g-dev
+Filename: pool/main/w/wind-lang/wind-lang_2.0.0-1_amd64.deb
+Size: 175004
+MD5sum: a543d04513afecd11c1eef93694cacaa
+SHA1: ad57cbb9d86ff4b3c1262453517c63986f45ccda
+SHA256: 9a6736f542ca5644e3a028dcb962a845f4d35f08320aae7a851bf80b3c17a95b
+SHA512: 8b4627f8075d84720ec3043eb995fb4de9174c90c295fe1b74c59cf2118250e37eb28e63014ec8e97d2259e102dbb77f4ecca32702bdd081707f36e8f165865c
+Homepage: https://github.com/dz-red/Wind-Lang
+Description: compiler for the Wind programming language
+ Wind is a statically typed language. The compiler checks Wind sources,
+ translates them to C and uses a system C compiler to build native programs.
+ The package includes the Hosted runtime, WGC and example C bindings.
+
+Package: wind-lang
+Architecture: amd64
+Version: 2.0.1-1
+Priority: optional
+Section: devel
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Installed-Size: 513
+Depends: libc6 (>= 2.34), gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
+Suggests: clang, libclang-dev, libgc-dev, zlib1g-dev
+Filename: pool/main/w/wind-lang/wind-lang_2.0.1-1_amd64.deb
+Size: 222412
+MD5sum: 9a3662bdc9dda17c94d713582b04e995
+SHA1: f16a7ec54c5401b7cefa07dc48404e3ea095cc53
+SHA256: 2be048108d659675d399872fec6b863c7395423288ab32d361bd66f263e41bfe
+SHA512: a1690f269e0cf8584c7c8e644368dfacfe51f1cfcd7046ec3c6f2792ffb42b5fc64f285a2a7c9152301c15a48523aadad242554ff5bae8979fea61b5cdfd222d
+Homepage: https://github.com/dz-red/Wind-Lang
+Description: compiler for the Wind programming language
+ Wind is a statically typed language. The compiler checks Wind sources,
+ translates them to C and uses a system C compiler to build native programs.
+ The package includes the Hosted runtime, WGC and example C bindings.
+
+Package: wind-lang
+Architecture: amd64
+Version: 3.0.0-1
+Priority: optional
+Section: devel
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Installed-Size: 631
+Depends: libc6 (>= 2.34), gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
+Suggests: clang, libclang-dev, libgc-dev, zlib1g-dev
+Filename: pool/main/w/wind-lang/wind-lang_3.0.0-1_amd64.deb
+Size: 275716
+MD5sum: a74c9c89472d05ac2429d9ccc53264ed
+SHA1: cfc6c16b96ede1f16e6c0acd27a63fdcfc4e9e90
+SHA256: c16ef189fe1ad7053c0859d90c2af236fc9b1de5386ada836bb93b9bac4579fe
+SHA512: 281acb2d8d2971d64d70a19ce2f8904afa7a316f4dd163dfc33e12b2ca61a72e8236355487b6d2a8bedb2a47036351f27808db0311aca2f5da081f844b79232b
+Homepage: https://github.com/dz-red/Wind-Lang
+Description: compiler for the Wind programming language
+ Wind is a statically typed language. The compiler checks Wind sources,
+ translates them to C and uses a system C compiler to build native programs.
+ The package includes the Hosted runtime, WGC and example C bindings.
+
+Package: wind-lang
+Architecture: amd64
+Version: 4.0.0-1
+Priority: optional
+Section: devel
+Maintainer: Wind project <dz-red@users.noreply.github.com>
+Installed-Size: 1292
+Depends: libarchive13t64 (>= 3.2.1), libc6 (>= 2.34), libcjson1 (>= 1.7.13), libcurl4t64 (>= 7.16.2), libssl3t64 (>= 3.0.0), gcc, libc6-dev, shared-mime-info, hicolor-icon-theme
+Suggests: bubblewrap, clang, libclang-dev, libgc-dev, zlib1g-dev
+Filename: pool/main/w/wind-lang/wind-lang_4.0.0-1_amd64.deb
+Size: 475428
+MD5sum: 197366f70e797b9926168d580db09c34
+SHA1: 040f2aa07bc58db2f13c61afc0489958fb9072a2
+SHA256: 0f0ff280738d77dea733b0ca04b53f7c7c179b0396ac93a1c63016cf04d05bcf
+SHA512: 224f1ff83ef5f473ff72e60ad9ad2172c33449941a452a08bc2f1afed9442e1fc275cb6116f24c1c19767866c48aced61d0adfc77a35615303fedbaa4f67191a
+Homepage: https://github.com/dz-red/Wind-Lang
+Description: compiler for the Wind programming language
+ Wind is a statically typed language. The compiler checks Wind sources,
+ translates them to C and uses a system C compiler to build native programs.
+ The package includes the Hosted runtime, WGC and wndpkg with its Linux header reader.
+

@@ -1,0 +1,27 @@
+Architectures: amd64
+Codename: resolute
+Components: main
+Date: Sun, 27 Dec 2026 15:40:00 +0000
+Label: Wind
+Origin: Wind
+Suite: resolute
+MD5Sum:
+ 363137c6fb47c75dd3e6b70bebb7e3b1             4067 main/binary-amd64/Packages
+ fdd71bbc759553cd5086d3caffe60cf4             1361 main/binary-amd64/Packages.gz
+ 3491589ff5b476583fd30b6fde681640             7088 main/source/Sources
+ 8c237049af418f5fd2f0d2f25cb98df9             2590 main/source/Sources.gz
+SHA1:
+ 5896578a3d1ba740f0306ce0612a1c15862557b5             4067 main/binary-amd64/Packages
+ c66df45dcee171eefff81a7afbe4526954590eda             1361 main/binary-amd64/Packages.gz
+ e2abf1ec939a80bf22c492b6a013d6125b18ffdd             7088 main/source/Sources
+ e6bf68d671cf9a0ea2da3f28271f45267d4e1718             2590 main/source/Sources.gz
+SHA256:
+ 5b0f50d2796ddbb35269c369930da9bf45f6b4e35dcb8b35d89f9c541e347c8b             4067 main/binary-amd64/Packages
+ b0b4b062d302395eeeff4c6db218e0eb545a04506fc9ccf4f1c46b98bbf989af             1361 main/binary-amd64/Packages.gz
+ 4b4e4f03f048c0ca5a5ff62272ea90d42592bcb75f2d5cb57ca1663faf932ece             7088 main/source/Sources
+ 47b36e3efe5e55522af9396a791813aecc7c51c0e6db6e0c2945d6dbec6ac856             2590 main/source/Sources.gz
+SHA512:
+ afbb1bdb3ee9b5f19a486cb3738b225d0d4cefbe5cc9cd5ee00f85af413383c0fe364b1d98d1c7c91c60b3513fad3a13fd95ecede3c5dcf9c9a40abc3e1cb4c5             4067 main/binary-amd64/Packages
+ 7bde93d7d32e13095cb224b53ad750234273a8befcbf598e911ee547ecfb320765259978211b522d3a27636d34a53673b5b3a5e464baa46b163d65fa5c5756dd             1361 main/binary-amd64/Packages.gz
+ 57a008e99114f4573251a21de9eb59acf891b2262d1d0ee7e648753f8f48c44c78d474cd48b582b451191ecf4a0bff200c28b0d734d9b40dc829db0ffdc718eb             7088 main/source/Sources
+ 773435c5636e8e18e99e0d97e5e888f18452643a7deddf0c63ffca607e1a77bdbad731770b62e48b01ff0d155e32aa967c232184094985022d4f644c2b442e8d             2590 main/source/Sources.gz
