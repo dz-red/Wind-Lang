@@ -1,81 +1,30 @@
-name: Wind channel regression
+name: Wind ARM64 channel qualification
 on:
   push:
     branches: [ci/stabilize-f92dc31a]
 permissions:
   contents: read
 jobs:
-  checks:
-    name: ${{ matrix.os }} / ${{ matrix.cc }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-24.04, cc: gcc}
-          - {os: ubuntu-24.04, cc: clang}
-          - {os: ubuntu-24.04-arm, cc: gcc}
-          - {os: macos-26, cc: clang}
-          - {os: macos-15-intel, cc: clang}
-    env:
-      CC: ${{ matrix.cc }}
+  channels:
+    runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.12'
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc clang libclang-dev libssl-dev libcurl4-openssl-dev libarchive-dev libcjson-dev bubblewrap libgc-dev zlib1g-dev shared-mime-info libglib2.0-bin hicolor-icon-theme libgtk-3-bin
-      - if: runner.os == 'macOS'
+      - name: Confirm platform and run WGC and Boehm
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
-          if ! brew list --versions bdw-gc >/dev/null; then brew install bdw-gc; fi
-          echo "CPATH=$(brew --prefix bdw-gc)/include" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$(brew --prefix bdw-gc)/lib" >> "$GITHUB_ENV"
-      - name: Resource channels under both collectors
-        run: |
           set -eu
-          ulimit -c 0
-          testflags=(-O2 -Wall -DWIND_THREADS -iquote runtime packaging/ci/hosted_threads.c
-             runtime/{hosted,hosted_clock,hosted_control,hosted_http,hosted_json,hosted_stdlib,collections_gc}.c)
-          if [[ "$RUNNER_OS" == Linux && "$CC" == clang ]]; then
-            git show HEAD^:runtime/hosted_thread.c > "$RUNNER_TEMP/old.c"
-            clang "${testflags[@]}" "$RUNNER_TEMP/old.c" runtime/gc.c runtime/strings_gc.c -pthread -lm -o "$RUNNER_TEMP/before"
-            "$RUNNER_TEMP/before" || echo "Previous runtime exited $?"
-          fi
-          "$CC" "${testflags[@]}" runtime/hosted_thread.c runtime/gc.c runtime/strings_gc.c -pthread -lm -o "$RUNNER_TEMP/wgc"
-          "$CC" "${testflags[@]}" runtime/hosted_thread.c -DWIND_USE_BOEHM -pthread -lgc -lm -o "$RUNNER_TEMP/boehm"
+          uname -m
+          test "$(uname -m)" = arm64
+          if ! brew list --versions bdw-gc >/dev/null; then brew install bdw-gc; fi
+          export CPATH="$(brew --prefix bdw-gc)/include"
+          export LIBRARY_PATH="$(brew --prefix bdw-gc)/lib"
+          flags=(-O2 -Wall -DWIND_THREADS -iquote runtime packaging/ci/hosted_threads.c
+             runtime/{hosted_thread,hosted,hosted_clock,hosted_control,hosted_http,hosted_json,hosted_stdlib,collections_gc}.c)
+          clang "${flags[@]}" runtime/gc.c runtime/strings_gc.c -pthread -lm -o "$RUNNER_TEMP/wgc"
+          clang "${flags[@]}" -DWIND_USE_BOEHM -pthread -lgc -lm -o "$RUNNER_TEMP/boehm"
           "$RUNNER_TEMP/wgc"
           "$RUNNER_TEMP/boehm"
-          if [[ "$RUNNER_OS" == Linux && "$CC" == clang ]]; then
-            clang "${testflags[@]}" runtime/hosted_thread.c runtime/gc.c runtime/strings_gc.c -pthread -lm -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -o "$RUNNER_TEMP/san"
-            "$RUNNER_TEMP/san"
-          fi
-      - name: Build and verify Native inside Bubblewrap
-        if: runner.os == 'Linux'
-        run: |
-          make -j3 wndpkg CC="$CC"
-          key=kernel.apparmor_restrict_unprivileged_userns
-          if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
-            saved=$(sysctl -n "$key")
-            trap 'sudo sysctl -w "$key=$saved"' EXIT
-            sudo sysctl -w "$key=0"
-          fi
-          ./wndpkg doctor | grep 'bubblewrap probe passed'
-          python3 src/packager/tests/stage4.py ./wind ./wndpkg --cc "$CC" --build make
-          if [[ $(uname -m) == x86_64 && "$CC" == gcc ]]; then
-            python3 packaging/ci/candidate-source.py "$RUNNER_TEMP/source.tar.gz"
-            python3 packaging/ci/distribution.py "$RUNNER_TEMP/source.tar.gz"
-          fi
-          python3 packaging/ci/ffi/manual.py ./wind ./wndpkg --clang-api --cc "$CC"
-
-          if [[ $(uname -m) == x86_64 && "$CC" == clang ]]; then
-            python3 packaging/ci/ffi/manual.py ./wind ./wndpkg --clang-api --cc "$CC" --boehm
-          fi
