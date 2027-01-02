@@ -50,7 +50,7 @@ static int string(const toml_table_t *table, const char *key, char *out, size_t 
     if (!toml_key_exists(table, key)) return !required;
     toml_datum_t data = toml_string_in(table, key);
     if (!data.ok) return 0;
-    /* Stage 1 хранит ключевые строки без скрытых NUL и экранирования. */
+    /* Проверяем исходный TOML до копирования: экранирование может скрыть NUL. */
     const char *raw = toml_raw_in(table, key);
     int ok = data.u.s[0] && strlen(data.u.s) < cap && raw && !strchr(raw, '\\');
     if (ok) strcpy(out, data.u.s);
@@ -118,7 +118,7 @@ static int parse_artifacts(const toml_table_t *table, WpkPackage *package) {
         int shared = wpk_shared(artifact->path), import = wpk_import_library(artifact->path);
         if (strcmp(role, shared ? "shared" : import ? "import" : "archive") ||
             (!i && import) || (i && (shared || import) != wpk_shared(package->artifacts[0].path))) return 0;
-        for (int j=0;j<i;j++) if (!strcmp(package->artifacts[j].path,artifact->path)) return 0;
+        for (int j = 0; j < i; j++) if (!strcmp(package->artifacts[j].path, artifact->path)) return 0;
     }
     package->nartifacts = (size_t)count;
     return wpk_artifact_set(package);
@@ -161,15 +161,19 @@ static int parse_ffi(const toml_table_t *item, WpkPackage *p) {
         strcmp(linkage, !p->nartifacts ? "system" : wpk_shared(p->artifacts[0].path) ? "shared" : "static"))
         return 0;
     const toml_array_t *libs = toml_array_in(t, "libraries");
-    if (!libs || toml_array_nelem(libs) > WPK_FFI_LIBS) return 0;
-    for (int i = 0; i < toml_array_nelem(libs); i++) {
+    int count = libs ? toml_array_nelem(libs) : -1;
+    if (count < 0 || count > WPK_FFI_LIBS) return 0;
+    for (int i = 0; i < count; i++) {
         toml_datum_t v = toml_string_at(libs, i);
         if (!v.ok) return 0;
-        int ok = wpk_library_name(v.u.s) && !strchr(toml_raw_at(libs, i), '\\');
-        if (ok) strcpy(f->libraries[f->count++], v.u.s);
+        const char *raw = toml_raw_at(libs, i);
+        size_t length = strlen(v.u.s);
+        int ok = length < sizeof f->libraries[i] && wpk_library_name(v.u.s) && raw && !strchr(raw, '\\');
+        if (ok) memcpy(f->libraries[i], v.u.s, length + 1);
         free(v.u.s);
         if (!ok) return 0;
     }
+    f->count = (size_t)count;
     if (p->nartifacts) return !toml_key_exists(t, "capability") && !toml_key_exists(t, "system_version");
     if (toml_key_exists(t, "system_version") &&
         (!string(t, "system_version", f->system_version, sizeof f->system_version, 1) ||

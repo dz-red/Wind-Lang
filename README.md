@@ -1,6 +1,6 @@
 English | [Русский](README.ru.md)
 
-# Wind 4.0.0
+# Wind 4.1.0
 
 <img width="180" alt="Wind — DZ-RED" src="logos/wind_1024x1024.png" />
 

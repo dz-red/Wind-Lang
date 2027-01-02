@@ -1,11 +1,23 @@
-# Wind 4.0.0
+# Wind 4.1.0
 
-[Русский](RELEASE_NOTES.ru.md) · [Migration](MIGRATION.md) · [Installation](INSTALL.md)
+[Русский](RELEASE_NOTES.ru.md) · [Installation](INSTALL.md)
 
-- Wind retains the V3 grammar, C backend and Hosted WGC/Boehm runtime. Freestanding targets x86-64 ELF on Linux.
-- Hosted supports native threads, automatic join, channels, atomics and unique ownership transfer with WGC and Boehm. Native Hosted threading on Intel macOS remains unqualified.
-- Native FFI supports one owned output through a described C T**, an optional null const char ** and byte lengths for borrowed strings. The compiler checks contracts when modules share a C symbol. Variadic calls and callbacks from foreign threads remain unsupported.
-- wndpkg verifies snapshot SHA-256 and checks the exact Pure Wind/Hybrid source buffer before parsing. It bounds TOML, archive expansion and dependency resolution. Snapshot publication and lock replacement use separate atomic operations. Keep write access to the store, lock, SDK and build directories limited to trusted users.
-- Pure Wind lock schemas 1–3 remain readable. Native lock v4 and prepared interface schemas 1–3 retain their target and ABI requirements. Preserve the matching store and SDK during upgrades.
+- Resource channels clear the full 64-bit handle after a successful receive.
+  This fixes a Clang cleanup failure reported as `transfer: invalid resource`.
+- Nonblocking user methods named `spawn` work under `with lock`. Starting
+  a thread while holding a lock remains an error.
+- JSON value methods reject extra arguments. Remove arguments from `str()`,
+  `int()`, `frac()`, `bool()`, `len()` and `type()`. Write any intended side
+  effects as separate statements.
+- `wind ast` preserves worker declarations, ownership qualifiers, nested
+  collections and the payload types of channels, mutexes and atomics.
+- Windows package installation retries brief sharing conflicts while retaining
+  the original access restrictions. Native library names and counts are
+  bounded before copying. The lock format is unchanged.
+- Shared built-in signatures, smaller C emission functions, dead code removal,
+  GCC warning fixes and new Hosted, CFG, liveness and channel tests.
+- The source archive accepts an absent WindFetch example but rejects partial
+  copies. Updated the module, AST and WGC documentation.
 
-Linux support follows the verified target matrix. Windows and macOS Native preparation requires a disposable isolated guest and remains experimental. The release assets list identifies the targets with verified compiler packages. Windows Setup is unsigned by default. macOS packages are not Developer ID signed or notarized by default.
+Native package preparation remains experimental on Windows and macOS.
+Windows and macOS installers are unsigned. Verify downloads against `SHA256SUMS`.

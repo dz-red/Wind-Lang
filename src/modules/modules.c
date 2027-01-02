@@ -340,11 +340,11 @@ static int hosted_discover(HostedModules *m) {
         int i = owner->next_import++;
         const Import *im = &owner->program->imports[i];
         unsigned scope = owner->package_scope;
-        const WpkPackage *self=m->modules[scope].package;
-        if (self && *self->ffi.target && *self->entry && !strcmp(im->module,"native")) {
+        const WpkPackage *self = m->modules[scope].package;
+        if (self && *self->ffi.target && *self->entry && !strcmp(im->module, "native")) {
             if (!im->alias || im->nnames)
-                return hosted_import_error(m,owner,im,"Use 'use native as raw' for the private C interface");
-            owner->imports[i]=scope;
+                return hosted_import_error(m, owner, im, "Use 'use native as raw' for the private C interface");
+            owner->imports[i] = scope;
             continue;
         }
         char path[WPK_PATH], root[WPK_PATH] = "", error[WPK_PATH + 128];
@@ -516,9 +516,9 @@ static int hosted_bind_imports(HostedModules *m) {
                 for (int k = 0; k < dep->nstructures; k++)
                     if (namespace_member(im->names[j], dep->structures[k].name)) found = 1;
                 if (found) continue;
-                const NativeImport *provider=NULL;
-                for (int k=0;k<dep->nnative;k++)
-                    if (dep->native_imports[k].package_module==target && target) provider=&dep->native_imports[k];
+                const NativeImport *provider = NULL;
+                for (int k = 0; k < dep->nnative; k++)
+                    if (dep->native_imports[k].package_module == target && target) provider = &dep->native_imports[k];
                 if (provider) {
                     const WindCFunction *function = wind_c_function(provider->api, im->names[j]);
                     if (function && !function->private_member) {

@@ -600,6 +600,10 @@ clang соберите `make wndpkg-clang` (Windows: `make wndpkg-clang.exe`)
 
 ## Тесты
 
+Выполняйте команды из корня репозитория после сборки `make wind wndpkg`.
+Тест `fetch.py` нужен только при наличии примера WindFetch. Скрипт `wndpkg-baseline.py`
+входит в Git-репозиторий и отсутствует в архиве исходников.
+
 ```sh
 cc -Isrc/packager/include src/packager/tests/semver.c \
   src/packager/build/libwndpkg-core.a -o /tmp/wndpkg-semver
@@ -611,7 +615,7 @@ python3 src/packager/tests/stage4.py ./wind ./wndpkg --build make
 python3 src/packager/tests/shared.py ./wind ./wndpkg gcc wgc
 python3 src/packager/tests/publish.py ./wndpkg
 python3 packaging/ci/ffi/manual.py ./wind ./wndpkg --clang-api
-python3 packaging/ci/ffi/fetch.py ./wind ./wndpkg
+if test -d examples/WindFetch; then python3 packaging/ci/ffi/fetch.py ./wind ./wndpkg; fi
 python3 packaging/ci/wndpkg-baseline.py ./wind
 ```
 

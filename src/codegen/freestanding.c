@@ -212,11 +212,11 @@ static void emit_raw_expr(FILE *out, const Expr *expr) {
             if (expr->call_plan.form == WIND_CALL_RELEASE) {
                 const Expr *arg = expr->as.call.args[0];
                 fputs(arg->resolved_type == WT_NULL ? "(void)(" : "wind$release(", out);
-                 emit_expr(out, arg);
-                 if (cg_program->freestanding_memcheck && arg->resolved_type != WT_NULL) {
-                     fputs(", ", out);
-                     mc_expr(out, expr);
-                 }
+                emit_expr(out, arg);
+                if (cg_program->freestanding_memcheck && arg->resolved_type != WT_NULL) {
+                    fputs(", ", out);
+                    mc_expr(out, expr);
+                }
                 fputc(')', out);
                 break;
             }

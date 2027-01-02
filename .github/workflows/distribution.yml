@@ -159,7 +159,7 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x86_64
-          - runner: macos-26
+          - runner: macos-15
             arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -278,6 +278,9 @@ jobs:
           set -eu
           test "$(uname -m)" = x86_64
           make -j2 wndpkg
+          gcc -Wall -Werror -Isrc/packager/include -Isrc/packager/src -Isrc/packager/vendor/tomlc99 \
+            src/packager/tests/windows-sharing.c src/packager/build/libwndpkg-core.a -o sharing.exe
+          ./sharing.exe
           make install PREFIX='/Wind stage' DESTDIR="$PWD/stage"
           strip --strip-debug 'stage/Wind stage/bin/wind.exe' 'stage/Wind stage/bin/wndpkg.exe'
           'stage/Wind stage/bin/wndpkg.exe' --version
@@ -431,18 +434,26 @@ jobs:
           fi
           WGC_STRESS=1 python3 packaging/smoke.py ./wind "$backend" --wgc --boehm
           sh packaging/ci/smoke-freestanding.sh ./wind
-      - name: Test WindFetch with local native packages
+      - name: Check Hosted calls and AST
+        run: python3 packaging/ci/hosted_frontend.py ./wind
+      - name: Test CFG, liveness and Hosted threading
+        if: matrix.mode != 'sanitize'
+        run: bash packaging/ci/hosted-regressions.sh ./wind "${{ matrix.mode }}"
+      - name: Verify the source archive and staged installation
         if: matrix.mode == 'gcc'
         run: |
           if test -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           ./wndpkg doctor | grep 'bubblewrap probe passed'
-          root="$PWD"
           work=$(mktemp -d)
           python3 packaging/ci/candidate-source.py "$work/source.tar.gz"
           python3 packaging/ci/distribution.py "$work/source.tar.gz"
-          cd "$work"
+      - name: Test WindFetch with local native packages
+        if: matrix.mode == 'gcc' && hashFiles('examples/WindFetch/**') != ''
+        run: |
+          root="$PWD"
+          cd "$(mktemp -d)"
           for gc in --wgc --boehm; do
             timeout 60 sh "$root/examples/WindFetch/build-native.sh" "$gc"
             timeout 60 ./app > fetch.out

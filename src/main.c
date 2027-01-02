@@ -115,7 +115,7 @@ static int build_program(const Program *program, const char *cc, int gc_strings,
     }
     /* Архивы идут перед системными библиотеками и зависимостями из postorder. */
     for (int i = program->nnative; i > 0; --i) {
-        const WindCModule *module=program->native_imports[i-1].api;
+        const WindCModule *module = program->native_imports[i - 1].api;
         if (!native && !native_compiler_matches(cc)) {
             fputs("[wind] C compiler target does not match the selected native archives\n", stderr);
             goto done;

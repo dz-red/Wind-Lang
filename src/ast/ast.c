@@ -82,15 +82,6 @@ void block_push(Block *b, Stmt *s) {
     b->items[b->n++] = s;
 }
 
-void exprvec_push(Expr ***arr, int *n, int *cap, Expr *e) {
-    if (*n >= *cap) {
-        *cap = *cap ? *cap * 2 : 4;
-        *arr = (Expr **)realloc(*arr, (size_t)*cap * sizeof(Expr *));
-        if (!*arr) { perror("realloc"); exit(1); }
-    }
-    (*arr)[(*n)++] = e;
-}
-
 void ast_free_expr(Expr *e) {
     if (!e) return;
     switch (e->kind) {
@@ -263,11 +254,6 @@ void wind_visibility_add(Program *p, WindVisibility **slot, unsigned module) {
     set->count++;
 }
 
-void wind_visibility_union(Program *p, WindVisibility **dst, const WindVisibility *src) {
-    if (!src || *dst == src) return;
-    for (size_t i = 0; i < src->count; i++) wind_visibility_add(p, dst, src->ids[i]);
-}
-
 unsigned wind_module_for_source(const Program *p, const WindSource *source) {
     if (source)
         for (unsigned i = 1; i < p->nmodules; i++)
@@ -367,6 +353,26 @@ static const char *type_name(TypeSyntax t) {
     return t.spelling ? t.spelling : "?";
 }
 
+static void dump_type(FILE *o, TypeSyntax type) {
+    WindOwnership ownership = type.shared ? type.payload_ownership : type.ownership;
+    if (type.shared == WT_CHANNEL_INT) fputs("Channel<", o);
+    if (type.shared == WT_MUTEX_INT) fputs("Mutex<", o);
+    if (type.shared == WT_ATOMIC_INT) fputs("Atomic<", o);
+    switch (ownership) {
+        case WIND_LOCAL: break;
+        case WIND_UNIQUE: fputs("unique<", o); break;
+        case WIND_FROZEN: fputs("frozen<", o); break;
+        case WIND_BORROW: fputs("borrow<", o); break;
+        case WIND_BORROW_MUT: fputs("borrow_mut<", o); break;
+    }
+    if (type.dictionary) fprintf(o, "dict[%s,", wind_builtin_type_name(type.dict_key));
+    fputs(type_name(type), o);
+    if (type.dictionary) fputc(']', o);
+    for (unsigned i = 0; i < type.list_depth; i++) fputs(".list", o);
+    if (ownership) fputc('>', o);
+    if (type.shared) fputc('>', o);
+}
+
 static const char *tok_name(TokenKind t) { return wind_token_kind_name(t); }
 
 static void dump_expr(FILE *o, const Expr *e, int d) {
@@ -443,13 +449,18 @@ static void dump_expr(FILE *o, const Expr *e, int d) {
 
 static void dump_decltype(FILE *o, const DeclType *dt) {
     switch (dt->kind) {
-        case DT_SCALAR: fprintf(o, "%s", type_name(dt->base)); break;
-        case DT_LIST:
-            fputs(type_name(dt->base), o);
-            for (unsigned i = 0; i < dt->list_depth; i++) fputs(".list", o);
+        case DT_SCALAR: dump_type(o, dt->base); break;
+        case DT_LIST: {
+            dump_type(o, dt->base);
+            unsigned inner = dt->base.shared ? 0 : dt->base.list_depth;
+            for (unsigned i = inner; i < dt->list_depth; i++) fputs(".list", o);
             break;
+        }
         case DT_ARRAY:  fprintf(o, "%s[]", type_name(dt->base)); break;
-        case DT_DICT:   fprintf(o, "dict[%s,%s]", type_name(dt->key), type_name(dt->val)); break;
+        case DT_DICT:
+            if (dt->val.dictionary) dump_type(o, dt->val);
+            else fprintf(o, "dict[%s,%s]", type_name(dt->key), type_name(dt->val));
+            break;
         case DT_INFER:  fprintf(o, "var (inferred)"); break;
     }
 }
@@ -514,14 +525,18 @@ static void dump_stmt(FILE *o, const Stmt *s, int d) {
             indent(o, d + 1); fprintf(o, "body:\n"); dump_block(o, &s->as.forr.body, d + 2);
             break;
         case ST_FUNC:
+            if (s->as.func.worker) fputs("Worker ", o);
             fprintf(o, "%sFunc %s(", s->as.func.linkage == WIND_FUNC_EXTERN ? "Extern " :
                                     s->as.func.linkage == WIND_FUNC_EXPORT ? "Export " : "",
                     s->as.func.name);
             for (int i = 0; i < s->as.func.nparams; i++) {
                 if (i) fputs(", ", o);
-                fprintf(o, "%s %s", type_name(s->as.func.params[i].type), s->as.func.params[i].name);
+                dump_type(o, s->as.func.params[i].type);
+                fprintf(o, " %s", s->as.func.params[i].name);
             }
-            fprintf(o, ") -> %s\n", type_name(s->as.func.ret));
+            fputs(") -> ", o);
+            dump_type(o, s->as.func.ret);
+            fputc('\n', o);
             if (s->as.func.linkage != WIND_FUNC_EXTERN) dump_block(o, &s->as.func.body, d + 1);
             break;
         case ST_RETURN:
@@ -568,8 +583,8 @@ void ast_dump_program(const Program *p, FILE *out) {
         for (int j = 0; j < s->nparents; j++) fprintf(out, "%s%s", j ? ", " : " : ", s->parents[j].spelling);
         fputc('\n', out);
         for (int j = 0; j < s->nfields; j++) {
-            fprintf(out, "  Field %s : %s", s->fields[j].name, s->fields[j].type.spelling);
-            for (unsigned k = 0; k < s->fields[j].type.list_depth; k++) fputs(".list", out);
+            fprintf(out, "  Field %s : ", s->fields[j].name);
+            dump_type(out, s->fields[j].type);
             fputc('\n', out);
         }
     }

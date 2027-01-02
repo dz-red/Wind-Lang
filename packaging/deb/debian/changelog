@@ -1,3 +1,9 @@
+wind-lang (4.1.0-1) unstable; urgency=medium
+
+  * Fix resource channel cleanup, JSON arity checks and Hosted diagnostics.
+
+ -- Wind project <257367379+dz-red@users.noreply.github.com>  Sat, 02 Jan 2027 10:00:00 +0000
+
 wind-lang (4.0.0-1) unstable; urgency=medium
 
   * Qualify V4 Native contracts and verify installed package snapshots.

@@ -2,7 +2,7 @@
 
 [English](INSTALL.md)
 
-Цели сборки Wind 4.0.0 включают Linux x86‑64 и AArch64, Windows x86‑64 и
+Цели сборки Wind 4.1.0 включают Linux x86‑64 и AArch64, Windows x86‑64 и
 macOS на Intel и Apple Silicon. Скачивайте сборку только для цели,
 представленной в списке файлов релиза.
 Инструменты и ограничения — в [таблице платформ](packaging/README.md).
@@ -48,7 +48,6 @@ DESTDIR=/path/to/staging`. Держите `bin/wind` и `share/wind/runtime` п�
 
 Скачайте архив и `SHA256SUMS` из одной записи на
 [официальной странице релизов](https://github.com/dz-red/Wind-Lang/releases).
-Для PKG и архива 4.0.0 под Apple Silicon используйте `SHA256SUMS.macos-arm64`.
 Проверьте, что задание для вашего файла прошло в CI-прогоне релиза. Если скачан весь
 комплект, выполните `sha256sum -c SHA256SUMS` (на macOS —
 `shasum -a 256 -c SHA256SUMS`). Для одного файла выполните
@@ -76,8 +75,7 @@ Wind из исходников.
 | Alpine 3.24, musl | [Ключ APK и настройка репозитория](INSTALL.md#alpine-324-apk-musl). Команды выполняются от root. | `apk add wind-lang` | `apk update && apk upgrade wind-lang` | `apk del wind-lang` |
 | Void Linux, glibc/musl | [Файл `20-wind.conf` и проверка отпечатка](INSTALL.md#void-linux-xbps). Выберите `glibc` или `musl`. | `sudo xbps-install -S wind-lang` | `sudo xbps-install -Su wind-lang` | `sudo xbps-remove wind-lang` |
 
-После установки выполните `wind --version`. Для Debian и Ubuntu можно также
-скачать [отдельный `.deb` и его контрольную сумму](https://github.com/dz-red/Wind-Lang/releases/tag/linux-packages-v2.0.0).
+После установки выполните `wind --version`. В [релизе](https://github.com/dz-red/Wind-Lang/releases/tag/v4.1.0) есть отдельные архивы пакетов для каждого дистрибутива.
 
 **Arch Linux.** Установите один из проверенных пакетов `wind-lang` или
 `wind-lang-bin` командой `sudo pacman -U ./package.pkg.tar.zst`. Для локальной
@@ -86,7 +84,7 @@ Wind из исходников.
 Публикация в AUR отложена.
 
 **Nix.** С включёнными flakes установите из стабильного тега командой
-`nix profile install 'github:dz-red/Wind-Lang/v4.0.0#wind'` после публикации тега, удалите командой
+`nix profile install 'github:dz-red/Wind-Lang/v4.1.0#wind'`, удалите командой
 `nix profile remove wind`. `flake.lock` фиксирует nixpkgs.
 Рецепт нацелен на Linux x86‑64 и AArch64, Hosted/WGC и GCC; Boehm и
 подготовка нативных пакетов в нём не настроены.
@@ -148,7 +146,7 @@ Windows `Path`, запустите `msys2_shell.cmd -ucrt64 -full-path`.
 ZIP можно распаковать и удалить вручную. У установщика нет подписи
 издателя, поэтому SmartScreen может показать предупреждение. Проверьте
 источник и полный хеш из `SHA256SUMS` командой
-`Get-FileHash -Algorithm SHA256 .\wind-4.0.0-windows-x86_64-setup.exe`.
+`Get-FileHash -Algorithm SHA256 .\wind-4.1.0-windows-x86_64-setup.exe`.
 Не отключайте защиту системы ради непроверенного файла. Сборка установщика
 и уведомления описаны в [английской инструкции](INSTALL.md#windows-x86-64).
 
@@ -191,7 +189,7 @@ CLI нет пакета `.app`; добавлять его только ради 
 
 ## Состав поставки
 
-Публичный бинарный архив выходит вместе с `wind-4.0.0-source.tar.gz`
+Публичный бинарный архив выходит вместе с `wind-4.1.0-source.tar.gz`
 из той же сборки, `SHA256SUMS` и применимыми уведомлениями. Условия для
 генерируемого C и скомпилированных программ описаны в [LICENSE](LICENSE).
 При распространении независимой программы с кодом, покрытым исключением,
